@@ -10,6 +10,26 @@ each release can be traced back to the plan it implements.
 
 ## [Unreleased]
 
+### Added — the change map is fuzzed against a full pixel scan
+
+`tests/test_change_map_fuzz.py` drives both exact-change histories with 10,000
+random updates per CI run and compares every map, tight rectangle, stored pixel
+and fallback reason with an independent scan of the two images. It covers crops,
+rotation, frame gaps, unusable or incomplete hints, readbacks that fail
+part-way, and frames kept after later captures. Shorter runs do the same for
+omitted hints and for `grab_tiles()`, `grab_with_changes()` and `grab()` called
+in any order over the fake capture pipeline.
+
+No defect was found, in CI's 10,000 updates or in 300,000 more on six other
+seeds. The fuzzer itself was checked with 22 bugs planted in `changes.py`: it
+caught all of them, and the existing tile tests caught 16.
+`RAPIDSHOT_FUZZ_CASES` and `RAPIDSHOT_FUZZ_SEED` run a longer hunt or repeat a
+failure.
+
+### Fixed — `SECURITY.md` listed 2.8.x as the supported line
+
+It now lists 2.9.x.
+
 ## [2.9.0] - 2026-12-28: Exact changed tiles, and staging only the tiles that moved (ROADMAP § 7.4b)
 
 Exact changed tiles are opt-in, reached only through two new methods. They need
