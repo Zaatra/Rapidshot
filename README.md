@@ -181,6 +181,7 @@ Clone if you need one to outlive the next frame.
 | Which tiles changed, exactly | `camera.grab_with_changes()` | Yes | No |
 | Only the changed tiles' pixels | `camera.grab_tiles()` | Yes | No |
 | The same, from a running stream | `camera.start(tiles=True)` | Yes | No |
+| Several consumers of one capture | `camera.add_reader()` on that stream | Yes | No |
 | Remote desktop, screen sharing | `camera.grab_tiles()`; for long video, `grab_frame()` and a GPU encoder | Either | For the encoder path |
 | One window | `create(source=Window.find(...))` | Either | **Yes** (WGC) |
 | Which backend, measured | `rapidshot.plan(calibrate=True)` | -- | No |
@@ -491,6 +492,50 @@ On a 1080p Intel desktop, finding the changed tiles took 0.5-0.6 ms of CPU a
 frame when little changed and 1.5-2.0 ms when everything did, against 3.9-5.0 ms
 for streaming whole frames and comparing them
 (`benchmarks/tile-stream-2026-12-28.json`).
+
+#### Several consumers of one capture
+
+`camera.add_reader()` gives each consumer its own place in the same stream: its
+own policy, `max_age_ms`, statistics, and maps relative to the last frame *it*
+finished. The screen is captured once, and the pixels are shared, not copied.
+
+```python
+import threading
+import rapidshot
+
+camera = rapidshot.create(output_color="BGRA")
+camera.start(tiles=True)
+ocr = camera.add_reader()                                        # newest only
+log = camera.add_reader(policy="block", max_buffer_len=30)       # every frame
+
+def read_text():
+    while not ocr.closed:                                        # until stop()
+        frame = ocr.get_latest_tiles()
+        if frame is not None:
+            with frame:
+                recognise(frame.changes.rectangles, frame.tiles)
+
+def record():
+    while not log.closed:
+        frame = log.get_next_tiles()
+        if frame is not None:
+            with frame:
+                write(frame.frame_id, frame.materialize())
+
+for job in (read_text, record):
+    threading.Thread(target=job).start()
+```
+
+**A slow, failing or stopped reader does not hold up the others.** Three stalled
+readers changed a fourth's 95th-percentile pixel age by no more than it varies
+between runs (1.3 ms with little changing, 5.5 ms with everything changing, at
+1080p on an Intel desktop; `benchmarks/stream-readers-2026-12-28.json`). The one exception
+is `"block"`, which is promised every frame: **while its queue is full, capture
+waits, for everyone.** Close a reader you no longer need, and leave `start()`'s own
+`policy` at `"latest"` if you never call `camera.get_latest_tiles()`.
+
+Readers end with `stop()`; add them again after the next `start()`. Each may hold
+frames on a busy screen that are whole images (8 MiB at 1080p, 32 MiB at 4K).
 
 **It adapts to the screen.** While little changes, `grab_tiles()` works tile by
 tile. When most of the screen changes, as in a game or full-screen video, it
@@ -1217,7 +1262,7 @@ the API may still change before it is considered settled.
 - **DXGI only, CPU BGRA8, SDR.** A GPU output, another colour mode, the WGC
   backend or an HDR surface raises `ValueError`. So do the two one-shot methods
   while a stream runs. The two methods and a `start(tiles=True)` stream each
-  keep their own history. A stream has one consumer.
+  keep their own history.
 - **It costs a frame of memory** — 7.91 MiB of private history at 1080p,
   31.64 MiB at 4K — and `tight_rectangles=True` spends extra CPU finding which
   pixels differ inside a tile. In a capture-only run with no search afterwards

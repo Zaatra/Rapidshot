@@ -1,0 +1,248 @@
+{
+ "python": "3.13.14",
+ "numpy": "2.5.5",
+ "processor": "Intel64 Family 6 Model 198 Stepping 2, GenuineIntel",
+ "seconds": 3.0,
+ "results": [
+  {
+   "captured": 152,
+   "read": 152,
+   "cpu_ms_per_frame": 0.30838815789473684,
+   "held_mb": 72.8515625,
+   "age_ms_p50": 0.948,
+   "age_ms_p95": 1.3466449999999996,
+   "company": "alone",
+   "content": "sparse"
+  },
+  {
+   "captured": 156,
+   "read": 156,
+   "cpu_ms_per_frame": 0.6009615384615384,
+   "held_mb": 73.43359375,
+   "age_ms_p50": 0.856,
+   "age_ms_p95": 1.2606,
+   "company": "with 3",
+   "content": "sparse"
+  },
+  {
+   "captured": 148,
+   "read": 148,
+   "cpu_ms_per_frame": 0.4222972972972973,
+   "held_mb": 73.01171875,
+   "age_ms_p50": 0.93945,
+   "age_ms_p95": 1.3180550000000002,
+   "company": "3 stalled",
+   "content": "sparse"
+  },
+  {
+   "captured": 156,
+   "read": 156,
+   "cpu_ms_per_frame": 16.025641025641026,
+   "held_mb": 80.99609375,
+   "age_ms_p50": 10.56655,
+   "age_ms_p95": 11.892325,
+   "company": "copying",
+   "content": "sparse"
+  },
+  {
+   "captured": 150,
+   "read": 150,
+   "cpu_ms_per_frame": 0.3125,
+   "held_mb": 73.671875,
+   "age_ms_p50": 0.9715,
+   "age_ms_p95": 1.24494,
+   "company": "with 3",
+   "content": "sparse"
+  },
+  {
+   "captured": 145,
+   "read": 145,
+   "cpu_ms_per_frame": 0.21551724137931033,
+   "held_mb": 72.7421875,
+   "age_ms_p50": 0.8651000000000001,
+   "age_ms_p95": 1.22748,
+   "company": "3 stalled",
+   "content": "sparse"
+  },
+  {
+   "captured": 157,
+   "read": 158,
+   "cpu_ms_per_frame": 17.71496815286624,
+   "held_mb": 74.3046875,
+   "age_ms_p50": 10.33005,
+   "age_ms_p95": 11.866495,
+   "company": "copying",
+   "content": "sparse"
+  },
+  {
+   "captured": 158,
+   "read": 158,
+   "cpu_ms_per_frame": 0.4944620253164557,
+   "held_mb": 72.7109375,
+   "age_ms_p50": 0.9138999999999999,
+   "age_ms_p95": 1.25808,
+   "company": "alone",
+   "content": "sparse"
+  },
+  {
+   "captured": 152,
+   "read": 152,
+   "cpu_ms_per_frame": 0.6167763157894737,
+   "held_mb": 72.953125,
+   "age_ms_p50": 0.93845,
+   "age_ms_p95": 1.3188249999999997,
+   "company": "3 stalled",
+   "content": "sparse"
+  },
+  {
+   "captured": 150,
+   "read": 149,
+   "cpu_ms_per_frame": 16.5625,
+   "held_mb": 81.9140625,
+   "age_ms_p50": 10.6602,
+   "age_ms_p95": 13.03382,
+   "company": "copying",
+   "content": "sparse"
+  },
+  {
+   "captured": 147,
+   "read": 147,
+   "cpu_ms_per_frame": 0.9566326530612245,
+   "held_mb": 72.96875,
+   "age_ms_p50": 1.3234,
+   "age_ms_p95": 1.6780699999999997,
+   "company": "alone",
+   "content": "sparse"
+  },
+  {
+   "captured": 147,
+   "read": 147,
+   "cpu_ms_per_frame": 0.5314625850340136,
+   "held_mb": 73.3828125,
+   "age_ms_p50": 1.0928000000000002,
+   "age_ms_p95": 1.64963,
+   "company": "with 3",
+   "content": "sparse"
+  },
+  {
+   "captured": 134,
+   "read": 134,
+   "cpu_ms_per_frame": 1.8656716417910448,
+   "held_mb": 81.79296875,
+   "age_ms_p50": 4.29585,
+   "age_ms_p95": 5.893535,
+   "company": "alone",
+   "content": "dense"
+  },
+  {
+   "captured": 134,
+   "read": 134,
+   "cpu_ms_per_frame": 1.0494402985074627,
+   "held_mb": 82.2890625,
+   "age_ms_p50": 4.23545,
+   "age_ms_p95": 5.71422,
+   "company": "with 3",
+   "content": "dense"
+  },
+  {
+   "captured": 134,
+   "read": 134,
+   "cpu_ms_per_frame": 1.166044776119403,
+   "held_mb": 89.6796875,
+   "age_ms_p50": 4.232799999999999,
+   "age_ms_p95": 5.504555,
+   "company": "3 stalled",
+   "content": "dense"
+  },
+  {
+   "captured": 136,
+   "read": 136,
+   "cpu_ms_per_frame": 12.063419117647058,
+   "held_mb": 73.0,
+   "age_ms_p50": 8.686800000000002,
+   "age_ms_p95": 11.002925000000001,
+   "company": "copying",
+   "content": "dense"
+  },
+  {
+   "captured": 134,
+   "read": 134,
+   "cpu_ms_per_frame": 2.0988805970149254,
+   "held_mb": 82.6015625,
+   "age_ms_p50": 4.2776,
+   "age_ms_p95": 5.82704,
+   "company": "with 3",
+   "content": "dense"
+  },
+  {
+   "captured": 132,
+   "read": 132,
+   "cpu_ms_per_frame": 1.893939393939394,
+   "held_mb": 89.703125,
+   "age_ms_p50": 3.9457999999999998,
+   "age_ms_p95": 5.36883,
+   "company": "3 stalled",
+   "content": "dense"
+  },
+  {
+   "captured": 133,
+   "read": 133,
+   "cpu_ms_per_frame": 10.925751879699249,
+   "held_mb": 73.6015625,
+   "age_ms_p50": 9.3421,
+   "age_ms_p95": 11.2065,
+   "company": "copying",
+   "content": "dense"
+  },
+  {
+   "captured": 133,
+   "read": 133,
+   "cpu_ms_per_frame": 1.0573308270676691,
+   "held_mb": 81.2578125,
+   "age_ms_p50": 4.1355,
+   "age_ms_p95": 5.0404599999999995,
+   "company": "alone",
+   "content": "dense"
+  },
+  {
+   "captured": 130,
+   "read": 130,
+   "cpu_ms_per_frame": 1.2019230769230769,
+   "held_mb": 90.17578125,
+   "age_ms_p50": 4.0373,
+   "age_ms_p95": 5.624985,
+   "company": "3 stalled",
+   "content": "dense"
+  },
+  {
+   "captured": 131,
+   "read": 130,
+   "cpu_ms_per_frame": 11.450381679389313,
+   "held_mb": 80.94921875,
+   "age_ms_p50": 8.9565,
+   "age_ms_p95": 11.329455,
+   "company": "copying",
+   "content": "dense"
+  },
+  {
+   "captured": 135,
+   "read": 135,
+   "cpu_ms_per_frame": 1.2731481481481481,
+   "held_mb": 81.5859375,
+   "age_ms_p50": 4.1809,
+   "age_ms_p95": 5.34615,
+   "company": "alone",
+   "content": "dense"
+  },
+  {
+   "captured": 134,
+   "read": 134,
+   "cpu_ms_per_frame": 1.3992537313432836,
+   "held_mb": 82.0078125,
+   "age_ms_p50": 4.3399,
+   "age_ms_p95": 5.89597,
+   "company": "with 3",
+   "content": "dense"
+  }
+ ]
+}

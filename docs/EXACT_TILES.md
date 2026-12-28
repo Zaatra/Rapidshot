@@ -64,11 +64,21 @@ When most of the screen changes, `grab_tiles()` switches by itself to one whole-
 
 **A frame that was not finished is offered again**, by `get_latest_tiles()` unless a newer one waits, and by `get_next_tiles()` before any later one. It expires under `max_age_ms` like a waiting frame, and an outage withdraws it. It is counted once in `frames_consumed`.
 
-**One consumer.** Taking another frame gives up on an unfinished one, whose `finish()` then raises `RuntimeError`, because the later map was not relative to it. `pool_size_frames` limits the frames held at once (`PoolExhaustedError`), and the `drop_oldest` and `block` queues to one less, as for BGRA frames.
+**One frame at a time.** Taking another frame gives up on an unfinished one, whose `finish()` then raises `RuntimeError`, because the later map was not relative to it. `pool_size_frames` limits the frames held at once (`PoolExhaustedError`), and the `drop_oldest` and `block` queues to one less, as for BGRA frames.
 
 **HDR switched on during a stream** makes the tile readers raise `ValueError` while no frame can be delivered. The stream goes on, and starts again with every tile when HDR goes off.
 
-A stream keeps its own history, so `grab_tiles()` afterwards is still relative to the last frame `grab_tiles()` returned. Audits (`audit_every`) are for `grab_tiles()` only. On a busy screen a stream holds the frame the changes are relative to and up to `pool_size_frames + 1` images for reuse, each one whole frame.
+**Several consumers.** `camera.add_reader(*, policy="latest", max_age_ms=None, max_buffer_len=None)` returns a `TileReader` of the running stream, with the same `get_latest_tiles()`, `get_next_tiles()` and `stream_stats`, plus `close()` and `closed`. It is a context manager.
+
+- Each reader has its own queue, unfinished frame, leases (`pool_size_frames` each), counters and `since`. Everything above holds for each one separately. The camera's own `get_latest_tiles()` is one more reader, with the policy given to `start()`.
+- All readers get the same immutable snapshots. More readers cause no further acquisition, GPU copy or pixel copy.
+- A new reader is first given the frame the screen still shows, with every tile listed, so it need not wait for a change.
+- `"latest"` and `"drop_oldest"` readers never affect the others. A `"block"` reader holds capture back for all while its queue is full, until it reads, is closed, or is no longer referenced.
+- An outage withdraws the waiting frames of `"latest"` readers at once, and those of the others when capture is rebuilt. `CaptureGap.frames_dropped` counts the camera's own reader.
+- `stop()` and `release()` close every reader. Waiting calls return `None` at once. `add_reader()` without a running tile stream raises `RuntimeError`.
+- One reader belongs to one thread at a time.
+
+A stream keeps its own history, so `grab_tiles()` afterwards is still relative to the last frame `grab_tiles()` returned. Audits (`audit_every`) are for `grab_tiles()` only. On a busy screen every frame held is a whole image. Each reader holds what waits and the frame its changes are relative to, and readers at the same frame share it. The stream also keeps images for reuse, about as many as the readers can hold and at most eight.
 
 ## Tight rectangles
 

@@ -22,15 +22,20 @@ from test_change_map_fuzz import SEED, scan, tile_grid  # noqa: E402
 A, B, C = (0, 0, 40, 40), (200, 200, 260, 290), (130, 0, 180, 50)
 
 
+def main(camera):
+    return camera._tile_stream.main
+
+
 class Consumer:
     """Reads a stream, and checks each map against the pixels themselves."""
 
-    def __init__(self, camera, player):
+    def __init__(self, camera, player, reader=None):
         self.camera, self.player = camera, player
+        self.source = reader or camera
         self.image = self.id = None
 
     def take(self, call="get_latest_tiles", **options):
-        frame = getattr(self.camera, call)(**options)
+        frame = getattr(self.source, call)(**options)
         if frame is None:
             return None
         changes, now = frame.changes, frame.materialize()
@@ -108,7 +113,7 @@ def advance(camera, player, ms):
     with player._changed:
         player.caught_up = False
     player.play_until(ms, lambda: player.caught_up or (
-        camera._queue_policy == "block" and camera._queue_is_full()))
+        camera._tile_stream.held_back()))
 
 
 @pytest.mark.parametrize("part", range(4))
@@ -124,7 +129,7 @@ def test_every_map_matches_a_full_pixel_scan(replay, monkeypatch, policy, part):
         goal = min(end, player.now + int(rng.integers(1, 90)))
         advance(camera, player, goal)
         for _ in range(rng.integers(0, 4)):
-            if not camera._pooled_frames_deque and unfinished is None:
+            if not main(camera)._queue and unfinished is None:
                 break
             call = "get_latest_tiles" if rng.random() < 0.5 else "get_next_tiles"
             frame = consumer.take(call, tight_rectangles=bool(rng.random() < 0.3))
@@ -172,7 +177,7 @@ def test_block_delivers_every_frame_in_order(replay):  # noqa: F811
     camera, player, consumer = stream(replay, drawing(A, B, C, A, B, every=1), policy="block", pool=3)
     maps = []
     for _ in range(6):
-        player.play_until(1000, lambda: camera._pooled_frames_deque)
+        player.play_until(1000, lambda: main(camera)._queue)
         maps.append(consumer.handle("get_next_tiles"))
     assert sum(m.accumulated_frames for m in maps[1:]) + maps[0].accumulated_frames == 6
     assert [m.since for m in maps[1:]] == [m.frame_id for m in maps[:-1]]
@@ -250,6 +255,19 @@ def test_the_newest_is_offered_again_before_an_older_one(replay):  # noqa: F811
     assert older.changes.indices == (4, 5, 7, 8), "the same tiles, seen from the other side"
 
 
+def test_a_failed_newest_frame_is_not_lost_by_reading_older_ones(replay):  # noqa: F811
+    camera, player, consumer = stream(replay, drawing(A, B), policy="drop_oldest", pool=5)
+    player.play_to(250)
+    consumer.take().release()
+    sequences = []
+    for _ in range(3):
+        frame = consumer.take("get_next_tiles")
+        consumer.finish(frame)
+        sequences.append(frame.frame_id.sequence)
+    assert sequences == [1, 2, 3]
+    assert camera.get_next_tiles() is None
+
+
 def test_taking_the_next_frame_gives_up_on_the_last(replay):  # noqa: F811
     camera, player, consumer = stream(replay, drawing(A, B))
     player.play_to(50)
@@ -270,7 +288,7 @@ def test_expired_frames_are_skipped_and_their_changes_are_not(replay):  # noqa: 
     camera, player, consumer = stream(replay, drawing(A, B, C), policy="block", pool=3, max_age_ms=30)
     player.play_to(20)
     consumer.handle("get_next_tiles")
-    player.play_until(1000, camera._queue_is_full)       # A and B wait; C cannot come in
+    player.play_until(1000, camera._tile_stream.held_back)       # A and B wait; C cannot come in
     player.now += 100
     taken = []
     reader = threading.Thread(target=lambda: taken.append(consumer.take("get_next_tiles")))
@@ -310,7 +328,7 @@ def test_after_an_outage_every_tile_is_reported(replay, policy):  # noqa: F811
     player.play_to(30_000)
     assert camera.suspended_reason
     if policy == "latest":
-        assert camera._tile_stream.unfinished is None, "no longer what the screen shows"
+        assert main(camera)._unfinished is None, "no longer what the screen shows"
     player.play_to(61_500)
     changes = consumer.handle()
     assert (changes.reason, len(changes.indices)) == ("reset", 9)
@@ -420,13 +438,13 @@ def test_leases_are_limited_and_come_back(replay):  # noqa: F811
     player.play_to(250)
     with pytest.raises(PoolExhaustedError):
         camera.get_latest_tiles()
-    assert len(camera._pooled_frames_deque) == 1, "refused before it took the frame"
+    assert len(main(camera)._queue) == 1, "refused before it took the frame"
     held[0].release()
     camera.get_latest_tiles().finish()
     held[1].release()
     for _ in range(3):
         assert camera.get_latest_tiles() is None        # an empty wait keeps no slot
-    assert camera._tile_lease_slots._free == 2
+    assert main(camera)._leases._free == 2
 
 
 def test_stop_and_release_let_go_of_everything(replay):  # noqa: F811
@@ -437,7 +455,7 @@ def test_stop_and_release_let_go_of_everything(replay):  # noqa: F811
     camera.stop()
     gc.collect()
     assert not [o for o in gc.get_objects() if type(o) is consumers._Snapshot]
-    assert camera._queued_times() == {}
+    assert main(camera)._unfinished is None and not main(camera)._queue
 
 
 def test_one_buffer_is_enough_for_tiles(replay, monkeypatch):  # noqa: F811
@@ -448,17 +466,6 @@ def test_one_buffer_is_enough_for_tiles(replay, monkeypatch):  # noqa: F811
         player.play_to(at)
         consumer.handle()
     assert not warnings
-
-
-def test_only_the_times_of_frames_still_on_offer_are_kept(replay):  # noqa: F811
-    camera, player, consumer = stream(replay, drawing(*[A, B] * 5))
-    for at in range(50, 1000, 100):
-        player.play_to(at)
-        consumer.take().release()
-        assert len(camera._queued_times()) == 1
-    player.play_to(1050)
-    consumer.handle()
-    assert camera._queued_times() == {}
 
 
 def test_only_what_changed_is_read_back(replay):  # noqa: F811

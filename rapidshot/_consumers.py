@@ -1,8 +1,7 @@
 """Change maps relative to the last frame a consumer finished with.
 
-**Private.** ``start(tiles=True)`` has one reader, behind ``get_latest_tiles()``
-and ``get_next_tiles()``. Several readers of one capture work here but have no
-public API yet (ROADMAP § 7.5, 2.10).
+**Private.** This compares frames. Which frames a consumer is given, and when, is
+:mod:`rapidshot.tile_stream`'s business (ROADMAP § 7.5, 2.10).
 
 One capture publishes its tile snapshots. A reader takes one and gets the tiles
 that differ from the last frame *it finished with*, however many it skipped and

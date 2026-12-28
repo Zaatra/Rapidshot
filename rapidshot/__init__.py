@@ -44,6 +44,7 @@ from rapidshot.preprocess import to_nchw
 # Plain values with no OS dependency, so they import everywhere (§ 9).
 from rapidshot.identity import FrameId
 from rapidshot.recovery import CaptureGap
+from rapidshot.tile_stream import TileReader
 from rapidshot.changes import ChangeAuditStats, ChangedFrame, ChangeSet, TiledFrame
 from rapidshot.memory_pool import BufferReleasedError, PoolExhaustedError
 from rapidshot.sources import Monitor, Window, Region
@@ -87,7 +88,7 @@ __all__ = [
     "GpuConverter", "GpuTensor", "TensorTransfer", "CrossAdapterRequired",
     "TensorStream", "HdrClippedWarning", "SoftwareGpuWarning",
     "Monitor", "Window", "Region", "plan", "ChangedFrame", "ChangeSet", "TiledFrame", "ChangeAuditStats",
-    "CaptureGap", "FrameId",
+    "CaptureGap", "FrameId", "TileReader",
     "BufferReleasedError", "PoolExhaustedError",
 ]
 

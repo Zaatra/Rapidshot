@@ -26,9 +26,23 @@ streams tile snapshots under any policy, and `get_latest_tiles()` and
   skipped frames as well.
 - The error from `grab_tiles()` during a stream now names `start(tiles=True)`.
 
-`rapidshot/_consumers.py` already serves several readers of one capture, each
-relative to its own last finished frame. That part has no public API yet.
 Measurements: `benchmarks/tile_stream.py`, `benchmarks/consumer_history.py`.
+
+### Added — several consumers of one capture
+
+`camera.add_reader()` returns a `rapidshot.TileReader`: another consumer of a
+running `start(tiles=True)` stream, with its own policy, `max_age_ms`, queue
+length and statistics, and change maps relative to the last frame it finished.
+
+- The screen is captured once however many readers there are, and they share the
+  pixels. A slow, failing or stopped reader does not hold up the others.
+- **The exception is `policy="block"`:** it is promised every frame, so while its
+  queue is full capture waits, for all readers.
+- A reader that joins late is given what the screen shows now.
+- Readers end with `stop()`, and a waiting call then returns `None` at once.
+
+CPU only. Readers have no region or frame rate of their own yet.
+Measurements: `benchmarks/stream_readers.py`.
 
 ### Added — every captured image has an identity
 

@@ -481,6 +481,45 @@ def test_tile_stream_block():
         camera.release()
 
 
+def test_several_consumers_block():
+    """`add_reader()` twice, each read on its own thread until `stop()`."""
+    import threading
+    camera = _exact_camera()
+    counts, errors = {"ocr": 0, "log": 0}, []
+    try:
+        camera.start(tiles=True)
+        ocr = camera.add_reader()
+        log = camera.add_reader(policy="block", max_buffer_len=30)
+
+        def read(name, reader, call):
+            try:
+                while not reader.closed:
+                    frame = call()
+                    if frame is not None:
+                        with frame:
+                            assert len(frame.tiles) == len(frame.changes.rectangles)
+                            assert frame.materialize().shape[2] == 4 and frame.frame_id is not None
+                        counts[name] += 1
+            except BaseException as error:
+                errors.append(error)
+
+        threads = [threading.Thread(target=read, args=("ocr", ocr, ocr.get_latest_tiles)),
+                   threading.Thread(target=read, args=("log", log, log.get_next_tiles))]
+        for thread in threads:
+            thread.start()
+        threading.Event().wait(1.0)
+        camera.stop()
+        for thread in threads:
+            thread.join(5)
+            assert not thread.is_alive(), "stop() ends every reader's loop"
+        assert not errors, errors[0]
+        if not counts["ocr"]:
+            pytest.skip("no frame captured — the screen must be changing")
+        assert counts["log"] >= 1
+    finally:
+        camera.release()
+
+
 def test_exact_tiles_lease_raises_after_release():
     """The README promises `BufferReleasedError`, and the map staying readable."""
     camera = _exact_camera()

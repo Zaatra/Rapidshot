@@ -27,9 +27,9 @@ from rapidshot.util.errors import ( # Added for Phase 2
     RapidShotProtectedContentError,
     RapidShotSourceClosedError,
 )
-from rapidshot._consumers import ChangeReader, ConsumerHistory
 from rapidshot.identity import FrameId
 from rapidshot.recovery import CaptureGap, DuplicationLock
+from rapidshot.tile_stream import TileReader, _TileStream
 from rapidshot.util.desktop import describe_desktop_access
 from rapidshot.core.device import Device
 from rapidshot.core.output import Output
@@ -45,21 +45,6 @@ _camera_ids = itertools.count(1)
 
 class _TileCaptureValueError(ValueError):
     """The current capture geometry or texture cannot supply exact tiles."""
-
-
-class _TileStream:
-    """What ``start(tiles=True)`` adds to a stream: its history and its reader."""
-
-    def __init__(self):
-        # Its own, not grab_tiles()'s: that one's next map must stay relative to
-        # the last frame grab_tiles() returned.
-        self.history = _TiledHistory()
-        self.published = ConsumerHistory()
-        self.reader: ChangeReader = self.published.reader()
-        #: The frame handed out and not finished, while it may be offered again.
-        self.unfinished = None
-        #: Why the screen cannot be captured as tiles just now, or None.
-        self.refused: Optional[str] = None
 
 
 def _duplicator_class():
@@ -261,9 +246,9 @@ class ScreenCapture:
     #: existed.
     _queue_policy = "drop_oldest"
     _max_age_ms: Optional[float] = None
-    #: The running tile stream, and whether the last start() asked for one.
+    #: What the last start(tiles=True) began, closed once it has stopped. None
+    #: when the last start() was for frames.
     _tile_stream: Optional[_TileStream] = None
-    _streams_tiles = False
     #: Whether the last grab saw the screen unchanged, as opposed to returning
     #: None because it could not see it; set by `_grab_locked`.
     _last_grab_unchanged = False
@@ -905,10 +890,13 @@ class ScreenCapture:
             return  # Already announced; only the reason may have changed
         self._gap_suspended = True
         logger.warning(f"{self._last_capture_error_message} It resumes by itself.")
-        if self.is_capturing and self._queue_policy == "latest":
+        if self.is_capturing:
             # What waits there is no longer what the screen shows. The ordered
             # policies keep theirs: those frames did happen.
-            self._gap_frames_dropped += self._drain_frame_queue()
+            if self._tile_stream is not None:
+                self._gap_frames_dropped += self._tile_stream.interrupt(only_latest=True)
+            elif self._queue_policy == "latest":
+                self._gap_frames_dropped += self._drain_frame_queue()
         self._open_gap()
         self._report_gap("suspended", reason, None)
 
@@ -2749,15 +2737,15 @@ class ScreenCapture:
         self._max_age_ms = None if max_age_ms is None else float(max_age_ms)
 
         # Phase 4: Initialize deque for continuous mode
-        self._streams_tiles = bool(tiles)
-        self._tile_stream = _TileStream() if tiles else None
-        limit = self._queue_limit()
-        self._pooled_frames_deque = collections.deque(maxlen=limit)
-        if tiles:
-            # Besides what waits, the reader holds the frame its changes are relative to.
-            self._tile_stream.history.expect_holders(limit + 1)
+        self._tile_stream = None
+        # Tiles are queued by each reader for itself.
+        self._pooled_frames_deque = None if tiles else collections.deque(maxlen=self._queue_limit())
         self._queued_qpc = {}
         self._stream_counters = _new_stream_counters()
+        if tiles:
+            self._tile_stream = _TileStream(
+                self._stream_counters, leases=self._init_args.get("pool_size_frames", 2),
+                policy=policy, max_age_ms=self._max_age_ms, limit=self._tile_queue_limit(policy))
         self._last_dup_source = None
         self._frame_available_event.clear() # Clear before starting
         self._stop_capture_event.clear()
@@ -2807,8 +2795,6 @@ class ScreenCapture:
         pool_size = (pool.num_buffers if pool is not None
                      else self._init_args.get("pool_size_frames", 2))
         if pool_size < 2:
-            if self._tile_stream is not None:
-                return 1    # Tiles use no staging buffers, so none has to be free
             logger.warning(
                 f"pool_size_frames={pool_size} leaves no buffer free while a "
                 "frame is queued, so continuous BGRA capture cannot keep "
@@ -2823,6 +2809,62 @@ class ScreenCapture:
                 "BGRA queues staging-pool buffers, and one must stay free for "
                 "the next capture.")
         return min(limit, spare)
+
+    def _tile_queue_limit(self, policy: str, max_buffer_len: Optional[int] = None) -> int:
+        """How many tiled frames a reader may have waiting.
+
+        They use no staging buffers, but on a busy screen each is a whole image,
+        so by default they are bounded like BGRA frames.
+        """
+        if policy == "latest":
+            return 1
+        if max_buffer_len is not None:
+            return max_buffer_len
+        return min(self.max_buffer_len, max(1, self._init_args.get("pool_size_frames", 2) - 1))
+
+    def add_reader(self, *, policy: str = "latest", max_age_ms: Optional[float] = None,
+                   max_buffer_len: Optional[int] = None) -> TileReader:
+        """
+        Another consumer of the running ``start(tiles=True)`` stream.
+
+        The screen is still captured once. Each reader queues the same frames
+        under its own policy, without copying them, and its change maps are
+        relative to the last frame *it* finished. A slow or failing reader does
+        not affect the others, with one exception: a ``"block"`` reader is
+        promised every frame, so while its queue is full capture waits, for all.
+
+        Add readers after each ``start()``: they end with ``stop()``. The first
+        frame is what the screen shows now, and lists every tile. ::
+
+            camera.start(tiles=True)
+            ocr = camera.add_reader()
+            log = camera.add_reader(policy="block", max_buffer_len=30)
+            # then, each in its own thread: reader.get_latest_tiles(), ...
+
+        Args:
+            policy: As for :meth:`start`, which sets it for the camera's own
+                :meth:`get_latest_tiles`. If that one is never read, leave it at
+                ``"latest"``: with ``"block"`` it would hold capture back.
+            max_age_ms: As for :meth:`start`.
+            max_buffer_len: How many frames may wait with ``"drop_oldest"`` or
+                ``"block"``. One less than ``pool_size_frames`` by default. On a
+                busy screen each is a whole image (32 MiB at 4K).
+
+        Returns:
+            A :class:`~rapidshot.TileReader`. Close it when done.
+
+        Raises:
+            RuntimeError: If no ``start(tiles=True)`` stream is running.
+            ValueError: For an unknown policy, or a limit that is not positive.
+        """
+        _validate_queue_policy(policy, max_age_ms, False)
+        if max_buffer_len is not None:
+            _require_positive_int("max_buffer_len", max_buffer_len)
+        stream = self._tile_stream
+        if stream is None or stream.closed or not self.is_capturing:
+            raise RuntimeError("Readers need a running stream: call start(tiles=True) first.")
+        return stream.add_reader(policy=policy, max_age_ms=None if max_age_ms is None else float(max_age_ms),
+                                 limit=self._tile_queue_limit(policy, max_buffer_len))
 
     def stop(self):
         """
@@ -2893,7 +2935,8 @@ class ScreenCapture:
         # Phase 4/5: Release any remaining buffers in the deque
         self._drain_frame_queue()
         self._pooled_frames_deque = None
-        self._tile_stream = None
+        if self._tile_stream is not None:
+            self._tile_stream.close()
         return True
 
     def get_latest_frame(self, as_numpy: bool = True, *, with_id: bool = False):
@@ -3031,7 +3074,8 @@ class ScreenCapture:
         no tile that changed and changed back. The first map, and the first after
         capture was interrupted, reports every tile (``changes.since`` is None).
 
-        One consumer at a time: finish each frame before taking the next.
+        Finish each frame before taking the next. For several consumers, give
+        each its own :meth:`add_reader`.
 
         Args:
             tight_rectangles: Also find the bounding box of what changed inside
@@ -3048,7 +3092,7 @@ class ScreenCapture:
             PoolExhaustedError: If ``pool_size_frames`` tiled frames are out and
                 not released.
         """
-        return self._take_tiles(True, tight_rectangles)
+        return self._main_reader().get_latest_tiles(tight_rectangles=tight_rectangles)
 
     def get_next_tiles(self, *, tight_rectangles: bool = False) -> Optional[TiledFrame]:
         """
@@ -3058,74 +3102,22 @@ class ScreenCapture:
         Otherwise as :meth:`get_latest_tiles`. A frame that was not finished is
         offered again before any later one.
         """
-        return self._take_tiles(False, tight_rectangles)
+        return self._main_reader().get_next_tiles(tight_rectangles=tight_rectangles)
 
-    def _take_tiles(self, newest: bool, tight_rectangles: bool):
-        stream = self._tile_stream
-        if stream is None and self._streams_tiles:
-            return None     # Stopped: a consumer's loop ends as it would for frames
-        release_slot = self._tile_lease_slots.take()
-        frame = None
-        try:
-            snapshot = self._unfinished_first(newest)
-            if snapshot is None:
-                snapshot, _ = self._take_frame(newest, tiles=True)
-            if snapshot is None:
-                if stream.refused is not None:
-                    raise ValueError(stream.refused)
-                return None
-            frame = stream.reader.take(snapshot, tight_rectangles=tight_rectangles,
-                                       release_token=release_slot, on_finish=self._tiles_finished)
-            return frame
-        finally:
-            if frame is None:
-                release_slot()
+    def _main_reader(self) -> TileReader:
+        if self._tile_stream is None:
+            raise RuntimeError("Exact tiles need a stream started with start(tiles=True).")
+        return self._tile_stream.main
 
-    def _unfinished_first(self, newest: bool):
-        """The frame handed out before and not finished, if it is still next."""
-        with self._capture_lock:
-            stream = self._tile_stream
-            snapshot = None if stream is None else stream.unfinished
-            if snapshot is None:
-                return None
-            queue = self._pooled_frames_deque
-            if queue and (queue[-1 if newest else 0].step > snapshot.step) == newest:
-                return None
-            entry = self._queued_times().get(id(snapshot))
-            if entry is not None and self._is_expired(self._ages(entry, self._qpc_now_if_needed())[1]):
-                self._offer_again(None)
-                self._stream_counter_state()["frames_expired"] += 1
-                return None
-            return snapshot
-
-    def _offer_again(self, snapshot, entry=None) -> None:
-        """Remember a frame, with its times, until it is finished or replaced."""
-        stream = self._tile_stream
-        if stream is None:
-            return
-        if stream.unfinished is not None:
-            self._queued_times().pop(id(stream.unfinished), None)
-        stream.unfinished = snapshot
-        if entry is not None:
-            self._queued_times()[id(snapshot)] = entry
-
-    def _tiles_finished(self, snapshot) -> None:
-        with self._capture_lock:
-            stream = self._tile_stream
-            if stream is not None and stream.unfinished is snapshot:
-                self._offer_again(None)
-
-    def _take_frame(self, newest: bool, tiles: bool = False):
+    def _take_frame(self, newest: bool):
         """Take one frame and its id out of the queue: the newest, or the oldest.
 
         Waits up to a second in all, including any time spent skipping frames
         older than ``max_age_ms``.
         """
-        if tiles != self._streams_tiles:
+        if self._tile_stream is not None:
             raise RuntimeError(
-                "This stream was started with tiles=True. Read it with get_latest_tiles() or get_next_tiles()."
-                if self._streams_tiles else
-                "Exact tiles need a stream started with start(tiles=True).")
+                "This stream was started with tiles=True. Read it with get_latest_tiles() or get_next_tiles().")
         deadline = time.monotonic() + 1.0
         while True:
             remaining = deadline - time.monotonic()
@@ -3148,8 +3140,7 @@ class ScreenCapture:
                     # and a caller reading the array it wrapped would then be
                     # looking at a buffer the next capture is writing into.
                     candidate = queue.pop() if newest else queue.popleft()
-                    entry = self._queued_times().get(id(candidate), _NO_TIMES)
-                    frame_id = entry[2]
+                    frame_id = self._queued_times().get(id(candidate), _NO_TIMES)[2]
                     age_ms, unconfirmed_ms = self._forget_queued(candidate, now_qpc)
                     if self._is_expired(unconfirmed_ms):
                         expired.append(candidate)
@@ -3162,8 +3153,6 @@ class ScreenCapture:
                         continue
                     frame = candidate
                     self._note_consumed(age_ms)
-                    if tiles:
-                        self._offer_again(candidate, entry)
                     break
 
                 # video_mode duplicates the newest frame when the screen is
@@ -3239,14 +3228,6 @@ class ScreenCapture:
         frames are superseded by it whatever the screen does, so only the
         newest is renewed.
         """
-        if self._tile_stream is not None:
-            # The newest captured may also be out with the reader, who can be
-            # offered it again.
-            newest = self._tile_stream.published.latest
-            entry = self._queued_times().get(id(newest))
-            if entry is not None:
-                self._queued_times()[id(newest)] = (entry[0], now_qpc, entry[2])
-            return
         queue = self._pooled_frames_deque
         # Only while the newest frame captured is still queued. Once a reader
         # has taken it, the last frame left in a drop_oldest queue is an older
@@ -3268,14 +3249,7 @@ class ScreenCapture:
         ``(None, None)`` if it had no times or ``now_qpc`` was not given.
         """
         entry = self._queued_times().pop(id(frame), None)
-        if entry is None:
-            return None, None
-        return self._ages(entry, now_qpc)
-
-    @staticmethod
-    def _ages(entry, now_qpc: Optional[int]):
-        """``(pixel_age_ms, unconfirmed_ms)`` of a recorded entry, as above."""
-        if now_qpc is None:
+        if entry is None or now_qpc is None:
             return None, None
         from rapidshot.frame import _qpc_freq
         scale = 1000.0 / _qpc_freq()
@@ -3350,8 +3324,13 @@ class ScreenCapture:
           one has been. On a still screen this grows with the time since the
           last change, which is what it is: the pixels' age, not staleness.
 
-        Counters stay readable after ``stop()``.
+        Counters stay readable after ``stop()``. On a ``start(tiles=True)``
+        stream what was consumed, replaced, dropped or expired is counted for
+        this camera's own :meth:`get_latest_tiles`; every
+        :class:`~rapidshot.TileReader` counts its own.
         """
+        if self._tile_stream is not None:
+            return self._tile_stream.main.stream_stats
         with self._capture_lock:
             counters = dict(self._stream_counter_state())
         count = counters.pop("_age_count")
@@ -3401,7 +3380,8 @@ class ScreenCapture:
                     self._stop_capture_event.set() # Signal thread to stop
                     break # Exit while loop
 
-                if self._queue_policy == "block" and self._queue_is_full():
+                if (self._queue_policy == "block" and self._queue_is_full() if tile_stream is None
+                        else tile_stream.held_back()):
                     # Hold capture back rather than drop a queued frame. The
                     # screen updates meanwhile are not lost silently: Windows
                     # merges them into the next frame acquired, whose
@@ -3438,9 +3418,14 @@ class ScreenCapture:
                             # before start() is not a frame this run dropped.
                             counters["capture_drops"] += max(0, accumulated - 1)
                         counters["frames_captured"] += 1
-                        evicted_buffer = self._queue_frame(
-                            grab_result, pixels_qpc, captured_qpc, frame_id)
-                        self._last_dup_source = grab_result
+                        evicted_buffer = None
+                        if tile_stream is None:
+                            evicted_buffer = self._queue_frame(
+                                grab_result, pixels_qpc, captured_qpc, frame_id)
+                            self._last_dup_source = grab_result
+                    if tile_stream is not None:
+                        tile_stream.deliver(grab_result, pixels_qpc, captured_qpc)
+                        continue
                     # Check the evicted buffer back in outside the capture
                     # lock: release() takes the pool's own lock, and holding
                     # both here stalls every get_latest_frame() consumer for
@@ -3453,6 +3438,12 @@ class ScreenCapture:
                         logger.info("Continuous mode: Grab failed, re-initialization pending or in progress.")
                         self._pause(0.1)
                     continue  # _grab waits, then tries again
+
+                if tile_stream is not None:
+                    if self._last_grab_unchanged:   # As below, for whichever reader has a limit
+                        from rapidshot.frame import _qpc_now
+                        tile_stream.confirm(_qpc_now())
+                    continue
 
                 if (grab_result is None and self._max_age_ms is not None
                         and self._last_grab_unchanged):
@@ -3578,6 +3569,7 @@ class ScreenCapture:
 
     def _grab_for_tile_stream(self, stream: _TileStream):
         """The next tile snapshot and its id, or ``(None, None)``."""
+        stream.prepare()
         with self._dup_lock():
             try:
                 frame = self._grab_tiled_locked(stream.history, lease=False)
@@ -3591,7 +3583,7 @@ class ScreenCapture:
             if frame is None:
                 return None, None
             stream.refused = None
-            return stream.published.publish(frame), frame.frame_id
+            return stream.publish(frame), frame.frame_id
 
     @staticmethod
     def _wait_for_device_copy() -> None:
@@ -3612,10 +3604,11 @@ class ScreenCapture:
         Safe to call when there is no queue -- outside continuous mode there is
         nothing to drain.
         """
+        if self._tile_stream is not None:
+            return self._tile_stream.interrupt(only_latest=False)
         queue = getattr(self, "_pooled_frames_deque", None)
         if queue is None:
             self._last_dup_source = None
-            self._offer_again(None)
             return 0
 
         with self._capture_lock:
@@ -3623,7 +3616,6 @@ class ScreenCapture:
             # it so a slow pool cannot block the producer.
             stale_frames = list(queue)
             queue.clear()
-            self._offer_again(None)
             self._queued_times().clear()
             self._last_dup_source = None
         for frame in stale_frames:
@@ -3776,7 +3768,8 @@ class ScreenCapture:
 
             self._change_history = None
             self._tile_history = None
-            self._tile_stream = None
+            if self._tile_stream is not None:
+                self._tile_stream.close()
 
             # A Frame still holding the desktop texture would keep DXGI's
             # surface pinned past the duplicator's own teardown.

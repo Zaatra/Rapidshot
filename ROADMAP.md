@@ -3707,8 +3707,7 @@ bundle = group.capture(target_time=qpc, tolerance_us=1500)
 >
 > Exact in 120 random sequences against a full pixel scan, through the replayed
 > camera, and with four reader threads on a real 800x600 window on both
-> duplicators. **Not done:** full-screen 4K on real hardware, and a public API for
-> more than one reader.
+> duplicators. **Not done:** full-screen 4K on real hardware.
 >
 > **Exact tiles from a running stream: built 2026-12-28.** `start(tiles=True)`,
 > `get_latest_tiles()`, `get_next_tiles()` and `TiledFrame.finish()`, on the
@@ -3729,6 +3728,37 @@ bundle = group.capture(target_time=qpc, tolerance_us=1500)
 > 4.50 and 3.88 ms for streaming frames and comparing them. Pixel age once the
 > answer is known: 0.9 against 5.7 ms sparse, 4 against 7 ms dense. Idle CPU was
 > at most 1% of a core for all; the clock is too coarse to rank them.
+>
+> **Several consumers of one stream: built 2026-12-28.** `camera.add_reader()`
+> and `rapidshot.TileReader` (`rapidshot/tile_stream.py`): own policy,
+> `max_age_ms`, queue length, leases and statistics, one capture. The camera's
+> own `get_latest_tiles()` is one of the readers. Settled on the way:
+>
+> - **`"block"` holds capture back for everyone.** Promising one reader every
+>   frame and never slowing the rest cannot both hold with bounded memory. So it
+>   is allowed, bounded, and said plainly; a reader that is closed or no longer
+>   referenced stops doing it.
+> - **A late reader is given the newest frame.** On a still screen it would
+>   otherwise wait for the next change to see anything.
+> - **A failed frame outlives reading older ones.** `drop_oldest` can fail on the
+>   newest and then read on in older frames, and the newest must still come back.
+>
+> Live on Machine A, five readers with different policies and speeds, both
+> duplicators, sparse and dense: 5,315 maps checked against a full comparison,
+> none wrong, and `"block"` skipped no captured image.
+> `benchmarks/stream_readers.py`, 1080p, one reader's p95 pixel age, median of
+> three runs:
+>
+> | Company | Sparse | Dense |
+> | --- | --- | --- |
+> | alone | 1.35 ms | 5.35 ms |
+> | with 3 more readers | 1.26 ms | 5.83 ms |
+> | with 3 stalled readers | 1.32 ms | 5.50 ms |
+> | *today: 4 threads comparing copies of a frame stream* | 11.89 ms | 11.21 ms |
+>
+> Runs of one row differ by up to 0.9 ms, so the dense +9% with three more
+> readers is not established either way. **Not done:** a region and `max_rate`
+> per reader, which the 2.10 plan also asks for, and `async`.
 
 > **This was numbered 2.9 until 2026-11-26.** 2.9 went to § 7.4b's exact change
 > detection instead, which was ready and measured first. Nothing in this
