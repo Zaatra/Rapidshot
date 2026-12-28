@@ -16,7 +16,7 @@ from rapidshot.memory_pool import (
 )
 from rapidshot.changes import (
     TILE_SIZE, ChangeAuditStats, ChangedFrame, TiledFrame, _ChangeHistory, _LeaseSlots, _merged_boxes,
-    _TiledHistory,
+    _shared_bytes, _TiledHistory,
 )
 from rapidshot.util.errors import ( # Added for Phase 2
     RapidShotError,
@@ -1154,7 +1154,7 @@ class ScreenCapture:
         try:
             frame = self._read_tiled_locked(region, history, tight_rectangles, audit_every, release_slot)
             delivered = True
-            return frame
+            return self._tile_lease_slots.note(frame)
         finally:
             if not delivered:
                 release_slot()
@@ -2619,6 +2619,7 @@ class ScreenCapture:
         policy: Optional[str] = None,
         max_age_ms: Optional[float] = None,
         tiles: bool = False,
+        max_memory_mb: Optional[float] = None,
     ):
         """
         Start capturing frames.
@@ -2674,12 +2675,25 @@ class ScreenCapture:
                 and ``max_age_ms`` work as above. Needs DXGI capture with CPU
                 BGRA output, like :meth:`grab_tiles`, and cannot be combined
                 with ``video_mode``, which repeats frames that did not change.
+            max_memory_mb: With ``tiles``, the most memory (in units of 10^6
+                bytes) to keep for all readers of this stream together. When the
+                next image would not fit, memory kept for reuse goes first, then
+                the oldest waiting frames of ``"drop_oldest"`` readers, and for a
+                ``"block"`` reader capture waits. Frames in use cannot be taken
+                back. A limit below ``2 + readers * (2 + pool_size_frames)``
+                images of the captured size leaves no room for them and is
+                refused, here and by :meth:`add_reader`. Above that they can
+                still exceed it, in rare cases or when consumers keep frames of
+                closed readers; :meth:`memory_stats` shows it. None, the default,
+                sets no limit beyond the queues' lengths.
 
         Raises:
             ValueError: If delay is negative or not a number, if ``policy`` is
                 not one of :data:`QUEUE_POLICIES`, if ``max_age_ms`` is not a
                 positive number, for ``policy="latest"`` with ``video_mode``,
-                or for ``tiles`` on a camera or mode that cannot deliver them.
+                for ``tiles`` on a camera or mode that cannot deliver them, or
+                for a ``max_memory_mb`` that is not positive, too small, or
+                without ``tiles``.
             RuntimeError: If a previous capture thread that ``stop()`` gave up
                 on is still running.
         """
@@ -2692,6 +2706,12 @@ class ScreenCapture:
             raise ValueError(f"delay must be a non-negative number of seconds, got {delay!r}")
         policy = default_queue_policy(video_mode) if policy is None else policy
         _validate_queue_policy(policy, max_age_ms, video_mode)
+        if max_memory_mb is not None:
+            if (isinstance(max_memory_mb, bool) or not isinstance(max_memory_mb, (int, float))
+                    or not 0 < max_memory_mb < float("inf")):
+                raise ValueError(f"max_memory_mb must be a positive number, got {max_memory_mb!r}")
+            if not tiles:
+                raise ValueError("max_memory_mb is for tiles=True. A stream of frames keeps at most max_buffer_len.")
         if tiles:
             if video_mode:
                 raise ValueError(
@@ -2732,20 +2752,23 @@ class ScreenCapture:
             self._requested_region = self._normalize_region(region)
             self._region_set_by_user = True
         self._validate_region(region)
+        counters, stream = _new_stream_counters(), None
+        if tiles:       # Before anything is running, because the limit may be refused
+            stream = _TileStream(
+                counters, leases=self._init_args.get("pool_size_frames", 2),
+                handed_out=self._tile_lease_slots, size=(self.shot_w, self.shot_h),
+                budget=None if max_memory_mb is None else int(max_memory_mb * 1e6), policy=policy,
+                max_age_ms=None if max_age_ms is None else float(max_age_ms), limit=self._tile_queue_limit(policy))
         self.is_capturing = True
         self._queue_policy = policy
         self._max_age_ms = None if max_age_ms is None else float(max_age_ms)
 
         # Phase 4: Initialize deque for continuous mode
-        self._tile_stream = None
+        self._tile_stream = stream
         # Tiles are queued by each reader for itself.
         self._pooled_frames_deque = None if tiles else collections.deque(maxlen=self._queue_limit())
         self._queued_qpc = {}
-        self._stream_counters = _new_stream_counters()
-        if tiles:
-            self._tile_stream = _TileStream(
-                self._stream_counters, leases=self._init_args.get("pool_size_frames", 2),
-                policy=policy, max_age_ms=self._max_age_ms, limit=self._tile_queue_limit(policy))
+        self._stream_counters = counters
         self._last_dup_source = None
         self._frame_available_event.clear() # Clear before starting
         self._stop_capture_event.clear()
@@ -3314,6 +3337,66 @@ class ScreenCapture:
         """
         present = _int_attr(getattr(self, "_duplicator", None), "last_present_time")
         return present or captured_qpc
+
+    def memory_stats(self) -> dict:
+        """
+        What this camera keeps in memory now, in bytes. Works whether it is
+        capturing or not, and costs the capture nothing until it is called.
+
+        - ``total_bytes``: the sum of the entries below it.
+        - ``staging_bytes``: the texture pixels are read back through. The
+          graphics driver holds it, in system memory.
+        - ``pool_bytes``: the frame buffers made in advance.
+        - ``queued_bytes``: frames waiting in a ``start()`` stream that are not
+          in one of those buffers.
+        - ``history_bytes``: the private image :meth:`grab_with_changes` compares
+          with.
+        - ``tile_bytes``: tiled images: the newest, and all that readers and
+          consumers hold. Pixels they share are counted once.
+        - ``spare_bytes``: whole images kept for reuse on a busy screen.
+
+        Also ``pool_in_use_bytes``, the part of ``pool_bytes`` that is handed out;
+        ``images_allocated`` and ``images_reused``, how many whole images a busy
+        screen has needed from new and from used memory; and ``max_memory_mb``.
+
+        Not included: copies you made, tiles you still use after releasing their
+        frame, the textures of :meth:`grab_frame` and
+        :class:`~rapidshot.GpuConverter`, and what Windows and the driver keep.
+        With ``nvidia_gpu`` the buffers are in GPU memory. Which reader holds
+        what: :meth:`TileReader.memory_stats <rapidshot.TileReader.memory_stats>`.
+        """
+        # No duplication lock: the capture thread holds it while it waits for the
+        # screen. Everything read here is replaced as a whole, never edited.
+        stage, stream = self._stagesurf, self._tile_stream
+        texture_bytes = 0
+        if stage is not None:
+            texture_bytes = stage.width * stage.height * hdr.bytes_per_pixel(stage.dxgi_format)
+        buffers = [buffer for pool in (self.memory_pool, self._output_pool) if pool is not None
+                   for buffer in list(pool._buffers)]
+        pooled = {id(buffer.array) for buffer in buffers}
+        with self._capture_lock:
+            waiting = [self._frame_array(frame) for frame in self._pooled_frames_deque or ()]
+        histories = [history for history in (self._tile_history, stream and stream.history) if history]
+        # Every frame a consumer has, whether its reader or stream still exists.
+        images = self._tile_lease_slots.pages_in_hand() + (stream.images() if stream else [])
+        if self._tile_history is not None:
+            images += self._tile_history.images()
+        compared = self._change_history
+        kept = {
+            "staging_bytes": texture_bytes,
+            "pool_bytes": sum(buffer.nbytes for buffer in buffers),
+            "queued_bytes": sum(array.nbytes for array in waiting if id(array) not in pooled),
+            "history_bytes": 0 if compared is None else compared.size_bytes,
+            "tile_bytes": _shared_bytes(images),
+            "spare_bytes": sum(history.spare_bytes for history in histories),
+        }
+        return {
+            "total_bytes": sum(kept.values()), **kept,
+            "pool_in_use_bytes": sum(buffer.nbytes for buffer in buffers if buffer.state == "IN_USE"),
+            "images_allocated": sum(history.images_allocated for history in histories),
+            "images_reused": sum(history.images_reused for history in histories),
+            "max_memory_mb": None if stream is None or stream.budget is None else stream.budget / 1e6,
+        }
 
     @property
     def stream_stats(self) -> dict:

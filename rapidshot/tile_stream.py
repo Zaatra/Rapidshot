@@ -8,13 +8,15 @@ finished (:mod:`rapidshot._consumers`).
 from __future__ import annotations
 
 import time
-from collections import deque
+from collections import Counter, deque
 from threading import Condition, Lock
 from typing import Any, Deque, Optional, Tuple
 from weakref import WeakSet
 
 from rapidshot._consumers import ChangeReader, ConsumerHistory, RegionView
-from rapidshot.changes import Rectangle, TiledFrame, _LeaseSlots, _TiledHistory
+from rapidshot.changes import (
+    Rectangle, TiledFrame, _LeaseSlots, _page_sizes, _shared_bytes, _TiledHistory,
+)
 
 __all__ = ["TileReader"]
 
@@ -54,12 +56,17 @@ class _TileStream:
     reader's statistics include.
     """
 
-    def __init__(self, counters: dict, *, leases: int, **main_reader):
+    def __init__(self, counters: dict, *, leases: int, handed_out: _LeaseSlots, size: Tuple[int, int],
+                 budget: Optional[int] = None, **main_reader):
         # Its own history, not grab_tiles()'s: that one's next map must stay
         # relative to the last frame grab_tiles() returned.
         self.history = _TiledHistory()
         self.counters = counters
         self.leases = leases
+        self.handed_out = handed_out    # the camera's list of frames consumers have
+        #: The most bytes to keep, or None. See :meth:`_over_budget`.
+        self.budget = budget
+        self._image_bytes = size[0] * size[1] * 4
         self.closed = False
         #: Why the screen cannot be captured as tiles just now, or None.
         self.refused: Optional[str] = None
@@ -81,6 +88,12 @@ class _TileStream:
         with self.lock:
             if self.closed:
                 raise RuntimeError("The stream has stopped.")
+            needed = self._least_bytes(len(self._readers) + 1)
+            if self.budget is not None and needed > self.budget:
+                raise ValueError(
+                    f"max_memory_mb={self.budget / 1e6:g} is too little for {len(self._readers) + 1} reader(s) of "
+                    f"this screen: what they may hold at once takes up to {needed / 1e6:.0f} MB. Allow more, "
+                    f"capture a smaller region, or lower pool_size_frames ({self.leases}).")
             self._readers.add(reader)
             newest = self._newest
             if newest is not None:
@@ -88,6 +101,12 @@ class _TileStream:
                 # reader would otherwise wait for the next change to see it.
                 reader._put(newest.snapshot, self._origin, newest.pixels_qpc, newest.confirmed_qpc)
         return reader
+
+    def _least_bytes(self, readers: int) -> int:
+        """What frames in use can take, which no budget can get back: the image
+        captured last and the next one, and for each reader the frame its changes
+        are relative to, one that waits, and those its consumer holds."""
+        return self._image_bytes * (2 + readers * (2 + self.leases))
 
     def remove(self, reader: "TileReader") -> None:
         with self.lock:
@@ -108,6 +127,7 @@ class _TileStream:
     def publish(self, frame: TiledFrame, region: Rectangle):
         """Make a frame the newest. ``region`` is the part of the screen it shows."""
         self._origin = region[:2]
+        self._image_bytes = frame.changes.size[0] * frame.changes.size[1] * 4
         return self._published.publish(frame)
 
     def deliver(self, snapshot, pixels_qpc: int, captured_qpc: int) -> None:
@@ -129,10 +149,61 @@ class _TileStream:
                 reader._still(now)
 
     def held_back(self) -> bool:
-        """Whether a ``"block"`` reader has no room for another frame."""
+        """Whether a ``"block"`` reader has no room for another frame, or there
+        is no memory for one."""
         now, _ = _clock()
         with self.lock:
-            return any(reader._holds_back(now) for reader in self._readers)
+            return any(reader._holds_back(now) for reader in self._readers) or self._over_budget()
+
+    def _over_budget(self) -> bool:
+        """Make room for one more image within the budget. True if only a
+        ``"block"`` reader's frames are left to go, so capture has to wait for it.
+
+        First the images kept for reuse go, then the oldest frames that wait for
+        a ``"drop_oldest"`` reader, whoever has most first. Never one that would
+        free nothing, because another reader has it too.
+        """
+        budget, spares, image = self.budget, self.history._spares, self._image_bytes
+        if budget is None:
+            return False
+        # A whole image and at most as much in single tiles for each, which
+        # settles it most of the time.
+        if (2 * len(self._images()) + 1) * image + self.history.spare_bytes <= budget:
+            return False
+
+        fixed: dict = {}
+        for pages in self._images(droppable=False):
+            fixed.update(_page_sizes(pages))
+        older = {reader: deque({page: size for page, size in _page_sizes(one.snapshot.pages).items()
+                                if page not in fixed} for one in reader._droppable())
+                 for reader in self._readers}
+        sizes = {page: size for frames in older.values() for own in frames for page, size in own.items()}
+        uses = Counter(page for frames in older.values() for own in frames for page in own)
+        kept = sum(fixed.values()) + sum(sizes.values())
+        while kept + self.history.spare_bytes + (0 if spares else image) > budget:
+            if len(spares) > 1:
+                spares.popleft()
+                continue
+            worth = [reader for reader, frames in older.items() if any(frames)]
+            if not worth:
+                return any(reader._policy == "block" and reader._waiting() > 1 for reader in self._readers)
+            longest = max(worth, key=lambda reader: len(older[reader]))
+            longest._lose(longest._queue.popleft(), "consumer_drops")
+            for page in older[longest].popleft():
+                uses[page] -= 1
+                if not uses[page]:
+                    kept -= sizes[page]     # A whole image is a spare from here on
+        return False
+
+    def images(self) -> list:
+        """The pages of every image that is kept for this stream."""
+        with self.lock:
+            return self._images()
+
+    def _images(self, droppable: bool = True) -> list:
+        images = [pages for reader in self._readers for pages in reader._images(droppable)]
+        images += self.history.images() + self.handed_out.pages_in_hand()
+        return list({id(pages): pages for pages in images}.values())
 
     def interrupt(self, *, only_latest: bool) -> int:
         """Capture lost the screen. Withdraw what is no longer on it. The ordered
@@ -270,7 +341,7 @@ class TileReader:
 
     def _withdraw(self) -> int:
         """Forget what waits, and say how many frames that was."""
-        lost = len(self._queue) + (self._next is not None)
+        lost = self._waiting()
         self._queue.clear()
         self._next = self._unfinished = self._showing = None
         return lost
@@ -310,6 +381,52 @@ class TileReader:
     def region(self) -> Optional[Rectangle]:
         """The part of the screen it reads, or None for all that is captured."""
         return self._region
+
+    def _waiting(self) -> int:
+        return len(self._queue) + (self._next is not None)
+
+    def _droppable(self) -> list:
+        """The waiting frames that ``"drop_oldest"`` can do without: all but the newest."""
+        if self._policy != "drop_oldest":
+            return []
+        return list(self._queue)[:self._waiting() - 1]
+
+    def _images(self, droppable: bool = True) -> list:
+        """The pages of every frame it keeps, under the stream's lock."""
+        waiting = list(self._queue)
+        if not droppable:
+            waiting = waiting[len(self._droppable()):]
+        captured = [*waiting, self._next, self._unfinished]
+        snapshots = [one.snapshot for one in captured if one is not None]
+        if self._changes is not None:
+            snapshots += self._changes.held()
+        return [snapshot.pages for snapshot in snapshots] + self._leases.pages_in_hand()
+
+    def memory_stats(self) -> dict:
+        """What this reader keeps in memory, in bytes.
+
+        - ``retained_bytes``: every frame it holds: waiting, in the consumer's
+          hands, or the one its changes are relative to.
+        - ``exclusive_bytes``: the part nobody else on this stream holds, so what
+          closing it would free.
+        - ``frames_waiting`` and ``frames_in_hand``.
+
+        Readers share pixels, so the first does not add up over readers.
+        :meth:`ScreenCapture.memory_stats <rapidshot.ScreenCapture.memory_stats>`
+        has the total.
+        """
+        stream = self._stream
+        with stream.lock:
+            own = self._images()
+            others = [pages for reader in stream._readers if reader is not self for pages in reader._images()]
+            others += stream.history.images()
+            waiting = self._waiting()
+        return {
+            "retained_bytes": _shared_bytes(own),
+            "exclusive_bytes": _shared_bytes(own + others) - _shared_bytes(others),
+            "frames_waiting": waiting,
+            "frames_in_hand": len(self._leases.pages_in_hand()),
+        }
 
     def close(self) -> None:
         """Stop reading. Frames already taken stay valid until released."""
@@ -385,7 +502,7 @@ class TileReader:
                     self._handed_out(captured, unchanged=True)
                     continue
                 self._handed_out(captured)
-                frame = taken
+                frame = self._stream.handed_out.note(self._leases.note(taken))
                 return frame
         finally:
             if frame is None:

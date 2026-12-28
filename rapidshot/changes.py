@@ -3,7 +3,8 @@
 from collections import deque
 from dataclasses import dataclass
 from threading import Lock
-from typing import Callable, Optional, Tuple, Union
+from typing import Callable, Dict, Iterable, List, Optional, Tuple, Union
+from weakref import WeakSet
 
 import numpy as np
 
@@ -111,10 +112,23 @@ class _LeaseSlots:
 
     def __init__(self, count: int):
         self._lock = Lock()
-        self._free = count
+        self._free = self.count = count
+        self._frames: "WeakSet[TiledFrame]" = WeakSet()
 
     def has_available(self) -> bool:
         return self._free > 0
+
+    def note(self, frame: "TiledFrame") -> "TiledFrame":
+        """Remember what was handed out, for the memory statistics alone."""
+        with self._lock:
+            self._frames.add(frame)
+        return frame
+
+    def pages_in_hand(self) -> list:
+        """The pages of every frame that was not released yet."""
+        with self._lock:
+            pages = [frame._pages for frame in self._frames]
+        return [getattr(held, "captured", held) for held in pages if held is not None]
 
     def take(self) -> Callable[[], None]:
         """Take a slot and return the call that gives it back, once."""
@@ -137,7 +151,7 @@ class _LeaseSlots:
 class TiledFrame:
     """A snapshot of BGRA tile pages and its exact change map."""
 
-    __slots__ = ("_pages", "_changes", "_release_token", "_on_finish")
+    __slots__ = ("_pages", "_changes", "_release_token", "_on_finish", "__weakref__")
 
     def __init__(self, pages, changes, *, release_token=None, on_finish=None):
         self._pages = pages
@@ -265,6 +279,11 @@ class _RegionPages:
     def __init__(self, pages, size, region, rectangles, pieces):
         self._pages, self._size, self._region = pages, size, region
         self._rectangles, self._pieces = rectangles, pieces
+
+    @property
+    def captured(self):
+        """All that this keeps in memory: the captured image's pages."""
+        return self._pages
 
     def __getitem__(self, index):
         pieces = self._pieces[index]
@@ -567,6 +586,22 @@ class _TilePlan:
     frame_id: Optional[FrameId]
 
 
+class _Spares(deque):
+    """Memory of whole images, kept for the next ones of the same shape."""
+
+    limit = 1
+    shape = None
+
+    def offer(self, memory: np.ndarray) -> None:
+        if memory.shape == self.shape and len(self) < self.limit:
+            self.append(memory)
+
+    def keep(self, limit: int) -> None:
+        self.limit = limit
+        while len(self) > limit:
+            self.popleft()
+
+
 class _WholeFrame:
     """The memory of one whole frame, offered for reuse once nothing views it.
 
@@ -574,12 +609,14 @@ class _WholeFrame:
     this object alive, so its memory is never overwritten under a view.
     """
 
-    __slots__ = ("memory", "_spares")
+    __slots__ = ("memory", "reused", "_spares")
 
     def __init__(self, shape, spares):
         memory = spares.pop() if spares else None
         self._spares = spares
-        self.memory = memory if memory is not None and memory.shape == shape else np.empty(shape, dtype=np.uint8)
+        spares.shape = shape
+        self.reused = memory is not None and memory.shape == shape
+        self.memory = memory if self.reused else np.empty(shape, dtype=np.uint8)
 
     @property
     def __array_interface__(self):
@@ -589,7 +626,21 @@ class _WholeFrame:
     def __del__(self):
         memory = getattr(self, "memory", None)
         if memory is not None:
-            self._spares.append(memory)
+            self._spares.offer(memory)
+
+
+def _page_sizes(pages: Iterable) -> Dict[int, int]:
+    """The bytes of each distinct page, by identity. A whole image counts once."""
+    return {id(page): len(page) if isinstance(page, bytes) else page.nbytes
+            for page in {id(page): page for page in pages}.values()}
+
+
+def _shared_bytes(images: Iterable) -> int:
+    """How much memory some tiled images take together, their shared pages once."""
+    sizes: Dict[int, int] = {}
+    for pages in images:
+        sizes.update(_page_sizes(pages))
+    return sum(sizes.values())
 
 
 class _TiledHistory:
@@ -602,8 +653,10 @@ class _TiledHistory:
         self._seeded = False
         self._frame_id = None
         self._untrusted_source = None
+        # Whole images made for a busy screen, in new memory and in used.
+        self.images_allocated = self.images_reused = 0
         # One spare is enough: a busy screen alternates between two frames.
-        self._spares = deque(maxlen=1)
+        self._spares = _Spares()
         self.clear()
 
     def expect_holders(self, count: int) -> None:
@@ -614,14 +667,19 @@ class _TiledHistory:
         as long as filling memory used before (10.2 against 1.1 ms at 4K), so as
         many images as can be given back between two captures are kept for reuse.
         """
-        self._spares = deque(self._spares, maxlen=1 + count)
+        self._spares.keep(1 + count)
 
     @property
     def size_bytes(self) -> int:
-        if self._pages is None:
-            return 0
-        whole = {id(page): page.nbytes for page in self._pages if not isinstance(page, bytes)}
-        return sum(len(page) for page in self._pages if isinstance(page, bytes)) + sum(whole.values())
+        return _shared_bytes(self.images())
+
+    @property
+    def spare_bytes(self) -> int:
+        return sum(memory.nbytes for memory in list(self._spares))
+
+    def images(self) -> List:
+        """The pages of the image it keeps, if any."""
+        return [] if self._pages is None else [self._pages]
 
     def clear(self) -> None:
         self._pages = None
@@ -725,6 +783,10 @@ class _TiledHistory:
                 or pixels.shape != (height, width, 4)):
             raise ValueError("A busy update must provide BGRA8 pixels of the requested size")
         owner = _WholeFrame((height, width, 4), self._spares)
+        if owner.reused:
+            self.images_reused += 1
+        else:
+            self.images_allocated += 1
         image = owner.memory
         if len(plan.read_indices) == len(plan.rectangles):
             np.copyto(image, pixels)

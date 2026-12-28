@@ -438,6 +438,11 @@ class ChangeReader:
         pages = snapshot.pages if view is None else view.pages(snapshot)
         return TiledFrame(pages, changes, release_token=release_token, on_finish=finish)
 
+    def held(self) -> List[_Snapshot]:
+        """What it keeps: the frame finished last and the one handed out."""
+        with self._lock:
+            return [snapshot for snapshot in (self._base, self._taken) if snapshot is not None]
+
     def give_up(self) -> None:
         """The frame handed out will not be finished, so it need not be kept."""
         with self._lock:

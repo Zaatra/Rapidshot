@@ -543,8 +543,16 @@ is `"block"`, which is promised every frame: **while its queue is full, capture
 waits, for everyone.** Close a reader you no longer need, and leave `start()`'s own
 `policy` at `"latest"` if you never call `camera.get_latest_tiles()`.
 
-Readers end with `stop()`; add them again after the next `start()`. Each may hold
-frames on a busy screen that are whole images (8 MiB at 1080p, 32 MiB at 4K).
+Readers end with `stop()`; add them again after the next `start()`.
+
+**Memory can be limited, and looked at.** On a busy screen every frame that is
+kept is a whole image (8 MiB at 1080p, 32 MiB at 4K).
+`start(tiles=True, max_memory_mb=300)` bounds all readers together: when it gets
+tight, the oldest waiting frames of `"drop_oldest"` readers go, and for a
+`"block"` reader capture waits. `camera.memory_stats()` says what is kept and
+why, on any camera, and `reader.memory_stats()` how much of it one reader is
+responsible for. With 257 MB kept, that was within 6 MB of what Windows counted
+for the process.
 
 **It adapts to the screen.** While little changes, `grab_tiles()` works tile by
 tile. When most of the screen changes, as in a game or full-screen video, it

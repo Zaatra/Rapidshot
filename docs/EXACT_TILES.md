@@ -81,6 +81,8 @@ When most of the screen changes, `grab_tiles()` switches by itself to one whole-
 - A new reader is first given the frame the screen still shows, with every tile listed, so it need not wait for a change.
 - `"latest"` and `"drop_oldest"` readers never affect the others. A `"block"` reader holds capture back for all while its queue is full, until it reads, is closed, or is no longer referenced.
 - An outage withdraws the waiting frames of `"latest"` readers at once, and those of the others when capture is rebuilt. `CaptureGap.frames_dropped` counts the camera's own reader.
+- `start(tiles=True, max_memory_mb=...)` limits what all readers keep together, pixels they share counted once. To make room for the next image, images kept for reuse go first, then the oldest waiting frames of `"drop_oldest"` readers (counted in `consumer_drops`), but only if that frees memory, and for a `"block"` reader capture waits. Frames in use, and the one each reader's changes are relative to, cannot be taken back. A limit under `2 + readers * (2 + pool_size_frames)` images raises `ValueError`, from `start()` and `add_reader()`. Rarely, frames in use take more than that; `memory_stats()` shows it. Checking costs the capture thread 0.01 ms per poll, and 0.1 to 2 ms (4K, thirty frames of small changes) while close to the limit.
+- `reader.memory_stats()` has `retained_bytes`, and `exclusive_bytes` for the part that closing the reader would free. `camera.memory_stats()` has the total and its parts, and works without a stream too.
 - `stop()` and `release()` close every reader. Waiting calls return `None` at once. `add_reader()` without a running tile stream raises `RuntimeError`.
 - One reader belongs to one thread at a time.
 

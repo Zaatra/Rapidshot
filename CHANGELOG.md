@@ -50,6 +50,22 @@ frame it finished.
 
 CPU only. Measurements: `benchmarks/stream_readers.py`.
 
+### Added — what a camera keeps in memory, and a limit on it
+
+- **`camera.memory_stats()`**: bytes kept now, by what they are for: staging
+  texture, frame buffers, queue, history, tiled images (shared pixels counted
+  once) and spares. Also how many whole images came from new and from reused
+  memory. **`reader.memory_stats()`** has one reader's share.
+- **`start(tiles=True, max_memory_mb=...)`** limits what all readers of a stream
+  keep together. The oldest waiting frames of `"drop_oldest"` readers go first,
+  and capture waits for a `"block"` reader. A limit too small for frames in use
+  is refused.
+- `benchmarks/stream_soak.py` logs both beside what Windows counts for the
+  process, for runs of any length.
+- Images in use when a reader was added or closed went back to a list of spares
+  that was no longer used, and stayed there until the last of them was released.
+- CI also runs on the oldest supported NumPy, 1.19.5, with Python 3.9.
+
 ### Added — every captured image has an identity
 
 Only `grab_frame()` said which capture it returned. Pixels from `grab()`, a

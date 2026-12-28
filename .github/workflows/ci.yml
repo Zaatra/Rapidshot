@@ -36,12 +36,18 @@ jobs:
   # The library must install and work with no Rust toolchain. If this job ever
   # needs the native extension, the "optional extension" promise has been broken.
   tests:
-    name: Tests (Python ${{ matrix.python }}, no native extension)
+    name: Tests (Python ${{ matrix.python }}${{ matrix.numpy && format(', NumPy {0}', matrix.numpy) }}, no native extension)
     runs-on: windows-latest
     strategy:
       fail-fast: false
       matrix:
         python: ["3.9", "3.11", "3.13", "3.14", "3.15"]
+        numpy: [""]             # whatever pip picks
+        include:
+          # The oldest NumPy pyproject.toml allows. It is stricter: reading a
+          # cut-out as another dtype, say, works only from 1.23.
+          - python: "3.9"
+            numpy: "1.19.5"
 
     steps:
       - uses: actions/checkout@v7
@@ -55,6 +61,12 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e .
           pip install pytest
+
+      - name: Use NumPy ${{ matrix.numpy }}
+        if: matrix.numpy
+        run: |
+          pip install "numpy==${{ matrix.numpy }}"
+          python -c "import numpy; assert numpy.__version__ == '${{ matrix.numpy }}'"
 
       - name: Import without a display or toolchain
         run: |

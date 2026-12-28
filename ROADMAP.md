@@ -3790,6 +3790,25 @@ bundle = group.capture(target_time=qpc, tolerance_us=1500)
 >
 > So regions cost 0.2-0.3 ms at the median; unlike whole-screen readers, each
 > has comparing of its own to do. **Not done:** `async`, full-screen 4K.
+>
+> **Memory accounting and a limit: built 2026-12-28.** `camera.memory_stats()`,
+> `reader.memory_stats()` and `start(tiles=True, max_memory_mb=...)`. On
+> Machine A with a busy 1080p screen and a reader that never reads: 257.1 MB
+> kept by the statistics, +262.3 MB private memory in the process; with a limit
+> of 190 MB, 182.5 and +187.2 MB. Settled on the way:
+>
+> - **Dropping a frame another reader holds frees nothing**, so it is not
+>   dropped. The first version did, and lost frames without gaining a byte.
+> - **What consumers use cannot be taken back**, so the least useful limit is
+>   known beforehand and anything below it is refused.
+>
+> The soak for the memory drift is `benchmarks/stream_soak.py`. It separates
+> what the library keeps from the rest of the process. **The 24-hour run is
+> still to be done.**
+>
+> Python 3.9 with NumPy 1.19.5, the oldest pair allowed, was run for the first
+> time: 2,474 tests pass, and the same tests fail 19 times on the code from
+> before the fix for NumPy under 1.23. CI has that pair now.
 
 > **This was numbered 2.9 until 2026-11-26.** 2.9 went to § 7.4b's exact change
 > detection instead, which was ready and measured first. Nothing in this

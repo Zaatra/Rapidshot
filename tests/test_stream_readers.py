@@ -341,17 +341,17 @@ def test_memory_kept_for_reuse_follows_the_readers_up_to_a_limit(replay):  # noq
     camera, player, _ = stream(replay, drawing(A, B, C, A))
     history = camera._tile_stream.history
     player.play_to(50)
-    assert history._spares.maxlen == 1 + 2
+    assert history._spares.limit == 1 + 2
     readers = [camera.add_reader()]
     player.play_to(150)
-    assert history._spares.maxlen == 1 + 4
+    assert history._spares.limit == 1 + 4
     readers.append(camera.add_reader(policy="block", max_buffer_len=50))
     player.play_to(250)
-    assert history._spares.maxlen == tile_stream_module.MAX_SPARE_IMAGES
+    assert history._spares.limit == tile_stream_module.MAX_SPARE_IMAGES
     readers.clear()
     gc.collect()
     player.play_to(350)
-    assert history._spares.maxlen == 1 + 2
+    assert history._spares.limit == 1 + 2
 
 
 # --------------------------------------------------------------------------
