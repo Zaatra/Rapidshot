@@ -66,16 +66,6 @@ CPU only. Measurements: `benchmarks/stream_readers.py`.
   that was no longer used, and stayed there until the last of them was released.
 - CI also runs on the oldest supported NumPy, 1.19.5, with Python 3.9.
 
-### Fixed — GPU textures were released late
-
-Reading the address of a captured texture, which `GpuConverter`, `TensorStream`
-and the native and WGC backends do for every frame, made Python's pointer to it
-refer to itself. The texture then stayed in GPU memory until the garbage
-collector next ran, instead of going when the camera let go of it. A camera
-keeps one texture for most of its life, so this showed after recoveries and when
-cameras are made and dropped: the frame-bus test's GPU memory swung between 17
-and 69 MB, and now stays at 12.
-
 ### Added — every captured image has an identity
 
 Only `grab_frame()` said which capture it returned. Pixels from `grab()`, a
@@ -185,9 +175,31 @@ remain necessary.
 No defect was found. All 18 bugs planted in `capture.py` to check the new tests
 were caught, as they were by the existing tests.
 
-### Fixed — `SECURITY.md` listed 2.8.x as the supported line
+## [2.9.1] - 2026-12-28: GPU textures are released at once
 
-It now lists 2.9.x.
+A bug fix. No code needs to change, and `rapidshot-native` stays at 0.6.0.
+
+### Fixed — GPU textures were released late
+
+Reading the address of a captured texture made Python's pointer to it refer to
+itself. `GpuConverter` and `TensorStream` do that for every frame, and so does
+the rest of `rapidshot.native`. The texture, and what it keeps alive, then
+stayed in GPU memory until Python's garbage collector ran, and sometimes longer.
+One camera kept for the whole run was hardly affected; programs that make and
+release cameras were.
+
+20 cameras made, used with a `GpuConverter` for 0.1 s and released, 1080p, Intel:
+
+| GPU memory held by the process | 2.9.0 | Now |
+| --- | --- | --- |
+| Desktop Duplication, cameras 6 to 20 | 10 to 116 MB | 1 MB |
+| Windows.Graphics.Capture, all 20 | 60 to 119 MB | 52 to 60 MB |
+
+What is left with Windows.Graphics.Capture are its own buffers, which Windows
+gives back several cameras later. It does not grow with their number: 100
+cameras of a small window stayed under 24 MB. The live test that compared two
+moments of that, and so failed or passed by the tests before it, now compares
+the lowest points.
 
 ## [2.9.0] - 2026-12-28: Exact changed tiles, and staging only the tiles that moved (ROADMAP § 7.4b)
 
