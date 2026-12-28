@@ -1,3 +1,4 @@
+import itertools
 import time
 import ctypes
 import warnings
@@ -26,6 +27,7 @@ from rapidshot.util.errors import ( # Added for Phase 2
     RapidShotProtectedContentError,
     RapidShotSourceClosedError,
 )
+from rapidshot.identity import FrameId
 from rapidshot.recovery import CaptureGap, DuplicationLock
 from rapidshot.util.desktop import describe_desktop_access
 from rapidshot.core.device import Device
@@ -37,6 +39,7 @@ from rapidshot.core import native_duplicator
 
 
 _PYTHON_DUPLICATOR = Duplicator
+_camera_ids = itertools.count(1)
 
 
 class _TileCaptureValueError(ValueError):
@@ -137,6 +140,11 @@ _STREAM_COUNTERS = (
 )
 
 
+#: What is known of a queued frame nothing was recorded for: when its pixels were
+#: presented, when they were last confirmed current, and its FrameId.
+_NO_TIMES = (0, 0, None)
+
+
 def _wait_or_stop(event: Optional[Event], seconds: float) -> bool:
     """Wait, or until *event* is set, which is what stop() does. True if it was."""
     if event is None:
@@ -213,6 +221,9 @@ class ScreenCapture:
     #: capturing, so return quickly; an exception is logged and ignored.
     on_capture_gap: Optional[Callable[[CaptureGap], None]] = None
     # Class-level, for the test doubles built with object.__new__.
+    _camera_id = 0
+    _sequence = 0
+    _last_frame_id: Optional[FrameId] = None
     _last_recovery_reason: Optional[str] = None
     _suspended_reason: Optional[str] = None
     _suspend_polls = 0
@@ -426,6 +437,8 @@ class ScreenCapture:
         self._tile_protected = False
         self._last_tile_capture_cost = None
         self._sequence = 0
+        # Which camera a FrameId belongs to. Not id(self): that is reused.
+        self._camera_id = next(_camera_ids)
         self._recovery_count = 0
         self._last_recovery_reason = None
         self._reinit_attempts = 0
@@ -979,7 +992,8 @@ class ScreenCapture:
 
         raise ValueError(f"Invalid rotation angle: {rotation_angle}. Must be 0, 90, 180, or 270.")
 
-    def grab(self, region: Optional[Tuple[int, int, int, int]] = None) -> Optional[Union[np.ndarray, Any]]: # Any can be PooledBuffer
+    def grab(self, region: Optional[Tuple[int, int, int, int]] = None, *,
+             with_id: bool = False) -> Optional[Union[np.ndarray, Any]]: # Any can be PooledBuffer
         """
         Grab a single frame from the screen.
         Uses the memory pool if the requested region matches the pool's buffer configuration.
@@ -987,6 +1001,9 @@ class ScreenCapture:
         Args:
             region: Region to capture (left, top, right, bottom). 
                     If None, uses self.region.
+            with_id: Return ``(frame, frame_id)`` instead, the second a
+                :class:`~rapidshot.FrameId`, or ``(None, None)`` when there is
+                no frame.
             
         Returns:
             A PooledBuffer wrapper (if pool was used and buffer is valid),
@@ -1005,7 +1022,7 @@ class ScreenCapture:
         # region.
         if region is not None:
             region = self._normalize_region(region)
-        return self._grab(region)
+        return self._grab_identified(region) if with_id else self._grab(region)
 
     def grab_with_changes(
         self, region: Optional[Tuple[int, int, int, int]] = None, *, tight_rectangles: bool = False,
@@ -1050,6 +1067,7 @@ class ScreenCapture:
                     present_time_qpc=int(duplicator.last_present_time) or None,
                     rotation=self.rotation_angle,
                     tight_rectangles=tight_rectangles,
+                    frame_id=self._last_frame_id,
                 )
                 return ChangedFrame(frame, changes)
             except BaseException:
@@ -1142,6 +1160,7 @@ class ScreenCapture:
                 present_time_qpc=int(duplicator.last_present_time) or None,
                 rotation=self.rotation_angle, audit_every=audit_every,
                 force_full="protected_content" if protected or self._tile_protected else False,
+                frame_id=self._last_frame_id,
             )
             self._tile_protected = protected
             copied = ()
@@ -1594,26 +1613,27 @@ class ScreenCapture:
             dirty_rects=duplicator.dirty_rects,
             move_rects=duplicator.move_rects,
             rects_coalesced=duplicator.rects_coalesced,
-            sequence=self._next_sequence(),
+            sequence=self._identify_frame().sequence,
             generation=self._generation,
             cursor=self._cursor_info(),
             dxgi_format=dxgi_format,
             color=self._color_for(dxgi_format),
             backend=self._backend_name,
             source=self._source,
+            camera_id=self._camera_id,
         )
         self._live_frame = frame
         return frame
 
-    def _next_sequence(self) -> int:
-        """Monotonic frame index for this camera, from 1.
+    def _identify_frame(self) -> FrameId:
+        """Number the image just acquired. Called once for each, by every path.
 
-        Continues across recoveries: a sequence number identifies one frame for
-        the camera's whole life, which is what makes it useful in a log next to
-        a generation.
+        At the acquire rather than on delivery: an image that is then lost, to
+        an exhausted pool or a failed copy, leaves a gap that shows it existed.
         """
         self._sequence += 1
-        return self._sequence
+        return FrameId(self._camera_id, self._sequence, self._generation,
+                       _int_attr(self._duplicator, "last_present_time"))
 
     def _cursor_info(self):
         """Snapshot the duplicator's cursor state into a plain CursorInfo.
@@ -1998,6 +2018,7 @@ class ScreenCapture:
                     # rebuilding here used to stall every idle shot() call.
                     return False
 
+                self._identify_frame()  # Numbered like any other, though shot() cannot say so
                 _region = self.region_to_memory_region(region, self.rotation_angle, self._output)
                 _width = _region[2] - _region[0]
                 _height = _region[3] - _region[1]
@@ -2172,6 +2193,12 @@ class ScreenCapture:
         with self._dup_lock():
             return self._grab_locked(region)
 
+    def _grab_identified(self, region: Optional[Tuple[int, int, int, int]] = None):
+        """``_grab()`` and the frame's id, read before another grab replaces it."""
+        with self._dup_lock():
+            frame = self._grab(region)
+            return (None, None) if frame is None else (frame, self._last_frame_id)
+
     def _grab_locked(self, region: Optional[Tuple[int, int, int, int]] = None, *, tiled=None):
         """
         Grab a frame with a specific region with improved error handling.
@@ -2273,6 +2300,7 @@ class ScreenCapture:
             now = time.perf_counter()
             if self._duplicator.updated:
                 self._last_frame_time = now
+                self._last_frame_id = self._identify_frame()
             else:
                 if tiled is not None:
                     protected = bool(getattr(self._duplicator, "protected_content_detected", False))
@@ -2817,7 +2845,7 @@ class ScreenCapture:
         self._pooled_frames_deque = None
         return True
 
-    def get_latest_frame(self, as_numpy: bool = True):
+    def get_latest_frame(self, as_numpy: bool = True, *, with_id: bool = False):
         """
         Get the latest captured frame, as an array that is the caller's to keep.
 
@@ -2825,6 +2853,9 @@ class ScreenCapture:
             as_numpy: If True, always return a NumPy array even when using GPU
                 acceleration. If False and using GPU acceleration, return a
                 CuPy array for better performance.
+            with_id: Return ``(frame, frame_id)`` instead, the second a
+                :class:`~rapidshot.FrameId`, or ``(None, None)`` when there is
+                no frame.
 
         Returns:
             The latest captured frame, or None if none arrived within a second.
@@ -2842,9 +2873,11 @@ class ScreenCapture:
         With ``start(max_age_ms=...)``, frames older than that are skipped and
         this waits for a fresh one; see :meth:`start`.
         """
-        return self._copy_out(self.get_latest_frame_buffer(), as_numpy)
+        frame, frame_id = self._take_frame(newest=True)
+        frame = self._copy_out(frame, as_numpy)
+        return (frame, frame_id) if with_id else frame
 
-    def get_next_frame(self, as_numpy: bool = True):
+    def get_next_frame(self, as_numpy: bool = True, *, with_id: bool = False):
         """
         The oldest frame waiting in the queue, as an array that is the
         caller's to keep: frames in the order they were captured.
@@ -2853,12 +2886,14 @@ class ScreenCapture:
         that want every frame rather than the newest -- recording, chiefly,
         with ``start(policy="block")`` so that none is dropped before it is
         read. Copied for the same reason; :meth:`get_next_frame_buffer` hands
-        over the buffer instead.
+        over the buffer instead. ``with_id`` is as there.
 
         Returns:
             The oldest queued frame, or None if none arrived within a second.
         """
-        return self._copy_out(self.get_next_frame_buffer(), as_numpy)
+        frame, frame_id = self._take_frame(newest=False)
+        frame = self._copy_out(frame, as_numpy)
+        return (frame, frame_id) if with_id else frame
 
     def _copy_out(self, frame, as_numpy: bool):
         """A copy of a frame taken from the queue, which is then released."""
@@ -2884,7 +2919,7 @@ class ScreenCapture:
         finally:
             self._discard_frame(frame)
 
-    def get_latest_frame_buffer(self):
+    def get_latest_frame_buffer(self, *, with_id: bool = False):
         """
         The latest captured frame, handed over without a copy.
 
@@ -2893,6 +2928,7 @@ class ScreenCapture:
         it -- until then that buffer is unavailable to capture. Colour modes
         other than BGRA may yield a plain array with no ``release()``, so use
         ``getattr(frame, "release", None)`` rather than assuming one.
+        ``with_id`` is as in :meth:`get_latest_frame`.
 
         Returns:
             A :class:`~rapidshot.memory_pool.PooledBuffer` or a plain array, or
@@ -2900,24 +2936,27 @@ class ScreenCapture:
 
         Prefer :meth:`get_latest_frame` unless the copy shows up in a profile.
         """
-        return self._take_frame(newest=True)
+        frame, frame_id = self._take_frame(newest=True)
+        return (frame, frame_id) if with_id else frame
 
-    def get_next_frame_buffer(self):
+    def get_next_frame_buffer(self, *, with_id: bool = False):
         """
         The oldest queued frame, handed over without a copy.
 
         :meth:`get_next_frame` without the copy, on the same terms as
         :meth:`get_latest_frame_buffer`: the frame leaves the queue and the
-        caller must ``release()`` it, if it has a ``release()``.
+        caller must ``release()`` it, if it has a ``release()``. ``with_id`` is
+        as in :meth:`get_latest_frame`.
 
         Returns:
             A :class:`~rapidshot.memory_pool.PooledBuffer` or a plain array, or
             None if no frame arrived within a second.
         """
-        return self._take_frame(newest=False)
+        frame, frame_id = self._take_frame(newest=False)
+        return (frame, frame_id) if with_id else frame
 
     def _take_frame(self, newest: bool):
-        """Take one frame out of the queue: the newest, or the oldest.
+        """Take one frame and its id out of the queue: the newest, or the oldest.
 
         Waits up to a second in all, including any time spent skipping frames
         older than ``max_age_ms``.
@@ -2927,15 +2966,15 @@ class ScreenCapture:
             remaining = deadline - time.monotonic()
             if remaining <= 0 or not self._frame_available_event.wait(timeout=remaining):
                 logger.debug("Timed out waiting for a frame from continuous capture.")
-                return None
+                return None, None
 
             expired = []
-            frame = None
+            frame = frame_id = None
             with self._capture_lock:
                 queue = self._pooled_frames_deque
                 if not queue:
                     self._frame_available_event.clear()  # A stale signal
-                    return None
+                    return None, None
 
                 now_qpc = self._qpc_now_if_needed()
                 while queue:
@@ -2944,6 +2983,7 @@ class ScreenCapture:
                     # and a caller reading the array it wrapped would then be
                     # looking at a buffer the next capture is writing into.
                     candidate = queue.pop() if newest else queue.popleft()
+                    frame_id = self._queued_times().get(id(candidate), _NO_TIMES)[2]
                     age_ms, unconfirmed_ms = self._forget_queued(candidate, now_qpc)
                     if self._is_expired(unconfirmed_ms):
                         expired.append(candidate)
@@ -2978,7 +3018,7 @@ class ScreenCapture:
             for stale in expired:  # Outside the lock, as the producer does
                 self._discard_frame(stale)
             if frame is not None:
-                return frame
+                return frame, frame_id
             # Every waiting frame was too old: wait for a fresh one.
 
     # ------------------------------------------------------------------
@@ -2997,8 +3037,9 @@ class ScreenCapture:
             counters = self._stream_counters = _new_stream_counters()
         return counters
 
-    def _queue_frame(self, frame, pixels_qpc: int, confirmed_qpc: Optional[int] = None):
-        """Append a frame and record its times; return the frame it evicted.
+    def _queue_frame(self, frame, pixels_qpc: int, confirmed_qpc: Optional[int] = None,
+                     frame_id: Optional[FrameId] = None):
+        """Append a frame, record its times and id; return the frame it evicted.
 
         ``pixels_qpc`` is when its pixels were presented, which the reported
         age runs from. ``confirmed_qpc`` is the last time capture saw the screen
@@ -3016,7 +3057,7 @@ class ScreenCapture:
             self._stream_counter_state()[counter] += 1
         queue.append(frame)
         if pixels_qpc:
-            self._queued_times()[id(frame)] = (pixels_qpc, confirmed_qpc or pixels_qpc)
+            self._queued_times()[id(frame)] = (pixels_qpc, confirmed_qpc or pixels_qpc, frame_id)
         return evicted
 
     def _confirm_newest(self, now_qpc: int) -> None:
@@ -3041,7 +3082,7 @@ class ScreenCapture:
         times = self._queued_times()
         entry = times.get(id(queue[-1]))
         if entry is not None:
-            times[id(queue[-1])] = (entry[0], now_qpc)
+            times[id(queue[-1])] = (entry[0], now_qpc, entry[2])
 
     def _forget_queued(self, frame, now_qpc: Optional[int] = None):
         """Drop a frame's recorded times.
@@ -3055,7 +3096,7 @@ class ScreenCapture:
             return None, None
         from rapidshot.frame import _qpc_freq
         scale = 1000.0 / _qpc_freq()
-        pixels_qpc, confirmed_qpc = entry
+        pixels_qpc, confirmed_qpc, _ = entry
         return (max(0.0, (now_qpc - pixels_qpc) * scale),
                 max(0.0, (now_qpc - confirmed_qpc) * scale))
 
@@ -3188,7 +3229,7 @@ class ScreenCapture:
                 # The camera's region, which start() set. Resolved inside
                 # _grab, after any rebuild it performs, so a rebuild for a new
                 # size is not cropped to the old one.
-                grab_result = self._grab(None)
+                grab_result, frame_id = self._grab_identified()
 
                 if grab_result is not None:
                     self._frame_count += 1
@@ -3211,7 +3252,7 @@ class ScreenCapture:
                             counters["capture_drops"] += max(0, accumulated - 1)
                         counters["frames_captured"] += 1
                         evicted_buffer = self._queue_frame(
-                            grab_result, pixels_qpc, captured_qpc)
+                            grab_result, pixels_qpc, captured_qpc, frame_id)
                         self._last_dup_source = grab_result
                     # Check the evicted buffer back in outside the capture
                     # lock: release() takes the pool's own lock, and holding
@@ -3289,12 +3330,10 @@ class ScreenCapture:
                             if self._last_dup_source is not dup_source:
                                 taken_during_copy = True
                             else:
-                                # The repeat carries its source's time: the
-                                # pixels are as old as the frame it copies.
-                                pixels_qpc, confirmed_qpc = self._queued_times().get(
-                                    id(dup_source), (0, 0))
-                                evicted_buffer = self._queue_frame(
-                                    duplicate_frame, pixels_qpc, confirmed_qpc)
+                                # The repeat carries its source's time and id:
+                                # it is the same image, and no newer.
+                                times = self._queued_times().get(id(dup_source), _NO_TIMES)
+                                evicted_buffer = self._queue_frame(duplicate_frame, *times)
                                 self._last_dup_source = duplicate_frame
                                 self._stream_counter_state()["frames_duplicated"] += 1
                         if taken_during_copy:

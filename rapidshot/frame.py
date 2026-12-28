@@ -38,6 +38,7 @@ import logging
 from threading import RLock
 from typing import Any, List, Optional, Tuple
 
+from rapidshot.identity import FrameId
 from rapidshot.util.errors import RapidShotError
 
 logger = logging.getLogger(__name__)
@@ -168,6 +169,7 @@ class Frame:
         "_rects_coalesced", "_source_id", "_release_drains",
         "_release_quarantine", "_sequence", "_generation", "_cursor", "_lock",
         "_move_rects", "_dxgi_format", "_color", "_backend", "_source",
+        "_camera_id",
     )
 
     def __init__(
@@ -191,6 +193,7 @@ class Frame:
         color=None,
         backend: str = "dxgi",
         source=None,
+        camera_id: int = 0,
     ) -> None:
         # First, so __del__ can rely on it even if a later assignment raises.
         # Reentrant: __del__ and __exit__ both route through release(), and a
@@ -225,6 +228,7 @@ class Frame:
         self._color = color
         self._backend = backend
         self._source = source
+        self._camera_id = camera_id
 
     def _clip_to_region(self, rects):
         """Translate desktop-coordinate rects into this frame's coordinates.
@@ -467,15 +471,22 @@ class Frame:
     def sequence(self) -> int:
         """Monotonic index of this frame within its camera, from 1.
 
-        Counts frames this camera *returned*, not frames the display presented,
-        so gaps do not appear here when the compositor outruns the consumer --
-        :attr:`accumulated_frames` is what reports that. Its use is correlating
-        a frame with logs and with :attr:`generation` after a recovery.
+        Counts images Windows delivered to this camera, not frames the display
+        presented, so gaps do not appear here when the compositor outruns the
+        consumer -- :attr:`accumulated_frames` is what reports that. A gap means
+        another call on the same camera (``grab()``, a stream) took the images
+        between. Its use is correlating a frame with those, with logs, and with
+        :attr:`generation` after a recovery.
 
         Continues across recoveries rather than restarting, so a sequence number
         identifies one frame for the life of the camera.
         """
         return self._sequence
+
+    @property
+    def frame_id(self) -> FrameId:
+        """Camera, sequence, generation and present time as one comparable value."""
+        return FrameId(self._camera_id, self._sequence, self._generation, self._present_time_qpc)
 
     @property
     def generation(self) -> int:

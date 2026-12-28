@@ -310,6 +310,20 @@ keeps the reasons apart: `stale_frames_replaced`, `consumer_drops`,
 `frames_expired`, and `capture_drops` (screen updates Windows merged into a
 later frame), plus the age of the frames handed out.
 
+**Every image has an identity.** Ask for it, and a consumer can tell a repeat
+from a new image, and count what it missed:
+
+```python
+frame, frame_id = camera.get_latest_frame(with_id=True)   # (None, None) if none came
+missed = frame_id.sequence - previous.sequence - 1        # captured, but not read here
+```
+
+`grab()` and the other readers take `with_id=True` too, and the frames from
+`grab_frame()`, `grab_with_changes()` and `grab_tiles()` have a `frame_id`.
+Numbers go on across `stop()`, `start()` and recoveries; a new
+`frame_id.generation` means capture was interrupted. `changes.since` is the id of
+the frame a change map is relative to.
+
 **Capture outlasts a sleeping display.** While the display is asleep, the PC
 locked or the monitor unplugged, Windows refuses capture. The camera then waits,
 looking about once a second, and carries on by itself with a fresh image.

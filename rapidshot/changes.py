@@ -7,6 +7,7 @@ from typing import Callable, Optional, Tuple, Union
 
 import numpy as np
 
+from rapidshot.identity import FrameId
 from rapidshot.memory_pool import BufferReleasedError, PooledBuffer, PoolExhaustedError
 
 
@@ -36,6 +37,11 @@ class ChangeSet:
     accumulated_frames: int
     fallback_reason: Optional[str]
     tight_rectangles: Optional[Tuple[Rectangle, ...]] = None
+    #: The frame this map describes.
+    frame_id: Optional[FrameId] = None
+    #: The frame it is relative to: the one this method returned before. None for
+    #: a baseline, which reports every tile because there is nothing to compare.
+    since: Optional[FrameId] = None
 
 
 @dataclass(frozen=True)
@@ -68,6 +74,11 @@ class ChangedFrame:
     def changes(self) -> ChangeSet:
         """The tile map remains readable after the frame is released."""
         return self._changes
+
+    @property
+    def frame_id(self) -> Optional[FrameId]:
+        """Which capture this is. Readable after the frame is released."""
+        return self._changes.frame_id
 
     @property
     def released(self) -> bool:
@@ -136,6 +147,11 @@ class TiledFrame:
     def changes(self) -> ChangeSet:
         """The change map remains readable after the frame is released."""
         return self._changes
+
+    @property
+    def frame_id(self) -> Optional[FrameId]:
+        """Which capture this is. Readable after the frame is released."""
+        return self._changes.frame_id
 
     @property
     def tiles(self) -> Tuple[np.ndarray, ...]:
@@ -362,6 +378,7 @@ class _ChangeHistory:
         self._pixels = None
         self._identity = None
         self._serial = None
+        self._frame_id = None
         self._rectangles = ()
         self._seeded = False
         self.bytes_written = 0
@@ -382,6 +399,7 @@ class _ChangeHistory:
     def update(
         self, pixels, *, source, serial, region, output_size, dirty_rects,
         move_rects, accumulated_frames, present_time_qpc=None, rotation=0, tight_rectangles=False,
+        frame_id=None,
     ) -> ChangeSet:
         """Compare and retain an image before the caller gains write access."""
         if not isinstance(pixels, np.ndarray) or pixels.dtype != np.uint8 or pixels.ndim != 3 or pixels.shape[2] != 4:
@@ -401,7 +419,9 @@ class _ChangeHistory:
             if tight_rectangles:
                 bounds = self._rectangles
             fallback = "baseline"
+            since = None
         else:
+            since = self._frame_id
             fallback = self._fallback(source, serial, dirty_rects, move_rects, accumulated_frames, rotation)
             candidates = None
             if fallback is None:
@@ -418,6 +438,7 @@ class _ChangeHistory:
 
         self._identity = identity
         self._serial = serial
+        self._frame_id = frame_id
         self._seeded = True
         self.bytes_written += self.last_update_bytes
         return ChangeSet(
@@ -429,6 +450,8 @@ class _ChangeHistory:
             accumulated_frames=accumulated_frames,
             fallback_reason=fallback,
             tight_rectangles=bounds,
+            frame_id=frame_id,
+            since=since,
         )
 
     def _fallback(self, source, serial, dirty, moves, accumulated, rotation):
@@ -475,6 +498,7 @@ class _TilePlan:
     audit_interval: int
     present_time_qpc: Optional[int]
     accumulated_frames: int
+    frame_id: Optional[FrameId]
 
 
 class _WholeFrame:
@@ -510,6 +534,7 @@ class _TiledHistory:
         self.audit_stats = ChangeAuditStats()
         self.bytes_written = 0
         self._seeded = False
+        self._frame_id = None
         self._untrusted_source = None
         # One spare is enough: a busy screen alternates between two frames.
         self._spares = deque(maxlen=1)
@@ -538,6 +563,7 @@ class _TiledHistory:
     def plan(
         self, *, source, serial, region, output_size, dirty_rects, move_rects,
         accumulated_frames, present_time_qpc=None, rotation=0, force_full=False, audit_every=None,
+        frame_id=None,
     ) -> _TilePlan:
         audit_interval = self.audit_interval if audit_every is None else audit_every
         if not isinstance(audit_interval, int) or isinstance(audit_interval, bool) or audit_interval < 0:
@@ -573,7 +599,8 @@ class _TiledHistory:
 
         indices = tuple(range(len(rectangles))) if fallback else hinted
         return _TilePlan(self._revision, identity, serial, size, rectangles, indices, hinted,
-                         initial_reason, fallback, audited, audit_interval, present_time_qpc, accumulated_frames)
+                         initial_reason, fallback, audited, audit_interval, present_time_qpc, accumulated_frames,
+                         frame_id)
 
     def _update_tiles(self, plan, read_tile, tight_rectangles):
         """Read, compare and keep each tile on its own."""
@@ -716,6 +743,8 @@ class _TiledHistory:
             accumulated_frames=plan.accumulated_frames,
             fallback_reason=fallback,
             tight_rectangles=tuple(bounds) if tight_rectangles else None,
+            frame_id=plan.frame_id,
+            since=None if initial else self._frame_id,
         )
         pages = tuple(pages)
         next_revision = object()
@@ -723,6 +752,7 @@ class _TiledHistory:
         self._pages = pages
         self._identity = plan.identity
         self._serial = plan.serial
+        self._frame_id = plan.frame_id
         self._rectangles = plan.rectangles
         self._revision = next_revision
         self._seeded = True

@@ -10,6 +10,28 @@ each release can be traced back to the plan it implements.
 
 ## [Unreleased]
 
+### Added — every captured image has an identity
+
+Only `grab_frame()` said which capture it returned. Pixels from `grab()`, a
+stream or the exact-change calls could not be told apart, counted or matched up.
+`rapidshot.FrameId` holds the camera, a sequence number, the generation and
+Windows' present time, and equal ids are the same image.
+
+- `Frame`, `ChangedFrame` and `TiledFrame` have `frame_id`.
+- `grab()` and the four `get_*_frame*` readers take `with_id=True` and return
+  `(frame, frame_id)`, or `(None, None)` when there is no frame. Without it they
+  return what they did.
+- `ChangeSet.since` is the id of the frame a change map is relative to, or None
+  for a baseline.
+
+One numbering covers every call on a camera, and goes on across `stop()`,
+`start()` and recoveries, so a jump counts the captured images a reader did not
+get. Repeats from `video_mode` keep the id of the image they repeat.
+
+**`Frame.sequence` now counts images from every call**, not only from
+`grab_frame()`. A program that mixes calls on one camera sees gaps where the
+other calls took an image; one that uses only `grab_frame()` sees no difference.
+
 ### Fixed — a stream ended for good when the display went to sleep
 
 After losing the display, capture tried five times over 11.5 seconds and then
