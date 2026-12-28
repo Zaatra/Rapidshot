@@ -626,6 +626,14 @@ that did completed 20/20. And note the diagnosis only landed quickly because
 `rapidshot/util/desktop.py` already names this refusal correctly instead of
 calling it protected content.
 
+**Corrected 2026-12-28: it did not name it when the lock screen was up.** The
+lock screen is drawn on `Default`, so the input desktop looks right while the
+display sleeps, and the refusal was reported as protected content. Recorded on
+a real lock (Windows 11 26300): capture kept working on the lock screen, was
+refused 26 s later as the display went to sleep, 4 s *before* Windows reported
+it off, and came back on sign-in. The diagnosis now also asks whether the
+session is locked and the display off.
+
 **Change-gated inference saves exactly the fraction of frames that are
 byte-identical, and nothing more.** Measured 2026-11-26 with the verified
 YOLOX-S CPU detector over three *recorded* application traces: spreadsheet

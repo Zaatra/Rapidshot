@@ -10,6 +10,22 @@ each release can be traced back to the plan it implements.
 
 ## [Unreleased]
 
+### Fixed — a sleeping display was reported as protected content
+
+On a locked PC whose display had gone to sleep, `create()` said "protected
+(HDCP/DRM) content is on screen. Close or move the protected player window".
+Windows gives the same `E_ACCESSDENIED` for both, and the check that tells them
+apart looked only at which desktop has the input. The lock screen is drawn on
+the ordinary one.
+
+RapidShot now also asks Windows whether the session is locked and whether the
+display is off, and says so. These refusals raise `RapidShotConfigError`, as the
+sign-in box and UAC prompts already did, instead of
+`RapidShotProtectedContentError`. An `E_ACCESSDENIED` that none of this explains
+still raises the latter, but names protected content as a possible cause, not as
+a fact. The native duplicator has the same fix, from the next `rapidshot-native`
+release.
+
 ### Added — the change map is fuzzed against a full pixel scan
 
 `tests/test_change_map_fuzz.py` drives both exact-change histories with 10,000

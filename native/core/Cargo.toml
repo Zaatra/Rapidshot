@@ -36,6 +36,10 @@ features = [
     "Win32_System_Threading",
     # desktop.rs: which desktop is receiving input (lock screen, UAC, Session 0).
     "Win32_System_StationsAndDesktops",
+    # ...and whether the session is locked or the display asleep.
+    "Win32_System_Power",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_SystemServices",
     "Win32_System_LibraryLoader",
     "Win32_System_Performance",
     "Win32_UI_WindowsAndMessaging",

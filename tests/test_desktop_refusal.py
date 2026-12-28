@@ -31,8 +31,8 @@ from rapidshot._libs.dxgi import (
     DXGI_ERROR_CANNOT_PROTECT_CONTENT,
     E_ACCESSDENIED,
 )
-from rapidshot.core.duplicator import _desktop_refusal
-from rapidshot.util.desktop import describe_desktop_access
+from rapidshot.core.duplicator import _desktop_refusal, _protected_refusal
+from rapidshot.util.desktop import _session_blocked_reason, describe_desktop_access
 from rapidshot.util.errors import RapidShotConfigError
 
 REPO_ROOT = str(__import__("pathlib").Path(__file__).resolve().parent.parent)
@@ -46,6 +46,8 @@ def test_normal_session_is_the_input_desktop():
     state = describe_desktop_access()
     if state.thread_desktop is None:
         pytest.skip("no window station (headless or non-Windows)")
+    if _session_blocked_reason():
+        pytest.skip(_session_blocked_reason())
     assert state.is_input_desktop is True
     assert state.blocked_reason is None
 
@@ -55,6 +57,8 @@ def test_no_desktop_blame_when_the_desktop_is_fine():
     reported as protected content, not silently reattributed to the desktop."""
     if describe_desktop_access().thread_desktop is None:
         pytest.skip("no window station")
+    if _session_blocked_reason():
+        pytest.skip(_session_blocked_reason())
     assert _desktop_refusal(E_ACCESSDENIED) is None
 
 
@@ -67,6 +71,15 @@ def test_protected_specific_codes_are_left_alone(hresult):
     apply to them even on a desktop that would otherwise explain a refusal.
     """
     assert _desktop_refusal(hresult) is None
+
+
+def test_only_a_specific_code_states_protected_content_as_fact():
+    """A display going to sleep is refused with the generic code for seconds
+    before Windows reports it, so an unexplained one names DRM as a possibility."""
+    generic = _protected_refusal(E_ACCESSDENIED)
+    assert "possible cause" in generic and "going to sleep" in generic
+    for specific in (DXGI_ERROR_ACCESS_DENIED, DXGI_ERROR_CANNOT_PROTECT_CONTENT):
+        assert "denied because protected" in _protected_refusal(specific)
 
 
 def test_config_error_carries_the_hresult():

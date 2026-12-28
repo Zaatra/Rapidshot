@@ -11,6 +11,15 @@ gets exactly ``0x80070005`` from ``DuplicateOutput``, indistinguishable from the
 protected-content refusal by HRESULT alone. It has to be told apart by asking
 the window station directly, which is what this module does.
 
+The window station does not know everything. Measured 2026-12-28 by locking a
+Windows 11 26300 PC: the lock screen is drawn on ``Default``, this thread's own
+desktop, and can be captured. About 26 s later the locked display went to sleep
+and ``DuplicateOutput`` was refused with ``E_ACCESSDENIED``, still with
+``Default`` as the input desktop. Only the sign-in box moved it. So when the
+desktops match, Windows is also asked whether the session is locked and whether
+the display is off. The refusal began 4 s before Windows reported the display
+off; the lock covers that gap, and an unlocked PC has nothing that does.
+
 Only the *generic* ``E_ACCESSDENIED`` is ambiguous. ``DXGI_ERROR_ACCESS_DENIED``
 and ``DXGI_ERROR_CANNOT_PROTECT_CONTENT`` are specific to protected content and
 need none of this.
@@ -18,6 +27,9 @@ need none of this.
 from __future__ import annotations
 
 import ctypes
+import threading
+import uuid
+from ctypes import wintypes
 from typing import Optional
 
 __all__ = ["DesktopState", "describe_desktop_access"]
@@ -43,6 +55,120 @@ try:
 except (OSError, AttributeError):  # pragma: no cover - non-Windows import
     _user32 = None
     _kernel32 = None
+
+
+_WTS_CURRENT_SESSION = 0xFFFFFFFF
+_WTS_SESSION_INFO_EX = 25
+_WTS_SESSIONSTATE_LOCK = 0
+#: WTSINFOEXW: DWORD Level, then an 8-aligned union whose first members are
+#: SessionId, SessionState and SessionFlags, four bytes each.
+_SESSION_FLAGS_OFFSET = 16
+
+_GUID_CONSOLE_DISPLAY_STATE = uuid.UUID("6fe69556-704a-47a0-8f24-c28d936fda47")
+_DEVICE_NOTIFY_CALLBACK = 2
+#: POWERBROADCAST_SETTING: a 16-byte GUID and a DWORD length before the data.
+_POWER_SETTING_DATA_OFFSET = 20
+_DISPLAY_OFF = 0
+
+
+def _session_locked() -> Optional[bool]:
+    """Whether this process's session is locked, or None when Windows does not say."""
+    try:
+        wtsapi32 = ctypes.WinDLL("wtsapi32")  # private handle; see util/io.py
+        query, free = wtsapi32.WTSQuerySessionInformationW, wtsapi32.WTSFreeMemory
+        query.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.c_int,
+                          ctypes.POINTER(ctypes.c_void_p),
+                          ctypes.POINTER(wintypes.DWORD)]
+        query.restype = wintypes.BOOL
+        free.argtypes, free.restype = [ctypes.c_void_p], None
+        info, size = ctypes.c_void_p(), wintypes.DWORD()
+        if not query(None, _WTS_CURRENT_SESSION, _WTS_SESSION_INFO_EX,
+                     ctypes.byref(info), ctypes.byref(size)):
+            return None
+        try:
+            if size.value < _SESSION_FLAGS_OFFSET + 4:
+                return None
+            flags = wintypes.DWORD.from_address(info.value + _SESSION_FLAGS_OFFSET).value
+        finally:
+            free(info)
+    except Exception:
+        return None
+    # 1 is unlocked; anything else is WTS_SESSIONSTATE_UNKNOWN.
+    return {_WTS_SESSIONSTATE_LOCK: True, 1: False}.get(flags)
+
+
+class _DisplayState:
+    """Asks Windows for the console display state.
+
+    There is no call that returns it. Subscribing does: the current value is
+    delivered at once, on another thread (0.3 ms at most, measured).
+    """
+
+    _instance = None
+    _guard = threading.Lock()
+
+    def __init__(self):
+        prototype = ctypes.WINFUNCTYPE(wintypes.ULONG, ctypes.c_void_p,
+                                       wintypes.ULONG, ctypes.c_void_p)
+
+        class Subscription(ctypes.Structure):
+            _fields_ = [("callback", prototype), ("context", ctypes.c_void_p)]
+
+        self._powrprof = ctypes.WinDLL("powrprof")
+        self._powrprof.PowerSettingRegisterNotification.argtypes = [
+            ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_void_p)]
+        self._powrprof.PowerSettingUnregisterNotification.argtypes = [ctypes.c_void_p]
+        self._arrived = threading.Event()
+        self._value = None
+        # This object is kept for the life of the process, so Windows can never
+        # call back into a callback that Python has freed.
+        self._subscription = Subscription(prototype(self._receive), None)
+        self._setting = (ctypes.c_ubyte * 16).from_buffer_copy(
+            _GUID_CONSOLE_DISPLAY_STATE.bytes_le)
+
+    def _receive(self, context, kind, setting):
+        if setting:
+            self._value = wintypes.DWORD.from_address(
+                setting + _POWER_SETTING_DATA_OFFSET).value
+            self._arrived.set()
+        return 0
+
+    def read(self) -> Optional[int]:
+        self._arrived.clear()
+        handle = ctypes.c_void_p()
+        if self._powrprof.PowerSettingRegisterNotification(
+                self._setting, _DEVICE_NOTIFY_CALLBACK,
+                ctypes.byref(self._subscription), ctypes.byref(handle)):
+            return None
+        try:
+            return self._value if self._arrived.wait(0.25) else None
+        finally:
+            self._powrprof.PowerSettingUnregisterNotification(handle)
+
+
+def _display_off() -> Optional[bool]:
+    """Whether the display is asleep, or None when Windows does not say."""
+    try:
+        with _DisplayState._guard:
+            if _DisplayState._instance is None:
+                _DisplayState._instance = _DisplayState()
+            state = _DisplayState._instance.read()
+    except Exception:
+        return None
+    return None if state is None else state == _DISPLAY_OFF
+
+
+def _session_blocked_reason() -> Optional[str]:
+    """Why capture is refused on what is, by name, the right desktop."""
+    if _session_locked():
+        return ("the workstation is locked, and Windows refuses Desktop "
+                "Duplication once the locked display goes to sleep. Unlock it "
+                "and retry.")
+    if _display_off():
+        return ("the display is asleep, and Windows refuses Desktop Duplication "
+                "until it wakes. Keep the display awake for unattended capture.")
+    return None
 
 
 class DesktopState:
@@ -136,7 +262,8 @@ def describe_desktop_access() -> DesktopState:
         is_input = (thread_name == input_name
                     if thread_name is not None and input_name is not None
                     else None)
-        return DesktopState(thread_name, input_name, is_input, None)
+        return DesktopState(thread_name, input_name, is_input,
+                            _session_blocked_reason())
     except Exception:  # pragma: no cover - diagnostic must never raise
         return DesktopState(None, None, None, None)
     finally:

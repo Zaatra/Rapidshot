@@ -4,6 +4,8 @@
 //! `DuplicateOutput` reports both "protected content is on screen" and "you are
 //! not on the input desktop" as a bare `E_ACCESSDENIED`; this is what tells the
 //! two apart, so a locked workstation is not reported as a DRM player window.
+//! A refusal can also come while this thread *is* on the input desktop, with
+//! the session locked or the display asleep, so those are asked about too.
 //!
 //! It also follows the input desktop (`attach_thread_to_input_desktop`), which
 //! is how a SYSTEM process in the user's session captures the lock screen, the
@@ -11,13 +13,27 @@
 //! desktop (`Winlogon`), and only SYSTEM may open it.
 
 use std::cell::Cell;
+use std::ffi::c_void;
+use std::sync::{Condvar, Mutex};
+use std::time::Duration;
 
+use windows::core::PWSTR;
 use windows::Win32::Foundation::HANDLE;
+use windows::Win32::System::Power::{
+    PowerSettingRegisterNotification, PowerSettingUnregisterNotification,
+    DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, HPOWERNOTIFY, POWERBROADCAST_SETTING,
+};
+use windows::Win32::System::RemoteDesktop::{
+    WTSFreeMemory, WTSQuerySessionInformationW, WTSSessionInfoEx, WTSINFOEXW, WTS_CURRENT_SESSION,
+    WTS_SESSIONSTATE_LOCK, WTS_SESSIONSTATE_UNLOCK,
+};
 use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, GetThreadDesktop, GetUserObjectInformationW, OpenInputDesktop, SetThreadDesktop,
     DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS, HDESK, UOI_NAME,
 };
+use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
 use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::WindowsAndMessaging::DEVICE_NOTIFY_CALLBACK;
 
 const GENERIC_READ: u32 = 0x8000_0000;
 const GENERIC_ALL: u32 = 0x1000_0000;
@@ -60,9 +76,115 @@ fn desktop_name(handle: HDESK) -> Option<String> {
     Some(String::from_utf16_lossy(&buffer[..end]))
 }
 
+/// Whether this process's session is locked; `None` when Windows does not say.
+fn session_locked() -> Option<bool> {
+    let mut info = PWSTR::null();
+    let mut size = 0u32;
+    unsafe {
+        WTSQuerySessionInformationW(
+            None,
+            WTS_CURRENT_SESSION,
+            WTSSessionInfoEx,
+            &mut info,
+            &mut size,
+        )
+    }
+    .ok()?;
+    let flags = (size as usize >= std::mem::size_of::<WTSINFOEXW>()).then(|| unsafe {
+        let info = info.0.cast::<WTSINFOEXW>().read_unaligned();
+        info.Data.WTSInfoExLevel1.SessionFlags as u32
+    });
+    unsafe { WTSFreeMemory(info.0.cast()) };
+    match flags? {
+        WTS_SESSIONSTATE_LOCK => Some(true),
+        WTS_SESSIONSTATE_UNLOCK => Some(false),
+        _ => None,
+    }
+}
+
+/// The display states Windows has delivered. Never freed, so a callback that is
+/// late cannot find it gone.
+static DISPLAY_STATE: Mutex<Option<u32>> = Mutex::new(None);
+static DISPLAY_STATE_ARRIVED: Condvar = Condvar::new();
+
+unsafe extern "system" fn display_state_received(
+    _context: *const c_void,
+    _kind: u32,
+    setting: *const c_void,
+) -> u32 {
+    if !setting.is_null() {
+        let state = unsafe {
+            let data = &raw const (*setting.cast::<POWERBROADCAST_SETTING>()).Data;
+            data.cast::<u32>().read_unaligned()
+        };
+        if let Ok(mut latest) = DISPLAY_STATE.lock() {
+            *latest = Some(state);
+            DISPLAY_STATE_ARRIVED.notify_all();
+        }
+    }
+    0
+}
+
+/// Whether the display is asleep; `None` when Windows does not say. No call
+/// returns it, but subscribing delivers the current value at once, on another
+/// thread.
+fn display_off() -> Option<bool> {
+    // One at a time, so nobody reads the answer to somebody else's question.
+    static ASKING: Mutex<()> = Mutex::new(());
+    let _asking = ASKING.lock().ok()?;
+    *DISPLAY_STATE.lock().ok()? = None;
+    let subscription = DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
+        Callback: Some(display_state_received),
+        Context: std::ptr::null_mut(),
+    };
+    let mut handle = std::ptr::null_mut();
+    let registered = unsafe {
+        PowerSettingRegisterNotification(
+            &GUID_CONSOLE_DISPLAY_STATE,
+            DEVICE_NOTIFY_CALLBACK,
+            HANDLE((&raw const subscription).cast_mut().cast()),
+            &mut handle,
+        )
+    };
+    if registered.is_err() {
+        return None;
+    }
+    let state = DISPLAY_STATE.lock().ok().and_then(|latest| {
+        DISPLAY_STATE_ARRIVED
+            .wait_timeout_while(latest, Duration::from_millis(250), |s| s.is_none())
+            .ok()
+            .and_then(|(latest, _)| *latest)
+    });
+    let _ = unsafe { PowerSettingUnregisterNotification(HPOWERNOTIFY(handle as isize)) };
+    state.map(|s| s == 0)
+}
+
+/// Why capture is refused on what is, by name, the right desktop.
+fn session_blocked_reason(locked: Option<bool>, display_off: Option<bool>) -> Option<String> {
+    let reason = if locked == Some(true) {
+        "the workstation is locked, and Windows refuses Desktop Duplication once \
+         the locked display goes to sleep. Unlock it and retry."
+    } else if display_off == Some(true) {
+        "the display is asleep, and Windows refuses Desktop Duplication until it \
+         wakes. Keep the display awake for unattended capture."
+    } else {
+        return None;
+    };
+    Some(reason.to_owned())
+}
+
 /// Never fails: this runs while building an error message, and a diagnostic
 /// that can itself fail would replace a misleading message with no message.
 pub fn describe_desktop_access() -> DesktopState {
+    let mut state = desktop_names();
+    if state.blocked_reason.is_none() {
+        state.blocked_reason = session_blocked_reason(session_locked(), display_off());
+    }
+    state
+}
+
+/// The part the window station answers: which desktops these are.
+fn desktop_names() -> DesktopState {
     let thread_name = unsafe { GetThreadDesktop(GetCurrentThreadId()) }
         .ok()
         .and_then(desktop_name);
@@ -172,7 +294,7 @@ impl std::fmt::Display for DesktopSwitch {
 /// `Some` when the input desktop is not this thread's. `None` when they match
 /// or either name cannot be read: a switch is only reported when it is seen.
 pub fn desktop_switch() -> Option<DesktopSwitch> {
-    let state = describe_desktop_access();
+    let state = desktop_names();
     if state.is_input_desktop != Some(false) {
         return None;
     }
@@ -299,9 +421,30 @@ pub(crate) mod tests {
         // The test runs on the interactive desktop, so this is the common case;
         // the blocked branches are exercised from Python by moving a thread to
         // a fresh desktop, which is how the Python version was measured.
-        let state = describe_desktop_access();
+        let state = desktop_names();
         assert_eq!(state.blocked_reason, None, "{state:?}");
         assert_eq!(state.is_input_desktop, Some(true), "{state:?}");
         assert_eq!(state.thread_desktop.as_deref(), Some("Default"));
+    }
+
+    #[test]
+    fn the_session_and_the_display_give_the_same_answer_when_asked_again() {
+        // What the answers are depends on the machine; a CI runner may have no
+        // display to report on.
+        let first = (session_locked(), display_off());
+        for _ in 0..3 {
+            assert_eq!((session_locked(), display_off()), first);
+        }
+    }
+
+    #[test]
+    fn a_lock_or_a_sleeping_display_explains_a_refusal_and_not_knowing_does_not() {
+        let reason = |locked, off| session_blocked_reason(locked, off).unwrap_or_default();
+        assert!(reason(Some(true), Some(true)).contains("workstation is locked"));
+        assert!(reason(Some(true), None).contains("workstation is locked"));
+        assert!(reason(Some(false), Some(true)).contains("display is asleep"));
+        assert!(reason(None, Some(true)).contains("display is asleep"));
+        assert_eq!(session_blocked_reason(Some(false), Some(false)), None);
+        assert_eq!(session_blocked_reason(None, None), None);
     }
 }
