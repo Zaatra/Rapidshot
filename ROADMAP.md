@@ -642,6 +642,12 @@ above. Two facts behind the design: a D3D11 device made before the outage works
 with a newly enumerated output, and a new duplicator's first acquire carries no
 image, the whole screen following 2-13 ms later.
 
+**Still to run live, for both backends:** a real display sleep (30 s, 5 min,
+1 h), repeated lock and unlock, and a monitor unplugged and plugged back in. The
+outages above were replayed, or simulated by hiding the display from
+enumeration. Unknown until then: what WGC reports when its display sleeps, and
+whether a returning monitor keeps the device name it is looked up by.
+
 **Change-gated inference saves exactly the fraction of frames that are
 byte-identical, and nothing more.** Measured 2026-11-26 with the verified
 YOLOX-S CPU detector over three *recorded* application traces: spreadsheet

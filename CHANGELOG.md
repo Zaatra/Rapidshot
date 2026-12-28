@@ -41,7 +41,12 @@ up. `stream_stats` gains `capture_gaps` and `capture_gap_ms`.
 `tests/test_stream_recovery.py` replays sleeps of 30 seconds, 5 minutes and an
 hour, 100 lock and unlock cycles, an unplugged monitor that returns the same,
 resized or rotated, and stopping while suspended. All 31 bugs planted in the new
-code to check these tests were caught.
+code to check these tests were caught. On a real desktop, 457 rebuilds with the
+display hidden from enumeration, over both duplicators and WGC, each gave a new
+image with no handle or memory growth.
+
+**Not tested on real hardware:** a display that really sleeps, a real lock and
+unlock, and a monitor really unplugged.
 
 ### Fixed — a sleeping display was reported as protected content
 
