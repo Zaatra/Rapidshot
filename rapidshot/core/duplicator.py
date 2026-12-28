@@ -116,14 +116,29 @@ WAIT_TIMEOUT_MESSAGE = (
 )
 
 
+def _protected_refusal(hresult) -> str:
+    """What to say about a refusal that nothing about the desktop explains."""
+    if hresult == E_ACCESSDENIED:
+        # The generic code does not say why, so neither does this. A display
+        # going to sleep is refused for about 4 s before Windows reports it.
+        return ("Desktop duplication was denied, and no locked session, secure "
+                "desktop or sleeping display was found to explain it. Protected "
+                "(HDCP/DRM) content on screen is a possible cause: close or move "
+                "the protected player window and retry. A display that is just "
+                "going to sleep is refused in the same way.")
+    return ("Desktop duplication was denied because protected (HDCP/DRM) content "
+            "is on screen. Close or move the protected player window and retry.")
+
+
 def _desktop_refusal(hresult, detail: str = "") -> Optional[RapidShotError]:
     """Return a desktop-specific error if that is what a refusal really means.
 
-    ``DuplicateOutput`` reports both "protected content is on screen" and "you
-    are not on the input desktop" as a bare ``E_ACCESSDENIED``. Reporting the
-    second as the first is actively misleading: a locked workstation, an open
-    UAC prompt, and a Session 0 service all told the user to close a protected
-    player window that does not exist. Measured 2026-08-06 by moving a thread
+    ``DuplicateOutput`` reports "protected content is on screen", "you are not
+    on the input desktop" and "the display is asleep" as a bare
+    ``E_ACCESSDENIED``. Reporting the others as the first is actively
+    misleading: a locked workstation, an open UAC prompt, and a Session 0
+    service all told the user to close a protected player window that does not
+    exist. Measured 2026-08-06 by moving a thread
     to a fresh desktop with ``CreateDesktop``, which reproduces the HRESULT
     exactly.
 
@@ -426,11 +441,7 @@ class Duplicator:
                     # output, not something the legacy path can work around.
                     self.protected_content_detected = True
                     raise RapidShotProtectedContentError(
-                        "Desktop duplication was denied because protected "
-                        "(HDCP/DRM) content is on screen. Close or move the "
-                        "protected player window and retry.",
-                        hresult=hresult,
-                    ) from failure
+                        _protected_refusal(hresult), hresult=hresult) from failure
                 # Say whether DPI awareness can be the reason, so a refusal is
                 # not blamed on it when it is not.
                 why = ""
@@ -467,7 +478,7 @@ class Duplicator:
                 return desktop_error
             self.protected_content_detected = True
             return RapidShotProtectedContentError(
-                f"{detail} (protected/HDCP content is blocking duplication)",
+                f"{detail} — {_protected_refusal(hresult)}",
                 hresult=hresult,
             )
         if hresult in DXGI_DEVICE_ERRORS:

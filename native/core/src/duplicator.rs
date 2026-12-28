@@ -343,6 +343,21 @@ fn legacy_duplication_forced() -> bool {
         .unwrap_or(false)
 }
 
+/// What to say about a refusal that nothing about the desktop explains.
+fn protected_refusal(code: HRESULT) -> &'static str {
+    if code == E_ACCESSDENIED {
+        // The generic code does not say why, so neither does this. A display
+        // going to sleep is refused for about 4 s before Windows reports it.
+        "Desktop duplication was denied, and no locked session, secure desktop or \
+         sleeping display was found to explain it. Protected (HDCP/DRM) content on \
+         screen is a possible cause: close or move the protected player window and \
+         retry. A display that is just going to sleep is refused in the same way."
+    } else {
+        "Desktop duplication was denied because protected (HDCP/DRM) content is on \
+         screen. Close or move the protected player window and retry."
+    }
+}
+
 /// A desktop-specific error when that is what a bare `E_ACCESSDENIED` means.
 fn desktop_refusal(code: HRESULT, detail: &str) -> Option<DupError> {
     if code != E_ACCESSDENIED {
@@ -538,10 +553,7 @@ impl Duplicator {
                                 return Err(DupError::new(
                                     ErrorKind::ProtectedContent,
                                     Some(code.0),
-                                    "Desktop duplication was denied because protected \
-                                     (HDCP/DRM) content is on screen. Close or move the \
-                                     protected player window and retry."
-                                        .to_owned(),
+                                    protected_refusal(code).to_owned(),
                                 ));
                             }
                             // Say whether DPI awareness can be the reason, so a
@@ -587,7 +599,7 @@ impl Duplicator {
             self.protected_content_detected = true;
             (
                 ErrorKind::ProtectedContent,
-                format!("{detail} (protected/HDCP content is blocking duplication)"),
+                format!("{detail} — {}", protected_refusal(code)),
             )
         } else if DEVICE.contains(&code) {
             (ErrorKind::Device, detail)
@@ -1143,6 +1155,8 @@ mod tests {
         assert!(RECOVERABLE.contains(&DXGI_ERROR_MODE_CHANGE_IN_PROGRESS));
         assert!(DEVICE.contains(&DXGI_ERROR_DRIVER_INTERNAL_ERROR));
         assert!(PROTECTED.contains(&E_ACCESSDENIED));
+        assert!(protected_refusal(E_ACCESSDENIED).contains("possible cause"));
+        assert!(protected_refusal(DXGI_ERROR_CANNOT_PROTECT_CONTENT).contains("denied because"));
     }
 
     #[test]

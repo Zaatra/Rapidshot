@@ -555,7 +555,9 @@ class FakeUser32:
 
 @pytest.fixture
 def desktops(monkeypatch):
-    def install(user32):
+    def install(user32, locked=False, display_off=False):
+        monkeypatch.setattr(desktop_module, "_session_locked", lambda: locked)
+        monkeypatch.setattr(desktop_module, "_display_off", lambda: display_off)
         monkeypatch.setattr(desktop_module, "_user32", user32)
         monkeypatch.setattr(desktop_module, "_kernel32",
                             types.SimpleNamespace(GetCurrentThreadId=lambda: 42))
@@ -581,6 +583,86 @@ def test_a_locked_workstation_is_named(desktops):
 
     assert state.is_input_desktop is False
     assert "secure desktop is active" in state.blocked_reason
+
+
+@pytest.mark.parametrize("locked,display_off,reason", [
+    (True, True, "workstation is locked"),
+    (True, None, "workstation is locked"),
+    (False, True, "display is asleep"),
+    (None, True, "display is asleep"),
+    (None, None, None),
+])
+def test_a_refusal_on_the_right_desktop_is_a_lock_or_a_sleeping_display(desktops, locked, display_off, reason):
+    """The input desktop can still be this thread's own while both are true, and
+    that was reported as protected content. Not knowing explains nothing."""
+    desktops(FakeUser32({1: "Default", 2: "Default"}), locked, display_off)
+
+    state = desktop_module.describe_desktop_access()
+
+    assert state.is_input_desktop is True
+    if reason is None:
+        assert state.blocked_reason is None
+    else:
+        assert reason in state.blocked_reason
+        assert "protected" not in state.blocked_reason
+
+
+class FakeWts:
+    def __init__(self, flags, size=232, ok=1):
+        self.info = (ctypes.c_uint32 * 58)()
+        self.info[0], self.info[2], self.info[4] = 1, 1, flags
+        self.size, self.ok, self.freed = size, ok, []
+
+        def query(server, session, info_class, info, size):
+            info._obj.value = ctypes.addressof(self.info)
+            size._obj.value = self.size
+            return self.ok
+
+        self.WTSQuerySessionInformationW = query
+        self.WTSFreeMemory = lambda info: self.freed.append(info.value)
+
+
+@pytest.mark.parametrize("fake,expected,freed", [
+    (FakeWts(0), True, 1),
+    (FakeWts(1), False, 1),
+    (FakeWts(0xFFFFFFFF), None, 1),        # WTS_SESSIONSTATE_UNKNOWN
+    (FakeWts(0, size=8), None, 1),         # too short to hold the flags
+    (FakeWts(0, ok=0), None, 0),
+])
+def test_the_session_lock_flag(monkeypatch, fake, expected, freed):
+    monkeypatch.setattr(desktop_module.ctypes, "WinDLL", lambda name: fake, raising=False)
+    assert desktop_module._session_locked() is expected
+    assert len(fake.freed) == freed
+
+
+@pytest.mark.parametrize("state,refused,expected", [
+    (0, 0, True), (1, 0, False), (2, 0, False), (None, 0, None), (1, 5, None),
+])
+def test_the_display_state(monkeypatch, state, refused, expected):
+    """Delivered to a callback, or never, or the subscription is refused."""
+    real = desktop_module._DisplayState()
+    closed = []
+
+    def register(setting, flags, subscription, handle):
+        if state is not None:
+            data = ctypes.create_string_buffer(bytes(16) + bytes([4, 0, 0, 0, state, 0, 0, 0]), 24)
+            subscription._obj.callback(None, 0, ctypes.addressof(data))
+        return refused
+
+    real._powrprof = types.SimpleNamespace(PowerSettingRegisterNotification=register,
+                                           PowerSettingUnregisterNotification=closed.append)
+    monkeypatch.setattr(desktop_module._DisplayState, "_instance", real)
+    assert desktop_module._display_off() is expected
+    assert len(closed) == (not refused)
+
+
+def test_neither_question_can_raise(monkeypatch):
+    def missing(name):
+        raise OSError("DLL not found")
+
+    monkeypatch.setattr(desktop_module.ctypes, "WinDLL", missing, raising=False)
+    monkeypatch.setattr(desktop_module._DisplayState, "_instance", None)
+    assert desktop_module._session_locked() is None and desktop_module._display_off() is None
 
 
 def test_a_different_desktop_is_named(desktops):
