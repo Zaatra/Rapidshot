@@ -68,6 +68,8 @@ except Exception:  # pragma: no cover - capture itself is unavailable then
     class HdrClippedWarning(RuntimeWarning):
         """HDR is on, but this display's capture is clipped at 80 nits."""
 
+from rapidshot.util.topology import SoftwareGpuWarning
+
 # Initialize logging
 logger = get_logger("init")
 
@@ -81,7 +83,7 @@ __all__ = [
     "probe_topology", "GpuTopology", "AdapterInfo",
     "to_nchw",
     "GpuConverter", "GpuTensor", "TensorTransfer", "CrossAdapterRequired",
-    "TensorStream", "HdrClippedWarning",
+    "TensorStream", "HdrClippedWarning", "SoftwareGpuWarning",
     "Monitor", "Window", "Region", "plan", "ChangedFrame", "ChangeSet", "TiledFrame", "ChangeAuditStats",
     "BufferReleasedError", "PoolExhaustedError",
 ]
@@ -948,6 +950,12 @@ def capabilities(probe_gpu: bool = False) -> Dict[str, Any]:
         ]
         capture["cross_adapter_required_for_gpu_tensor"] = (
             getattr(topology, "kind", None) == "hybrid")
+        # Every display on a software adapter: no GPU at all, as in a virtual
+        # machine without GPU passthrough or a CI runner. Capture works; the GPU
+        # paths run on the CPU, emulated (rapidshot.SoftwareGpuWarning).
+        displays = [a for a in adapters if getattr(a, "output_count", 0)]
+        capture["display_on_software_gpu"] = bool(displays) and all(
+            getattr(a, "is_software", False) for a in displays)
         # A display connected to one GPU and listed under the one this
         # process runs on: Desktop Duplication is refused, and the fix is the
         # per-app GPU setting, not anything in firmware.
@@ -1055,6 +1063,12 @@ def diagnose(probe_gpu: bool = False) -> str:
             lines.append("  NOTE: hybrid system. Capture runs on the display "
                          "adapter, so a GPU tensor")
             lines.append("        must cross adapters before CUDA can import it.")
+        if capture.get("display_on_software_gpu"):
+            lines.append("  NOTE: the display is driven by a software GPU (no GPU here,")
+            lines.append("        e.g. a virtual machine or server). Capture works, but")
+            lines.append("        GpuConverter and TensorStream would run on the CPU,")
+            lines.append("        emulated, at many times the cost of grab(): use grab(),")
+            lines.append("        with to_nchw() for a tensor.")
 
     deps = report["dependencies"]
     lines += ["", "optional dependencies"]

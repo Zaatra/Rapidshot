@@ -31,6 +31,7 @@ import ctypes
 import inspect
 import logging
 from typing import Optional, Sequence, Tuple
+import warnings
 import weakref
 
 from . import native
@@ -588,6 +589,22 @@ class TensorTransfer:
         )
 
 
+def _on_software_adapter(impl) -> bool:
+    """Whether a native converter's adapter is a software one (WARP).
+
+    By LUID against DXGI's list, in Python, so a released native extension
+    answers it too. False whenever it cannot tell: a warning must never come
+    from a guess.
+    """
+    try:
+        luid = bytes(impl.adapter_luid())
+    except Exception:  # noqa: BLE001 -- an extension without the getter
+        return False
+    from rapidshot.util.topology import software_adapter_luids
+
+    return luid in software_adapter_luids()
+
+
 class GpuConverter:
     """Resize, convert and normalise a captured frame, entirely on the GPU.
 
@@ -859,6 +876,26 @@ class GpuConverter:
         # and go: see _CudaView for why neither points back at this object.
         self._cuda_view = None
         self._cuda_array_cache = None
+        self._on_software_gpu = _on_software_adapter(self._impl)
+        if self._on_software_gpu:
+            from rapidshot.util.topology import SoftwareGpuWarning
+
+            warnings.warn(
+                "GpuConverter is running on a software adapter (WARP: no GPU, e.g. "
+                "a virtual machine or server), so its 'GPU' work runs on the CPU, "
+                "emulated, across most cores -- measured at 10-320 ms of CPU a frame "
+                "where a real GPU needs under 2 ms. ScreenCapture.grab() converts "
+                "on one core in about 0.2 ms for 1080p RGB; use it here, with "
+                "to_nchw() for a tensor.",
+                SoftwareGpuWarning,
+                stacklevel=2,
+            )
+
+    @property
+    def on_software_gpu(self) -> bool:
+        """True when this converter runs on a software adapter (WARP), where
+        GPU work is emulated on the CPU; see :class:`rapidshot.SoftwareGpuWarning`."""
+        return self._on_software_gpu
 
     @property
     def _tensor(self) -> GpuTensor:

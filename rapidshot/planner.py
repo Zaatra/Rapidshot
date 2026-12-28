@@ -499,8 +499,23 @@ def _describe_consumer(result: CapturePlan, consumer, device, size) -> None:
         result.preprocessing = ("on the CPU: grab() converts colour; to_nchw() makes the tensor"
                                 if consumer else "")
         return
-    # A CUDA consumer: is a CUDA device on the capture adapter?
     target = f" to {size[0]}x{size[1]}" if size else ""
+    # A software capture adapter (WARP: no GPU, e.g. a virtual machine) has no
+    # GPU to preprocess on and no CUDA device: GpuConverter would emulate the
+    # work on the CPU at many times grab()'s cost (rapidshot.SoftwareGpuWarning).
+    from rapidshot._libs.dxgi import DXGI_ADAPTER_FLAG_SOFTWARE
+
+    flags = getattr(getattr(device, "desc", None), "Flags", 0) or 0
+    if flags & DXGI_ADAPTER_FLAG_SOFTWARE:
+        result.consumer_adapter = "the CPU (the capture adapter is a software GPU)"
+        result.crosses_adapters = False
+        result.preprocessing = (f"on the CPU: grab(), then to_nchw(){target} -- the capture "
+                                "adapter is a software GPU, where GpuConverter would run "
+                                "emulated on the CPU at many times the cost")
+        result.reasons.append("the capture adapter is a software GPU (no GPU, e.g. a "
+                              "virtual machine): GPU preprocessing would run on the CPU")
+        return
+    # A CUDA consumer: is a CUDA device on the capture adapter?
     try:
         import cupy  # type: ignore[import-not-found]
 

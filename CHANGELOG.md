@@ -15,13 +15,17 @@ each release can be traced back to the plan it implements.
 Pure Python. The native floor is unchanged at `rapidshot-native >= 0.5.0`, and
 nothing in this release needs the extension. **No existing behaviour changed**:
 `grab()`, `grab_frame()`, `start()`, the default wait and the pooling policy are
-the 2.8 paths untouched. Everything below is opt-in and reached only through two
-new methods.
+the 2.8 paths untouched. Everything for change detection is opt-in and reached
+only through two new methods. The one change outside it: on a software adapter
+(no GPU, as in a VM), `GpuConverter` now raises `SoftwareGpuWarning` and the
+planner recommends the CPU path — see the last section of this entry.
 
-Both new APIs are **provisional**. All of their evidence comes from one Intel
-integrated GPU at 1920x1080 and 100 Hz (an HP 324pe), so the shape of the
-contract may still change before it is treated as settled. Every figure in this
-entry carries that scope.
+Both new APIs are **provisional**. Their release gates were set and scored on one
+Intel integrated GPU at 1920x1080 and 100 Hz (an HP 324pe), and every figure in
+this entry carries that scope unless it says otherwise. A second machine, an RTX
+4060 laptop at 2560x1600 and 165 Hz, was measured afterwards in both MUX modes
+(below). AMD is untested, so the shape of the contract may still change before
+it is treated as settled.
 
 ### Added — `grab_with_changes()`: which tiles changed, verified byte for byte
 
@@ -294,6 +298,27 @@ Full detail, including the limits, in
   detector" table remains a 2.6.0/2.6.1 measurement recorded 2026-09-25 on the
   RTX 4060 host; this release does not refresh it.
 
+### Measured — a second machine: an RTX 4060 laptop, both MUX modes
+
+Measured 2026-11-27 at the panel's native 2560x1600 and 165 Hz, with the memory
+limits carried over as one history frame plus the 1080p allowance (+19.71 MiB
+steady, +27.71 MiB peak). [Report](docs/change-detection/rtx-4060-2.9.0.md)
+
+- **Correctness held everywhere**: the live oracle and an 8-minute soak passed
+  in both modes with 0 missed tiles in 77 and 81 audits, and in discrete mode
+  both exact paths were correct at 90, 180 and 270 degrees of rotation.
+- **Tile staging matters more across PCIe, as predicted.** Median pixel age to
+  delivery fell from 11.43 to 2.33 ms on the RTX (15.62 to 2.57 MiB of readback
+  per state), against 6.33 to 5.09 ms on the Intel host.
+- **Gates.** Discrete-only: memory passed (one excursion in eight tight-ROI
+  pairs at sparse 100/s, ~0.3 MiB margin at worst) and idle CPU passed for every
+  arm. Hybrid: memory passed 12/12; idle CPU passed for exact and stayed
+  inconclusive for tiled and tight, because the Intel driver's idle frame wait
+  costs a variable amount of CPU per call for every capture library alike.
+- **The README detector tables were re-recorded on 2.9.0**
+  (`benchmarks/section7-inference-machineB-{dgpu,hybrid}-2.9.0.json`); the
+  ratios match 2.6.
+
 ### Known limits, stated rather than discovered later
 
 - **A captured frame can mix two desktop updates**, and the change map reports
@@ -326,17 +351,21 @@ Full detail, including the limits, in
   `ValueError`; a released camera raises `RuntimeError`. The two methods keep
   separate histories, so alternating between them can hold two baselines and
   force a full readback after a frame gap.
-- **No NVIDIA, no AMD, no native 4K, no HDR.** Staging only the dirty tiles
-  should matter *more* where the copy crosses PCIe, but that is a prediction and
-  is labelled as one.
+- **No AMD, no native 4K, no HDR.** NVIDIA was measured on one RTX 4060 laptop
+  (above); the prediction that staging only the dirty tiles matters more where
+  the copy crosses PCIe held there. In hybrid mode the idle-CPU gate for tiled
+  and tight stayed inconclusive, and the tight-ROI memory margin at sparse 100/s
+  on the RTX is thin.
 
 ### Not shipped, and why — ideas measured and rejected
 
 Recorded so they are not re-proposed. Each was built far enough to measure.
 
 - **GPU-side comparison**: 0.77 ms against 0.48 ms for the CPU candidate
-  comparison on Intel, where the frame is going to the CPU anyway. Worth
-  retesting on a discrete GPU; not shipped.
+  comparison on Intel, where the frame is going to the CPU anyway. Retested on
+  the RTX 4060 across PCIe: the ~7 ms full-frame readback dominates, and the
+  CPU-side comparison still won three of four workloads (7.01 against 7.48 ms
+  on sparse updates). Not shipped.
 - **Two-slot staging**: no more states delivered, and median pixel age rose from
   4-5 ms to 12-13 ms. The ~75 states/s ceiling at 80-100 updates/s also appears
   with a bare DXGI loop, so it is the compositor and the fixture, not the copy.
@@ -361,6 +390,30 @@ Recorded so they are not re-proposed. Each was built far enough to measure.
   more visible complaint than half a percent of an idle core, so the fixed 5 ms
   wait remains the only one shipped and the controller stays in the benchmark.
 
+
+### Added — a GPU path on a software adapter says so, and the planner avoids it
+
+- **Measured why RapidShot is slow without a GPU.** WARP ("Microsoft Basic
+  Render Driver"), what Windows renders with in a VM without GPU passthrough,
+  on a server or a CI runner, emulates GPU work on CPU threads. The same
+  conversions on one laptop's Intel UHD and on WARP: a 640x640 FP16 tensor
+  from a 2560x1600 frame 9.6 ms of CPU against about none, a 2560x1600 NV12
+  frame 322 ms of CPU (12 ms of wall time, spread over most cores) against
+  0.8 ms. `grab()` is the cheaper path there by far. Nothing said so.
+- **`GpuConverter` raises `rapidshot.SoftwareGpuWarning`** on a software
+  adapter, and `converter.on_software_gpu` reports it. Decided in Python, by
+  the converter's adapter LUID against DXGI's list, so `rapidshot-native`
+  0.5.0 needs no new release for it.
+- **`rapidshot.plan(consumer="torch" | "cupy")` recommends `grab()` and
+  `to_nchw()`** when the capture adapter is software, and says why.
+- **`diagnose()` notes a display driven by a software GPU**, and
+  `capabilities()["capture"]["display_on_software_gpu"]` reports it.
+- **`tests/test_converter_releases_gil.py` skips on a software adapter and
+  keeps its 0.6 bound.** PR #15 lowered the bound to 0.36 to pass on a CI
+  runner, where WARP's emulated work occupies the cores and another thread's
+  share measures core contention, not the GIL -- and 0.36 is level with the
+  bug itself (0.34-0.36). Each new check was removed in turn and a test in
+  `tests/test_software_gpu.py` failed.
 
 ## [2.8.0] - 2026-11-22: Continuous capture keeps the newest frame, and NV12 goes straight to an encoder's texture, with rapidshot-native 0.5.0
 

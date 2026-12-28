@@ -456,3 +456,51 @@ def probe_topology() -> GpuTopology:
         logger.debug(f"Could not compare GDI and DXGI display owners: {exc}")
         offloads = ()
     return classify(adapters, offloads)
+
+
+class SoftwareGpuWarning(RuntimeWarning):
+    """A GPU path is running on a software adapter, so on the CPU.
+
+    WARP ("Microsoft Basic Render Driver") is what Windows renders with when
+    there is no GPU: a virtual machine without GPU passthrough, a server, a CI
+    runner. It runs GPU work on CPU threads, emulated. Measured on one machine
+    (2026-11-22), the same conversions as on its Intel UHD: a 640x640 FP16
+    tensor from a 2560x1600 frame took 9.6 ms of CPU against about none, and a
+    2560x1600 NV12 frame 322 ms of CPU, spread over most cores, against 0.8 ms.
+    `ScreenCapture.grab()` converts on one core with the native AVX2 kernels in
+    about 0.2 ms for 1080p RGB, so there it is the cheaper path by far.
+
+    Filter it like any other warning, e.g.
+    ``warnings.simplefilter("ignore", rapidshot.SoftwareGpuWarning)``.
+    """
+
+
+def luid_bytes(luid) -> bytes:
+    """A DXGI ``LUID`` as the 8 little-endian bytes `GpuTensor.adapter_luid`
+    and the native converter report."""
+    import struct
+
+    return struct.pack("<Ii", luid.LowPart & 0xFFFFFFFF, luid.HighPart)
+
+
+def software_adapter_luids() -> frozenset:
+    """LUIDs (`luid_bytes`) of every software adapter DXGI lists. Empty if
+    DXGI cannot be reached, so a caller never mistakes "unknown" for software."""
+    from rapidshot._libs.dxgi import DXGI_ADAPTER_DESC1, DXGI_ADAPTER_FLAG_SOFTWARE
+    from rapidshot.util.io import enum_dxgi_adapters
+
+    found = set()
+    try:
+        adapters = enum_dxgi_adapters()
+    except Exception as exc:  # noqa: BLE001 -- unknown is not software
+        logger.debug(f"Could not enumerate DXGI adapters: {exc}")
+        return frozenset()
+    for adapter in adapters:
+        desc = DXGI_ADAPTER_DESC1()
+        try:
+            adapter.GetDesc1(ctypes.byref(desc))
+        except Exception:  # noqa: BLE001
+            continue
+        if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE:
+            found.add(luid_bytes(desc.AdapterLuid))
+    return frozenset(found)

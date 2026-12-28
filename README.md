@@ -737,27 +737,32 @@ working set grew by more than 0.09 MB/s over a run.
 
 The same pixel-age clock carried on to *usable detections*: YOLO11n on the RTX
 4060 through ONNX Runtime's CUDA provider, NMS included, on the RTX laptop.
-Recorded on RapidShot 2.6 with the older test source (see
-[What this does not show](#what-this-does-not-show)), so compare the rows within
-a table, not the milliseconds with the tables above.
+Re-recorded on RapidShot 2.9.0 (2026-11-27) with the same model, scene and CPU
+mask as the 2.6 recordings. Compare the rows within a table, not the
+milliseconds with the tables above or with 2.6: absolute ready latency moved
+~12.6 ms for every path, mss included, so that shift is in the test source or
+the latency origin, not in RapidShot.
 
 | Optimus | unique frames/s | detections ready p50 | CPU per frame |
 | --- | ---: | ---: | ---: |
-| DXcam (DXGI) | 45.0 | 49.2 ms | 20.9 ms |
-| RapidShot `grab()` | 51.3 | 46.5 ms | 19.2 ms |
-| **RapidShot `GpuConverter` + `TensorTransfer`** | **69.5** | **41.4 ms** | **12.9 ms** |
+| DXcam (DXGI) | 47.5 | 36.2 ms | 19.9 ms |
+| RapidShot `grab()` | 52.9 | 33.8 ms | 18.6 ms |
+| **RapidShot `GpuConverter` + `TensorTransfer`** | **72.5** | **28.5 ms** | **12.5 ms** |
 
 | NVIDIA only | unique frames/s | detections ready p50 | CPU per frame |
 | --- | ---: | ---: | ---: |
-| DXcam (DXGI) | 37.7 | 53.8 ms | 28.0 ms |
-| RapidShot `grab()` | 41.3 | 51.6 ms | 26.2 ms |
-| **RapidShot `GpuConverter`** | **50.5** | **46.9 ms** | **19.2 ms** |
+| DXcam (DXGI) | 37.6 | 41.2 ms | 28.0 ms |
+| RapidShot `grab()` | 40.8 | 38.9 ms | 25.6 ms |
+| **RapidShot `GpuConverter`** | **51.2** | **34.1 ms** | **19.0 ms** |
 
-1.55× and 1.34× DXcam's frames through the model, detections 7-8 ms sooner,
-with a third less CPU; every path found the same scene (8.4-9.7 detections a
-frame). Full tables:
-[`section7-inference-machineB-hybrid-2.6.1.json`](https://github.com/Zaatra/Rapidshot/blob/main/benchmarks/section7-inference-machineB-hybrid-2.6.1.json),
-[`section7-inference-machineB-dgpu-2.6.0.json`](https://github.com/Zaatra/Rapidshot/blob/main/benchmarks/section7-inference-machineB-dgpu-2.6.0.json).
+1.53× and 1.36× DXcam's frames through the model, detections 7-8 ms sooner,
+with a third less CPU; every path found the same scene. The ratios match the
+2.6 recordings (1.55× and 1.34×). Full tables:
+[`section7-inference-machineB-hybrid-2.9.0.json`](https://github.com/Zaatra/Rapidshot/blob/main/benchmarks/section7-inference-machineB-hybrid-2.9.0.json),
+[`section7-inference-machineB-dgpu-2.9.0.json`](https://github.com/Zaatra/Rapidshot/blob/main/benchmarks/section7-inference-machineB-dgpu-2.9.0.json);
+the 2.6 recordings they replace are
+[`hybrid-2.6.1`](https://github.com/Zaatra/Rapidshot/blob/main/benchmarks/section7-inference-machineB-hybrid-2.6.1.json) and
+[`dgpu-2.6.0`](https://github.com/Zaatra/Rapidshot/blob/main/benchmarks/section7-inference-machineB-dgpu-2.6.0.json).
 
 ### Only what changed
 
@@ -774,6 +779,12 @@ per arm, cold starts included. Every pass/fail limit below was written down
 The live arms were **re-run after the 2.9.0 version bump** and came out equal or
 better in every arm:
 [reproduction](https://github.com/Zaatra/Rapidshot/blob/main/docs/change-detection/release-2.9.0-reproduction.md).
+**A second machine, an RTX 4060 laptop at 2560×1600 and 165 Hz,** passed the
+correctness checks and gates in both MUX modes, and confirmed that staging only
+the dirty tiles matters more where the copy crosses PCIe (delivery age 11.4 →
+2.3 ms against 6.3 → 5.1 ms here); comparing on the GPU still does not beat the
+CPU-side comparison there:
+[RTX 4060 report](https://github.com/Zaatra/Rapidshot/blob/main/docs/change-detection/rtx-4060-2.9.0.md).
 
 **Same search on both sides.** Both libraries feed the same OpenCV search, and
 DXcam is handed change bounds from an independent full-frame byte scan in the
@@ -1027,7 +1038,7 @@ run, which is a different claim:
 | AMD Radeon hybrid (ThinkPad E580, Intel UHD 620 + Radeon 500) | Found the refused-capture case above. Capture there runs on the Intel GPU: no screen is wired to the Radeon |
 | AMD GPU capturing | **Not run.** The BGRA swizzle rule is confirmed on Intel and NVIDIA and follows from the DXGI format, but it is the one rule a silent mismatch would corrupt rather than crash |
 | HDR panel with full Windows HDR support | **One machine**: Lunar Lake (Arc 130V) on a Samsung TU7100 4K TV over HDMI 2.0, FP16 scRGB, 2026-11-12; see below. Not yet on NVIDIA or AMD, or on a 10-bit HDR surface |
-| Exact changed tiles on any non-Intel GPU | **Not run.** Every figure for `grab_with_changes()` and `grab_tiles()` comes from one Intel integrated GPU at 1080p and 100 Hz. Staging only the dirty tiles should matter *more* on a discrete card, where the copy crosses PCIe, but that is a prediction |
+| Exact changed tiles on a non-Intel GPU | **One machine**: the RTX 4060 laptop at 2560×1600 and 165 Hz, both MUX modes, 2026-11-27. Correctness, soak, rotation and the frozen gates pass (idle CPU for tiled and tight is inconclusive in hybrid mode; the tight-ROI memory margin is thin). Staging only the dirty tiles cut delivery age from 11.4 to 2.3 ms across PCIe, confirming the prediction. Not run: AMD. [Report](https://github.com/Zaatra/Rapidshot/blob/main/docs/change-detection/rtx-4060-2.9.0.md) |
 | Exact changed tiles at native 4K | **Offline replay only.** The 4K search figures are a replay from captured pixels, not a live 4K capture, and the history grows to 31.64 MiB there |
 | Headless / virtual display (IDD) | Diagnostics exist; capture on one has not been run |
 | Hardware encoding of RapidShot's NV12 | **One machine**: the RTX 4060 laptop, hybrid. NVENC and Intel Quick Sync through FFmpeg, and Intel Quick Sync through Media Foundation, each stream decoded and checked. NVIDIA's Media Foundation encoder refused to start in hybrid mode. Not run: AMD (AMF), Intel-only or NVIDIA-only machines |
@@ -1069,9 +1080,9 @@ instead, so it can be tracked as a bug.
 ## Known limitations
 
 **Exact changed tiles: what the contract does and does not promise.** The
-feature is opt-in and marked provisional for 2.9 — all of its evidence comes
-from one Intel integrated GPU, so the API may still change before it is
-considered settled.
+feature is opt-in and marked provisional for 2.9 — its evidence comes from one
+Intel integrated GPU and one RTX 4060 laptop, and AMD capture is untested, so
+the API may still change before it is considered settled.
 
 - **A captured frame can mix two desktop updates**, and the change map reports
   that faithfully. Desktop Duplication hands over whatever the compositor had
@@ -1159,6 +1170,20 @@ converter per camera never sees it. To measure a process's GPU memory, use
 `rapidshot.util.gpu_memory.process_gpu_memory_mb()`, which reads DXGI's
 `IDXGIAdapter3::QueryVideoMemoryInfo`.
 
+**No GPU, as in a virtual machine: use `grab()`.** Without a GPU -- a VM
+without GPU passthrough or partitioning, a server, a CI runner -- Windows
+renders with WARP, a software GPU that emulates GPU work on CPU threads.
+Capture still works, but RapidShot's GPU paths then run on the CPU, emulated,
+across most cores. Measured with the same conversions on a laptop's Intel UHD
+and on WARP: a 640x640 FP16 tensor from a 2560x1600 frame took 9.6 ms of CPU
+against about none, and a 2560x1600 NV12 frame **322 ms of CPU** against 0.8
+ms. `grab()` converts on one core instead (about 0.2 ms for 1080p RGB), so
+there it is far cheaper. `GpuConverter` raises `rapidshot.SoftwareGpuWarning`
+on a software adapter (`converter.on_software_gpu` says so too),
+`rapidshot.plan(consumer=...)` recommends the CPU path, and `diagnose()` notes
+a display driven by a software GPU. A VM with a real GPU passed through or
+partitioned behaves like any other PC.
+
 **Windows.Graphics.Capture has limits of its own.** Its frames carry no dirty
 or move rectangles and no cursor shape, so those are `None` rather than
 guessed, and the cursor is not drawn into the image (as with Desktop
@@ -1192,6 +1217,7 @@ From a shell, `rapidshot diagnose` prints the same report.
 | `RapidShotProtectedContentError` | HDCP/DRM content; the OS blanks the region. |
 | Capture stops after a resolution change | Handled automatically; see `on_output_change`. |
 | Nothing captures at all | No desktop session (a CI runner, a service, an RDP session with no console). |
+| `SoftwareGpuWarning`, or `GpuConverter` slow and every core busy | No GPU (a VM without passthrough, a server): the GPU path is emulated on the CPU. Use `grab()`, with `to_nchw()` for a tensor. See [Known limitations](#known-limitations). |
 | A Media Foundation encoder (FFmpeg's `h264_mf`) fails to open after `import rapidshot` | `comtypes` makes the importing thread a single-threaded COM apartment, which Media Foundation refuses ("COM must not be in STA mode"). Set `sys.coinit_flags = 0` before the first import, or run the encoder on a thread of its own. |
 
 ## Advanced: native interop
@@ -1260,7 +1286,8 @@ names at the top level. `grab()`, `start()`, the default wait and the pooling
 behaviour are byte-for-byte the 2.8 paths, and the native floor is still
 `rapidshot-native >= 0.5.0` — the exact paths are pure Python and need no
 extension. The two new APIs are **provisional**: their evidence is one Intel
-GPU, and they may change before being treated as settled.
+GPU and one RTX 4060 laptop, with AMD untested, and they may change before being
+treated as settled.
 
 **Upgrading from 2.7:** `camera.start()` without a `policy` now keeps one
 frame, so `get_latest_frame()` waits for a newer frame instead of handing back

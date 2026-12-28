@@ -7,9 +7,15 @@ beside a capture thread saw NVENC's 4.2 ms call take 13.5 ms. After the fix,
 100% and 96% (with readback). The older GpuPreprocessor12 had the same fix in
 2026-08 for the same reason.
 
-Needs a real capture and the native extension; skips without them. The bound
-is loose on purpose -- 0.36 against 1.0 measured -- so load on the machine
-does not make it flaky.
+Needs a real capture and the native extension; skips without them, and on a
+software adapter (WARP: a CI runner, a VM without a GPU). There the "GPU" work
+is emulated on CPU threads across most cores -- measured 2026-11-22 at 322 ms
+of CPU for a 2560x1600 NV12 frame that takes 12 ms -- so another thread is
+starved of cores, not of the GIL, and its share says nothing about the GIL.
+Loosening the bound to pass there (0.36, PR #15) left it level with the bug
+itself (0.34-0.36): it is skipped there instead, and the bound on a real GPU
+is 0.6 -- 0.34 with the bug, 1.0 without it -- loose enough that load on the
+machine does not make it flaky.
 """
 
 import threading
@@ -70,6 +76,10 @@ def test_another_thread_keeps_running_during_a_conversion(readback):
         with frame:
             converter = rapidshot.GpuConverter(
                 frame, (camera.width, camera.height), pixel_format="nv12")
+            if converter.on_software_gpu:
+                converter.close()
+                pytest.skip("software adapter: its 'GPU' work occupies the CPU "
+                            "cores, which measures core contention, not the GIL")
             converter.process(frame)
 
             def work():
@@ -81,6 +91,6 @@ def test_another_thread_keeps_running_during_a_conversion(readback):
             converter.close()
     finally:
         camera.release()
-    assert share > 0.36, (
+    assert share > 0.6, (
         f"another Python thread made {share:.0%} of its idle progress during "
         "GpuConverter work: the GPU wait is holding the GIL")

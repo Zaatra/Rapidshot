@@ -2,9 +2,11 @@
 
 **Status: provisional, shipped in RapidShot 2.9.0.** The contract below is
 what the code enforces today, and it is tested. It is marked provisional
-because every measurement behind it comes from one Intel integrated GPU at
-1920x1080 and 100 Hz: no NVIDIA, no AMD, no native 4K, no HDR. The shape of the
-API may still change in response to the first reports from other hardware.
+because its measurements come from two machines: the Intel integrated GPU at
+1920x1080 and 100 Hz behind the release gates, and an RTX 4060 laptop at
+2560x1600 and 165 Hz in both MUX modes ([its report](change-detection/rtx-4060-2.9.0.md)).
+No AMD, no native 4K, no HDR. The shape of the API may still change in response
+to reports from other hardware.
 Measured behaviour and the release gates are in
 [the published benchmark report](change-detection/report.md); the case for the
 feature, the crossover where it stops paying and the cost of running it are
@@ -75,6 +77,8 @@ Tight bounds spend extra CPU to find which pixels differ inside a tile. They can
 - **Downstream benefit:** the same-pixel sparse fixture saves at least **50%** of search-plus-gate time including history upkeep, with identical detections. The controlled crossover must reach **30% changed tiles** for the sparse/local claim. A scrolling claim requires crossover at or above the measured Chrome scroll fraction of about 59%.
 
 These criteria apply to Intel Graphics at 1920×1080 and 100 Hz on the HP 324pe. A failed or unmeasurable release criterion holds the performance claim pending.
+
+On the RTX 4060 laptop at 2560×1600 the memory limits were carried over as one history frame plus the same allowance (+19.71 MiB steady, +27.71 MiB peak), not scaled with pixels; idle CPU and the downstream saving are ratios and apply unchanged. Results there: correctness, memory and idle CPU pass in discrete-only mode (the tight-ROI memory margin is thin); in hybrid mode exact passes idle CPU while tiled and tight stay inconclusive because of driver noise in the idle wait. [RTX 4060 report](change-detection/rtx-4060-2.9.0.md)
 
 ## Measured against those criteria
 

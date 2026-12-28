@@ -14,9 +14,12 @@ This document is written to be read cold. It states where the project actually i
 > (2026-11-26).** 2.9 is § 7.4b: `grab_with_changes()` and `grab_tiles()`,
 > exact changed tiles verified byte for byte, tight change rectangles, and a
 > scheduled self-audit against the compositor's hints. It is **pure Python**,
-> changes no existing behaviour, and keeps the 0.5.0 native floor. Its two APIs
-> are marked **provisional**, because every figure behind them comes from one
-> Intel integrated GPU at 1080p and 100 Hz. The measured case, the gates it was
+> changes no existing capture behaviour (it adds a `SoftwareGpuWarning` from
+> `GpuConverter` on a GPU-less machine), and keeps the 0.5.0 native floor. Its two APIs
+> are marked **provisional**: the release gates were scored on one Intel
+> integrated GPU at 1080p and 100 Hz, and one RTX 4060 laptop was measured
+> afterwards in both MUX modes (`docs/change-detection/rtx-4060-2.9.0.md`); AMD
+> is untested. The measured case, the gates it was
 > held to, the crossover where it stops paying, and the ten ideas that were
 > measured and rejected are in § 7.4b and `CHANGELOG.md`.
 >
@@ -547,9 +550,12 @@ says so rather than implying the library does it.
 **Comparing frames on the GPU loses on an integrated GPU.** 0.77 ms against
 0.48 ms for the CPU candidate comparison, measured 2026-11-24, because the frame
 is being read back to the CPU anyway. § 7.4b's original plan said "hierarchical
-GPU comparison"; it is CPU-side. **This is scoped to Intel integrated
-graphics** — on a discrete card the readback crosses PCIe and the balance may
-invert, so retest there rather than assuming either way.
+GPU comparison"; it is CPU-side. **Retested on a discrete card (RTX 4060,
+2026-11-27): it still does not win.** The readback crosses PCIe there, but the
+~7 ms full-frame readback dominates every arm, the comparison itself is
+microseconds either way, and queuing the GPU work added more to delivery than
+it saved: CPU-side won three of four workloads (7.01 against 7.48 ms on sparse
+updates) and all four on the same laptop's Intel UHD at 2560x1600.
 
 **Ten change-detection ideas were measured and rejected.** Listed with their
 numbers in `CHANGELOG.md` under 2.9.0, so they are not re-proposed: two-slot
@@ -3468,8 +3474,9 @@ probabilistic rather than buried, and probably opt-in.
 >
 > - **"Hierarchical GPU comparison" lost on Intel.** Comparing on the GPU cost
 >   0.77 ms against 0.48 ms for the CPU candidate comparison, because the frame
->   is going to the CPU anyway. The shipped comparison is CPU-side. Worth
->   retesting on a discrete card, where the readback crosses PCIe; not before.
+>   is going to the CPU anyway. The shipped comparison is CPU-side. Retested on
+>   an RTX 4060 across PCIe (2026-11-27): CPU-side still won three of four
+>   workloads, because the full-frame readback dominates either way.
 > - **"ROI scheduling does not reduce DXGI capture work" was wrong in one
 >   respect, and it is the biggest win here.** Desktop Duplication hands over
 >   the whole monitor, but it does not force you to *read back* the whole
