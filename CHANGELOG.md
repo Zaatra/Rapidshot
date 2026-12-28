@@ -10,6 +10,10 @@ each release can be traced back to the plan it implements.
 
 ## [Unreleased]
 
+## [2.9.1] - 2026-12-28: GPU textures are released at once
+
+A bug fix. No code needs to change, and `rapidshot-native` stays at 0.6.0.
+
 ### Fixed — GPU textures were released late
 
 Reading the address of a captured texture made Python's pointer to it refer to
