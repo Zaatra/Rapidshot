@@ -115,6 +115,41 @@ impl DesktopDuplicator {
         }
     }
 
+    /// `update_frame` and everything its caller reads back, in one call.
+    ///
+    /// None when the wait timed out and left nothing to read or log: the
+    /// ordinary answer on a still screen. Otherwise `(healthy, frame_acquired,
+    /// updated, texture_address, last_error, has_notes)`. Reading those one
+    /// property at a time took the mutex and crossed into Rust for each.
+    #[allow(clippy::type_complexity)]
+    fn poll(&self, py: Python<'_>) -> PyResult<Option<(bool, bool, bool, usize, String, bool)>> {
+        let result = py.detach(|| match self.inner.lock() {
+            Ok(mut guard) => {
+                let dup = &mut guard.0;
+                Ok(dup.update_frame().map(|healthy| {
+                    if dup.timed_out() && !dup.has_notes() {
+                        return None;
+                    }
+                    let texture = if dup.updated { dup.texture() } else { None };
+                    Some((
+                        healthy,
+                        dup.frame_acquired(),
+                        dup.updated,
+                        texture.map_or(0, |t| t.as_raw() as usize),
+                        dup.last_error.clone(),
+                        dup.has_notes(),
+                    ))
+                }))
+            }
+            Err(_) => Err(()),
+        });
+        match result {
+            Ok(Ok(state)) => Ok(state),
+            Ok(Err(e)) => Err(duplication_error(e)),
+            Err(()) => Err(PyRuntimeError::new_err("DesktopDuplicator lock poisoned")),
+        }
+    }
+
     fn release_frame(&self) -> PyResult<()> {
         self.lock()?.0.release_frame();
         Ok(())

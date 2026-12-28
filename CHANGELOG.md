@@ -10,15 +10,18 @@ each release can be traced back to the plan it implements.
 
 ## [Unreleased]
 
-## [2.9.0] - 2026-11-26: Exact changed tiles, and staging only the tiles that moved (ROADMAP § 7.4b)
+## [2.9.0] - 2026-12-28: Exact changed tiles, and staging only the tiles that moved (ROADMAP § 7.4b)
 
-Pure Python. The native floor is unchanged at `rapidshot-native >= 0.5.0`, and
-nothing in this release needs the extension. **No existing behaviour changed**:
-`grab()`, `grab_frame()`, `start()`, the default wait and the pooling policy are
-the 2.8 paths untouched. Everything for change detection is opt-in and reached
-only through two new methods. The one change outside it: on a software adapter
-(no GPU, as in a VM), `GpuConverter` now raises `SoftwareGpuWarning` and the
-planner recommends the CPU path — see the last section of this entry.
+Exact changed tiles are opt-in, reached only through two new methods. They need
+no extension, and the native floor stays at `rapidshot-native >= 0.5.0`. The
+release comes with **`rapidshot-native` 0.6.0**, which makes the optional native
+duplicator cheaper when idle and builds on current dependencies.
+
+No code needs to change. Outside the new methods, three things differ: a
+`grab()` that finds no new frame costs about a third of what it did and leaves
+new wording in `last_error`; on a software adapter (no GPU, as in a VM)
+`GpuConverter` raises `SoftwareGpuWarning` and the planner recommends the CPU
+path; and Python 3.15 is supported.
 
 Both new APIs are **provisional**. Their release gates were set and scored on one
 Intel integrated GPU at 1920x1080 and 100 Hz (an HP 324pe), and every figure in
@@ -26,6 +29,120 @@ this entry carries that scope unless it says otherwise. A second machine, an RTX
 4060 laptop at 2560x1600 and 165 Hz, was measured afterwards in both MUX modes
 (below). AMD is untested, so the shape of the contract may still change before
 it is treated as settled.
+
+### Changed — a grab() that finds no new frame costs about a third of what it did
+
+Measured on an RTX 4060 laptop at 2560x1600, 5 ms timeout, one pinned core, old
+and new code interleaved on a still screen (median of three rounds each):
+
+| CPU per call that finds nothing | before | after |
+| --- | ---: | ---: |
+| Default duplicator | 443 us | **167 us** |
+| `RAPIDSHOT_DUPLICATOR=native` | 189 us | **150 us** |
+| `windows-capture` 2.0.1, for scale | 141 us | |
+
+Idle CPU falls from 2.9% to 1.1% of a core. A delivered frame costs what it did
+(about 1.6 ms, nearly all of it the 15.6 MiB copy).
+
+- **A timed-out acquire no longer raises.** "Nothing new" is
+  `AcquireNextFrame`'s ordinary answer, and comtypes turned it into a
+  `COMError`, looking up error info and formatting a message each time: 339 us
+  against 129 us for the same call returning its HRESULT. The method is now
+  declared to return the code. Real failures raise the same classes, with the
+  same `COMError` as their cause. `last_error` after a timeout has new wording;
+  it still ends with the HRESULT.
+- **A buffer is taken from the pool once a frame has arrived**, not before every
+  wait. An exhausted pool is still refused before the wait, so it never consumes
+  an update.
+- **The staging shape comes from the region and rotation alone**, without
+  reading the output's descriptor on every call.
+- **The native duplicator answers in one call.** `DesktopDuplicator.poll()`
+  returns what Python read back one property at a time, a timeout writes no log
+  note, and it builds no Windows error object. Needs `rapidshot-native` 0.6.0;
+  0.4.0 to 0.5.0 keep working as they did, so the floor does not move.
+
+### Changed — exact changed tiles cost less CPU, most of all with tight rectangles
+
+`grab_with_changes()` and `grab_tiles()` return the same change maps and pixels
+as before for less work. Every candidate byte is still compared.
+
+- **Tight rectangles compare whole pixels.** The old search compared each
+  channel, then reduced the channels, for every changed tile.
+- **Tiles are compared as packed bytes** instead of through a general array
+  comparison. In `grab_tiles()` the packed copy becomes the new tile page, so a
+  changed tile is copied once, as it was before.
+- **Neighbouring candidate tiles are staged with one GPU copy.** The boxes cover
+  exactly the same tiles, so the bytes read back do not change.
+
+CPU time per delivered frame on an RTX 4060 laptop at 2560x1600, medians of
+alternating runs, all 260 tiles changing in the dense scene:
+
+| Call | Sparse before | Sparse after | Dense before | Dense after |
+|---|---|---|---|---|
+| `grab_tiles(tight_rectangles=True)` | 1,819 µs | 904 µs | 45,423 µs | 8,393 µs |
+| `grab_tiles()` | 1,016 µs | 782 µs | 8,745 µs | 5,705 µs |
+| `grab_with_changes(tight_rectangles=True)` | 3,010 µs | 2,177 µs | 41,176 µs | 6,552 µs |
+| `grab_with_changes()` | 2,254 µs | 2,199 µs | 5,371 µs | 4,617 µs |
+
+The sparse difference for `grab_with_changes()` without tight rectangles is
+within the run-to-run spread.
+
+An idle `grab_tiles()` no longer reserves a lease slot it will not use. Against
+the now cheaper `grab()`, idle process cycles stay inside the 5% limit for all
+three calls (48 pairs each, medians and 95% intervals): `grab_with_changes()`
+-0.6% (-2.5% to +3.8%), `grab_tiles()` -3.0% (-7.6% to +1.9%) and
+`grab_tiles(tight_rectangles=True)` +0.4% (-6.7% to +4.4%). The first 24 pairs
+left `grab_with_changes()` inconclusive, so one extension was declared in
+advance and pooled for all three.
+
+### Changed — grab_tiles() adapts by itself when most of the screen changes
+
+Working tile by tile suits small changes. When the whole screen changed, as in
+a game or full-screen video, it cost several times a plain `grab()`.
+`grab_tiles()` now copies such a frame once and keeps it whole. One differing
+pixel proves that a tile changed, so a few rows settle most tiles and only the
+undecided ones are compared in full. The change maps, rectangles and pixels are
+the same as before, and nothing needs to be configured.
+
+CPU time per delivered frame on an RTX 4060 laptop at 2560x1600, medians of
+alternating runs. "Before" already includes the entry above:
+
+| Tiles that changed | `grab_tiles()` before | after | with tight rectangles before | after |
+|---|---|---|---|---|
+| All of them | 5,228 µs | **1,927 µs** | 7,510 µs | **4,422 µs** |
+| 68% | 4,686 µs | **3,063 µs** | 6,383 µs | **4,332 µs** |
+| 48% | 3,626 µs | **2,985 µs** | 4,709 µs | **4,127 µs** |
+| 23% | 2,142 µs | 2,016 µs | 2,763 µs | 2,768 µs |
+| 2% | 830 µs | 791 µs | 954 µs | 929 µs |
+
+A plain `grab()` took 1,512 to 1,558 µs in the same runs. The last two rows stay
+in tile-by-tile mode, and their differences are run-to-run spread.
+
+- **The switch follows what really changed.** It needs at least half of
+  the tiles to be read, and at least half of the last such read to have changed.
+  The dirty hint alone is not enough: on the sparse scene a quarter of the
+  frames hinted 140 of 260 tiles for 8 that had changed.
+- **Memory:** a busy spell can hold one more frame between calls, 15.6 MiB at
+  2560x1600. It is given back over the next calm frames.
+- Large changes still cost more than a plain `grab()`, and tight rectangles add
+  most of it. Leave those off for such content.
+- `grab_with_changes()` is unchanged.
+
+### Changed — dependencies at their current releases, and Python 3.15
+
+- **The native extension builds on `pyo3` 0.30.1 and `windows` 0.101**, from
+  0.29 and 0.62. `TimeSpan` lost its public `Duration` field, so the
+  Windows.Graphics.Capture session goes through its 100 ns tick methods. The
+  new `windows` no longer clears a `VARIANT` on drop; the only ones built here
+  hold a boolean or an integer, which own nothing.
+- **CI uses `actions/checkout@v7` and `actions/setup-python@v7`**, and tests
+  Python 3.15.
+- **The Python minimums do not move.** They are the oldest versions that work,
+  not the ones installed: pip already takes the newest each Python allows. Both
+  ends were run: comtypes 1.5.1, NumPy 2.5.5 and OpenCV 5.1 through the whole
+  suite, and comtypes 1.1.0 with NumPy 1.19.3 on Python 3.9 through a live
+  capture and the capture tests. Python 3.9 stays supported: nothing here needs
+  it gone.
 
 ### Added — `grab_with_changes()`: which tiles changed, verified byte for byte
 
@@ -90,7 +207,7 @@ it is treated as settled.
   frame and cut the consumer's detector-plus-search time by 95.4-96.4%**, with
   matched detections. It is off by default because it costs capture-side CPU
   with nothing in return when no search follows: 7.55 against 3.56 Mcycles per
-  state in a capture-only run.
+  state in a capture-only run, before the speed-up described above.
 - **`audit_every=N`** on `grab_tiles()` schedules a full pixel comparison on
   every Nth hint-guided capture. An audit that finds a changed tile outside the
   hints reports the corrected pixels and map and disables hint-guided copies for

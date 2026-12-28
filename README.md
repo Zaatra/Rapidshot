@@ -3,12 +3,12 @@
 [![CI](https://github.com/Zaatra/Rapidshot/actions/workflows/ci.yml/badge.svg)](https://github.com/Zaatra/Rapidshot/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/rapidshot)](https://pypi.org/project/rapidshot/)
 [![Python](https://img.shields.io/pypi/pyversions/rapidshot)](https://pypi.org/project/rapidshot/)
-[![License](https://img.shields.io/pypi/l/rapidshot)](LICENSE)
+[![License](https://img.shields.io/pypi/l/rapidshot)](https://github.com/Zaatra/Rapidshot/blob/main/LICENSE)
 
-**The Windows desktop, in Python, fresher and cheaper than anything else we
+**The Windows desktop, in Python, fresher than DXcam and mss on every PC we
 measured: a NumPy array when you want one, a model-ready GPU tensor when you
 don't, and — new in 2.9 — only the tiles that actually changed, verified byte
-for byte.**
+for byte. Python 3.9 to 3.15.**
 
 ```text
 Windows desktop ─┬─ native GPU frame → fused preprocessing → Torch / CuPy / DLPack
@@ -68,7 +68,8 @@ actually write — a stock full-frame search — the same fixture finishes **0 o
 
 The tables, the crossover where this stops paying, the ~8 MiB it costs and the
 one-hour soak behind it are in [Only what changed](#only-what-changed).
-**Intel graphics, 1080p, 100 Hz** — this feature has not run on NVIDIA or AMD.
+The table is **Intel graphics, 1080p, 100 Hz**. An RTX 4060 laptop at 2560×1600
+passed the same correctness checks; AMD has not run it.
 
 ## Why RapidShot
 
@@ -81,7 +82,8 @@ one-hour soak behind it are in [Only what changed](#only-what-changed).
   libraries we checked, none exposes a *verified* change map: DXcam 0.3.0
   exposes no change metadata at all, and `windows-capture` 2.0.1 has dirty
   regions in its Rust API but not in its Python frame wrapper. Either way, a
-  hint is not a check.
+  hint is not a check. When most of the screen changes, it switches to one
+  whole-frame copy by itself.
 - **Model-ready tensors in one line.** Crop, resize, colour order,
   normalisation, FP16 and layout in a single Direct3D 12 dispatch, then
   `to_torch()`, `to_cupy()` or `to_dlpack()`, zero-copy. No `ctypes`.
@@ -178,6 +180,7 @@ Clone if you need one to outlive the next frame.
 | NumPy screenshot | `camera.grab()` | Yes | No |
 | Which tiles changed, exactly | `camera.grab_with_changes()` | Yes | No |
 | Only the changed tiles' pixels | `camera.grab_tiles()` | Yes | No |
+| Remote desktop, screen sharing | `camera.grab_tiles()`; for long video, `grab_frame()` and a GPU encoder | Either | For the encoder path |
 | One window | `create(source=Window.find(...))` | Either | **Yes** (WGC) |
 | Which backend, measured | `rapidshot.plan(calibrate=True)` | -- | No |
 | GPU frame, no readback | `camera.grab_frame()` | No | No |
@@ -196,8 +199,9 @@ pip install rapidshot
 ```
 
 That is the whole library for CPU and D3D11 capture: `grab()`, `grab_frame()`,
-regions, colour conversion, dirty rects, video recording. **No toolchain, no
-compiler, no GPU requirement.**
+regions, colour conversion, dirty rects, exact changed tiles, video recording.
+**No toolchain, no compiler, no GPU requirement.** Windows 10 or 11, and Python
+3.9 to 3.15.
 
 The GPU tensor, window capture and the hybrid-GPU transfer need the prebuilt
 native extension:
@@ -206,12 +210,14 @@ native extension:
 pip install "rapidshot[native]"
 ```
 
-This installs **`rapidshot-native >= 0.5.0`**: 0.2.0 is the minimum that exports
+This needs **`rapidshot-native >= 0.5.0`**: 0.2.0 is the minimum that exports
 `GpuConverter` and `TensorTransfer`, 0.3.0 adds the Windows.Graphics.Capture
 session behind `backend="wgc"` and window capture, 0.3.1 makes NV12/P010
 chroma left-sited, as H.264 and HEVC expect, 0.4.0 tone-maps HDR into NV12,
-and 0.5.0 adds NV12 written straight into a texture for a hardware encoder and
-stops `GpuConverter` blocking other Python threads while the GPU works. With
+0.5.0 adds NV12 written straight into a texture for a hardware encoder and
+stops `GpuConverter` blocking other Python threads while the GPU works, and
+0.6.0 makes an idle poll of the optional native duplicator
+(`RAPIDSHOT_DUPLICATOR=native`) cheaper. With
 an older extension, RapidShot names the version a feature needs instead of
 failing obscurely:
 
@@ -393,7 +399,8 @@ finally:
   it when the consumer wants a full image anyway.
 - **`grab_tiles()`** stages only the candidate tiles off the GPU — 1.51 MiB
   instead of 7.91 on a sparse 1080p frame — and exposes them as read-only views
-  through `frame.tiles`, or as an owned crop through `materialize(rect)`.
+  through `frame.tiles`, or as an owned crop through `materialize(rect)`. When
+  most of the screen changes it switches to one whole-frame copy by itself.
 
 **Why the hint is not the answer.** Desktop Duplication's dirty rectangles say
 which tiles *may* have changed. RapidShot compares those candidate tiles
@@ -415,6 +422,25 @@ case in `changes.fallback_reason`.
 changes inside each tile, when `tight_rectangles=True`), `size`,
 `present_time_qpc` (DXGI's own `LastPresentTime`) and `accumulated_frames`.
 The change map stays readable after the frame is released.
+
+**It adapts to the screen.** While little changes, `grab_tiles()` works tile by
+tile. When most of the screen changes, as in a game or full-screen video, it
+copies the frame once and settles most tiles from a few rows, and the map stays
+exact. CPU per delivered frame on an RTX 4060 laptop at 2560×1600, where a
+plain `grab()` takes about 1.55 ms:
+
+| Tiles that changed | `grab_tiles()` | with `tight_rectangles=True` |
+| --- | ---: | ---: |
+| 2%, such as typing or a cursor | **0.79 ms** | **0.93 ms** |
+| 23% | 2.02 ms | 2.77 ms |
+| 48% | 2.99 ms | 4.13 ms |
+| 68% | 3.06 ms | 4.33 ms |
+| All of them | 1.93 ms | 4.42 ms |
+
+So it suits a remote desktop, where most frames change little. Leave tight
+rectangles off for video and games. For long stretches of full-screen motion,
+`grab_frame()` with a [GPU encoder](#model-ready-tensors) avoids the CPU copy
+altogether.
 
 **Trust, measured rather than asserted.** `audit_every=N` runs a full pixel
 comparison on every Nth hint-guided capture, corrects the map if the hints ever
@@ -631,9 +657,11 @@ Display > Graphics. Found on a ThinkPad E580 (Intel UHD 620 + Radeon 500).
 
 ## Performance
 
-Every figure here was recorded on 11-12 November 2026 by `rapidshot benchmark
---full` with RapidShot 2.7.1 and a pre-release build of `rapidshot-native`
-0.4.0, whose additions none of the measured paths use. Each machine's report
+Unless a section says otherwise, the figures here were recorded on 11-12
+November 2026 by `rapidshot benchmark --full` with RapidShot 2.7.1 and a
+pre-release build of `rapidshot-native` 0.4.0, whose additions none of the
+measured paths use. On the RTX 4060 laptop, 2.9.0 delivered frames at the same
+speed, pixel age and memory as 2.8.0, within run-to-run spread. Each machine's report
 is in [`benchmarks/`](https://github.com/Zaatra/Rapidshot/tree/main/benchmarks) as Markdown and as JSON with every pass.
 
 **How it measures.** A test source draws a frame ID into the image and records
@@ -733,6 +761,20 @@ The GPU path holds about what DXcam does, and capture itself adds 1-2 MB to it.
 DXcam has no equivalent of, 20-70 MB more depending on the screen. No library's
 working set grew by more than 0.09 MB/s over a run.
 
+### When nothing changes
+
+New in 2.9: a `grab()` that finds no new frame no longer raises and catches a
+Windows error inside. CPU per such call on the RTX 4060 laptop, 5 ms timeout,
+old and new code interleaved on a still screen:
+
+| | 2.8 | 2.9 |
+| --- | ---: | ---: |
+| Default duplicator | 443 µs | **167 µs** |
+| `RAPIDSHOT_DUPLICATOR=native`, with `rapidshot-native` 0.6.0 | 189 µs | **150 µs** |
+
+That takes idle capture from 2.9% to 1.1% of one core. A delivered frame costs
+what it did.
+
 ### Through a detector
 
 The same pixel-age clock carried on to *usable detections*: YOLO11n on the RTX
@@ -757,7 +799,9 @@ the latency origin, not in RapidShot.
 
 1.53× and 1.36× DXcam's frames through the model, detections 7-8 ms sooner,
 with a third less CPU; every path found the same scene. The ratios match the
-2.6 recordings (1.55× and 1.34×). Full tables:
+2.6 recordings (1.55× and 1.34×). A rerun of the NVIDIA-only table on the final
+2.9.0 code, on 27 December 2026, gave 1.31×, 6.1 ms sooner, with 34% less CPU.
+Full tables:
 [`section7-inference-machineB-hybrid-2.9.0.json`](https://github.com/Zaatra/Rapidshot/blob/main/benchmarks/section7-inference-machineB-hybrid-2.9.0.json),
 [`section7-inference-machineB-dgpu-2.9.0.json`](https://github.com/Zaatra/Rapidshot/blob/main/benchmarks/section7-inference-machineB-dgpu-2.9.0.json);
 the 2.6 recordings they replace are
@@ -895,7 +939,7 @@ Against the *other libraries* at 75 ms the gap is wider than any of that:
 old at the median against DXcam's 85.1 ms. And past roughly 200 ms per
 inference every library saturates, misses 7–14 states of 100, and gating stops
 helping at all.
-[The full inference measurements, including what they failed to establish](docs/change-detection/inference-2.9.0.md).
+[The full inference measurements, including what they failed to establish](https://github.com/Zaatra/Rapidshot/blob/main/docs/change-detection/inference-2.9.0.md).
 
 **RapidShot against itself.** With the same rectangle-limited search on both
 exact paths, staging only candidate tiles beat reading the full frame:
@@ -974,12 +1018,19 @@ if something failed. An AMD result would be especially welcome; see
   frames queue behind `Present()`, adding a 0-3 frame offset to every path at
   once. The ranking and the within-table comparisons hold; the absolute
   milliseconds do not. The tables above use the newer source, which queues one.
-- **The change-detection tables are one machine, one panel, one rate.** Intel
+- **The change-detection comparisons with DXcam are one machine, one panel, one
+  rate.** Intel
   graphics at 1080p and 100 Hz, and a synthetic fixture rather than a real
   application. At the same 60 updates/s a 60 Hz panel delivered 93 of 96
   offered states and got 88 of them right, against 96/96 on the 100 Hz panel —
   more captured frames mix two desktop updates at the lower refresh rate.
-  Nothing in that feature has run on NVIDIA, on AMD, or at native 4K.
+  An RTX 4060 laptop at 2560×1600 has since run the feature
+  ([report](https://github.com/Zaatra/Rapidshot/blob/main/docs/change-detection/rtx-4060-2.9.0.md));
+  AMD and native 4K have not.
+- **`grab()` is not the cheapest way to look at a few pixels.** It copies the
+  whole frame into a buffer you own. `windows-capture` 2.0.1 hands out a view of
+  the staging texture instead, which cost about 500 µs a frame against 1,770 µs
+  on the RTX 4060 laptop, and the same 1,770 µs once the whole frame was read.
 - **Older capture-only comparisons** (RapidShot 2.1-2.4, a call-rate loop
   rather than pixel age) are kept as history in
   [`docs/BENCHMARKS.md`](https://github.com/Zaatra/Rapidshot/blob/main/docs/BENCHMARKS.md), with their methodology.
@@ -1029,7 +1080,7 @@ run, which is a different claim:
 | Cross-adapter **tensor** transfer + CUDA import | `TensorTransfer` on real Optimus, CUDA reading the transferred buffer |
 | Hybrid, capture to YOLO11n detections | All six hybrid paths verified, then timed |
 | HP 324pe, Intel iGPU, 1080p 100 Hz | The exact-change feature: 2,192 cost-matrix windows, a one-hour public-API soak, the frozen release gates |
-| Python 3.9 – 3.14 | CI matrix |
+| Python 3.9 – 3.15 | CI matrix |
 
 **Partly verified, or not at all**
 
@@ -1101,8 +1152,14 @@ the API may still change before it is considered settled.
 - **It costs a frame of memory** — 7.91 MiB of private history at 1080p,
   31.64 MiB at 4K — and `tight_rectangles=True` spends extra CPU finding which
   pixels differ inside a tile. In a capture-only run with no search afterwards
-  that was 7.55 against 3.56 Mcycles per state, so leave it off unless a later
-  stage uses the rectangles.
+  that was 0.93 against 0.79 ms a frame for small changes and 4.42 against
+  1.93 ms when the whole screen changed (RTX 4060 laptop, 2560×1600), so leave
+  it off unless a later stage uses the rectangles. After most of the screen has
+  changed, `grab_tiles()` can hold one more frame until the screen calms down.
+- **A partly busy screen costs more than `grab()`**: about twice as much CPU
+  when half to two thirds of the tiles change.
+  `grab_with_changes()` does not have the whole-frame mode; it reads and
+  compares the full frame.
 - **Dense scattered change is slower than a full search**, by up to 18% at the
   crossover; see [Only what changed](#only-what-changed). There is no scrolling
   claim: DXGI reported no usable move rectangles in 690 trace frames.
@@ -1250,8 +1307,13 @@ worked, commented versions. You should not need any of this to use
   bounding box of the real byte changes inside each tile, and `audit_every=N`
   to verify the compositor's hints on a schedule. With the same search on both
   sides, this finished 1,517 of 1,530 scripted updates inside a 33.33 ms budget
-  against DXcam's 1,514, on 43% less CPU with pixels 2.2 ms fresher; every
-  number is Intel graphics, 1080p, 100 Hz. No existing behaviour changed.
+  against DXcam's 1,514, on 43% less CPU with pixels 2.2 ms fresher (Intel
+  graphics, 1080p, 100 Hz). `grab_tiles()` switches to one whole-frame copy by
+  itself when most of the screen changes.
+  Also: a `grab()` that finds nothing new costs about a third of what it did;
+  `GpuConverter` warns when it runs on a software GPU, and the planner then
+  recommends the CPU path; Python 3.15 is supported; and `rapidshot-native`
+  0.6.0 builds on current `pyo3` and `windows`.
 - **2.8** (with rapidshot-native 0.5.0): continuous capture keeps only the
   newest frame by default (`policy="latest"`), with `max_age_ms`, in-order
   reads through `get_next_frame()` and `stream_stats`; measured live, a slow
@@ -1278,13 +1340,14 @@ worked, commented versions. You should not need any of this to use
 Every change, with the measurement behind it, is in
 [`CHANGELOG.md`](https://github.com/Zaatra/Rapidshot/blob/main/CHANGELOG.md).
 
-**Upgrading from 2.8:** nothing changed. 2.9 only adds
+**Upgrading from 2.8:** no code needs to change. 2.9 adds
 `camera.grab_with_changes()`, `camera.grab_tiles()`,
 `camera.change_audit_stats()`, the `ChangedFrame` / `TiledFrame` / `ChangeSet` /
 `ChangeAuditStats` types and the `BufferReleasedError` / `PoolExhaustedError`
-names at the top level. `grab()`, `start()`, the default wait and the pooling
-behaviour are byte-for-byte the 2.8 paths, and the native floor is still
-`rapidshot-native >= 0.5.0` — the exact paths are pure Python and need no
+names at the top level. `grab()` and `start()` return what they did, for less
+CPU while the screen is still; the wording of `last_error` after a timeout is
+new. `GpuConverter` now raises `SoftwareGpuWarning` on a software adapter. The
+native floor is still `rapidshot-native >= 0.5.0`, and the exact paths need no
 extension. The two new APIs are **provisional**: their evidence is one Intel
 GPU and one RTX 4060 laptop, with AMD untested, and they may change before being
 treated as settled.

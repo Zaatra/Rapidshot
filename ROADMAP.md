@@ -10,12 +10,12 @@ This document is written to be read cold. It states where the project actually i
 
 **Current state.** Rapidshot captures the desktop via DXGI Desktop Duplication and can hand a frame to a GPU consumer as a **model-ready tensor that never touches the CPU** — `float16` or `float32`, NCHW or NHWC, produced by one fused dispatch and exported zero-copy to Torch, CuPy or DLPack (2.6). Since 2.7 it also captures single windows, and monitors through Windows.Graphics.Capture. Since 2.9 it can tell a consumer **exactly which 128x128 tiles changed**, verified byte for byte against a private history rather than trusted from the compositor's hint, and can stage only those tiles off the GPU (§ 7.4b). The CPU path for the same work costs ~8 ms per 1080p frame on a toolchain-free install. Core capture is pure Python; an *optional* Rust extension provides GPU interop **and byte-exact AVX2 conversion kernels** — with it, colour conversion drops to 0.26–0.36 ms and stops being the dominant CPU cost (§ 3, § 10).
 
-> **The current release is 2.9.0 with `rapidshot-native` 0.5.0
-> (2026-11-26).** 2.9 is § 7.4b: `grab_with_changes()` and `grab_tiles()`,
+> **The current release is 2.9.0 with `rapidshot-native` 0.6.0
+> (2026-12-28).** 2.9 is § 7.4b: `grab_with_changes()` and `grab_tiles()`,
 > exact changed tiles verified byte for byte, tight change rectangles, and a
-> scheduled self-audit against the compositor's hints. It is **pure Python**,
-> changes no existing capture behaviour (it adds a `SoftwareGpuWarning` from
-> `GpuConverter` on a GPU-less machine), and keeps the 0.5.0 native floor. Its two APIs
+> scheduled self-audit against the compositor's hints. It also cuts
+> an idle `grab()` to about a third of its CPU, adds a `SoftwareGpuWarning` from
+> `GpuConverter` on a GPU-less machine, supports Python 3.15, and keeps the 0.5.0 native floor. Its two APIs
 > are marked **provisional**: the release gates were scored on one Intel
 > integrated GPU at 1080p and 100 Hz, and one RTX 4060 laptop was measured
 > afterwards in both MUX modes (`docs/change-detection/rtx-4060-2.9.0.md`); AMD
@@ -92,7 +92,7 @@ This document is written to be read cold. It states where the project actually i
 
 ### Release status
 
-**2.9.0 is the current release** (`v2.9.0`, 26 November 2026). It needs no new native wheel: **`rapidshot-native` 0.5.0** (`native-v0.5.0`) remains the floor, because the exact-change paths are pure Python and CPU-side. Every tag below is also a GitHub Release. Before it: **2.8.0** (22 November 2026) with native 0.5.0. Since 2.6.0: **2.7.4** with native 0.4.1, **2.7.3** with native 0.4.0 and **2.7.2** (12 November), **2.7.1** with native 0.3.1 (3 November; `v2.7.0` was never tagged, see § 1), **2.6.3** (30 September) with native 0.2.2 (29 September), **2.6.2** (27 September), and **2.6.1** with native 0.2.1 (25 September).
+**2.9.0 is the current release** (`v2.9.0`, 28 December 2026), with **`rapidshot-native` 0.6.0** (`native-v0.6.0`). 0.5.0 remains the floor, because the exact-change paths need no extension. Every tag below is also a GitHub Release. Before it: **2.8.0** (22 November 2026) with native 0.5.0. Since 2.6.0: **2.7.4** with native 0.4.1, **2.7.3** with native 0.4.0 and **2.7.2** (12 November), **2.7.1** with native 0.3.1 (3 November; `v2.7.0` was never tagged, see § 1), **2.6.3** (30 September) with native 0.2.2 (29 September), **2.6.2** (27 September), and **2.6.1** with native 0.2.1 (25 September).
 
 **2.6.0 is tagged and published** (`v2.6.0`, 20 September 2026), together with the separately versioned **`rapidshot-native` 0.2.0** (`native-v0.2.0`) that its GPU features require. Before it: **2.5.0** (13 September), **2.4.0** (`v2.4.0` at `9d40b70`, 22 August 2026), **2.3.0** (`v2.3.0` at `b3a01f2`, 21 August), **2.2.0** (`403849e`, 6 August), **2.1.0** (5 August) and **2.0.0** (4 August). PyPI Trusted Publishing and the `pypi` GitHub environment are configured and restricted to `v*` tags, so a pushed tag is what cuts a release; the full procedure is in `RELEASING.md`.
 
@@ -113,7 +113,7 @@ What each release delivered, in one line each — `CHANGELOG.md` has the detail:
 | **2.6.1–2.6.3** | `rapidshot benchmark` for testers (2.6.1), the benchmark without CuPy (2.6.2), testing fixes and the 80-nit HDR clip raised as a warning (2.6.3) |
 | **2.7.1** | Windows sources: `Monitor` / `Window` / `Region`, window capture, the native Windows.Graphics.Capture backend, the measuring planner behind `backend="auto"`, the HDR tone map in `GpuConverter`, left-sited NV12/P010 chroma. Requires `rapidshot-native` ≥ 0.3.1 |
 | **2.7.2–2.7.4** | A hybrid laptop that refuses capture names the GPU setting that fixes it (2.7.2); HDR desktops convert to sRGB by default and a WGC camera open at exit no longer crashes (2.7.3); an HDR switch no longer stops `grab_frame()` on NVIDIA (2.7.4) |
-| **2.9.0** | Exact changed tiles (§ 7.4b): `grab_with_changes()` and `grab_tiles()`, byte-verified change maps with DXGI dirty rectangles used only as a hint, opt-in tight change rectangles, and `audit_every=N` with `change_audit_stats()` proving the hints. Pure Python, opt-in, nothing existing changed. Measured against DXcam 0.3.0 **with the same search on both sides**: 1,517/1,530 scripted updates on time against 1,514, at 14.09% of a core against 24.81%, 5.09 ms median result pixel age against 7.30 ms, and 1.51 MiB of GPU readback per result against 7.91 MiB. Intel iGPU, 1080p, 100 Hz |
+| **2.9.0** | Exact changed tiles (§ 7.4b): `grab_with_changes()` and `grab_tiles()`, byte-verified change maps with DXGI dirty rectangles used only as a hint, opt-in tight change rectangles, and `audit_every=N` with `change_audit_stats()` proving the hints. `grab_tiles()` switches to one whole-frame copy when most of the screen changes. An idle `grab()` costs about a third of what it did, and Python 3.15 is supported. Measured against DXcam 0.3.0 **with the same search on both sides**: 1,517/1,530 scripted updates on time against 1,514, at 14.09% of a core against 24.81%, 5.09 ms median result pixel age against 7.30 ms, and 1.51 MiB of GPU readback per result against 7.91 MiB. Intel iGPU, 1080p, 100 Hz |
 | **2.6.0** | Capture to a model-ready tensor. `GpuConverter` (one fused dispatch: crop, resize, colour, normalise, layout), native **FP16**, NHWC, multi-ROI, NV12/P010; `TensorStream`; one-call `to_torch()` / `to_cupy()` / `to_dlpack()`; `TensorTransfer` convert-before-transfer verified Intel→RTX 4060 with CUDA importing the result. **`grab()` −58%, `grab_frame()` −63% memory** against 2.5. Requires `rapidshot-native` ≥ 0.2.0 |
 
 **All of them published. Checked against PyPI on 2026-09-13**, which is the authority the repository is not: 2.0.0, 2.1.0, 2.2.0, 2.3.0 and 2.4.0 each serve two files, and 1.1.0 is present and yanked as intended. This entry previously said the outcome could not be verified from the tree and asked for a manual UI pass; the tree is still not the authority, but the index is one query away.
@@ -3461,7 +3461,7 @@ probabilistic rather than buried, and probably opt-in.
 
 #### 7.4b — Exact change detection, then event-driven inference
 
-> **Shipped in 2.9.0, 2026-11-26, and the plan below was half right.**
+> **Shipped in 2.9.0, 2026-12-28, and the plan below was half right.**
 > `grab_with_changes()` and `grab_tiles()` are built, documented in
 > `docs/EXACT_TILES.md`, and validated against gates frozen before the runs.
 > **What held:** exact rather than probabilistic, with DWM's metadata as a hint
@@ -3528,8 +3528,9 @@ probabilistic rather than buried, and probably opt-in.
 > **the scrolling claim was dropped rather than weakened**. It is not in the
 > README and should not be added without a crossover above 59%.
 >
-> **What is not measured.** NVIDIA, AMD, native 4K, HDR, and any real
-> application rather than the scripted fixture. A captured frame can mix two
+> **What is not measured.** AMD, native 4K, HDR, and any real
+> application rather than the scripted fixture. One RTX 4060 laptop was measured
+> after the gates (`docs/change-detection/rtx-4060-2.9.0.md`). A captured frame can mix two
 > desktop updates and the map reports that faithfully; it happens more at 60 Hz
 > (88 of 96 states correct against 96 of 96 at 100 Hz, same offered rate). That
 > is why both APIs are provisional. The nine other ideas that were measured and
@@ -3652,7 +3653,8 @@ bundle = group.capture(target_time=qpc, tolerance_us=1500)
 > detection instead, which was ready and measured first. Nothing in this
 > section was dropped; it is the next release's content, and the
 > crowdsourced-hardware item below is now the project's **largest** evidence
-> gap, because 2.9's whole case rests on one Intel integrated GPU.
+> gap, because 2.9's whole case rests on one Intel integrated GPU and one
+> RTX 4060 laptop.
 
 **`SharedFrameBus`.** A real N-slot shared GPU ring: producer sequence number →
 producer fence → N consumers → per-consumer completion. The shared D3D12

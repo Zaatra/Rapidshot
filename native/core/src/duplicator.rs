@@ -160,6 +160,11 @@ pub const MAX_POINTER_SHAPE_BUFFER_BYTES: u32 = 16 * 1024 * 1024;
 /// every call, which writes a handful; this only bites a caller that does not.
 pub const LOG_CAPACITY: usize = 512;
 
+/// `last_error` after a timed-out acquire: the same every time, and on a still
+/// screen recorded on every call, so it is not formatted from the HRESULT.
+pub const WAIT_TIMEOUT_MESSAGE: &str =
+    "AcquireNextFrame timed out with no new frame (HRESULT: 0x887a0027)";
+
 /// The newest `LOG_CAPACITY` notes, and how many older ones were dropped.
 #[derive(Debug, Default)]
 struct NoteLog {
@@ -367,6 +372,7 @@ pub struct Duplicator {
     duplication: Option<IDXGIOutputDuplication>,
     texture: Option<ID3D11Texture2D>,
     frame_acquired: bool,
+    timed_out: bool,
     log: NoteLog,
     /// Why the duplication was dropped where no caller could be told at once
     /// (`ReleaseFrame`, or the `INVALID_CALL` run above). `update_frame`
@@ -402,6 +408,7 @@ impl Duplicator {
             duplication: None,
             texture: None,
             frame_acquired: false,
+            timed_out: false,
             log: NoteLog::default(),
             lost: None,
             invalid_call_streak: 0,
@@ -447,6 +454,18 @@ impl Duplicator {
     /// dropped if any were. Drain it regularly; a frame writes two or three.
     pub fn take_log(&mut self) -> Vec<(Level, String)> {
         self.log.take()
+    }
+
+    /// Whether `take_log` would return anything, without the allocation.
+    pub fn has_notes(&self) -> bool {
+        !self.log.entries.is_empty()
+    }
+
+    /// Whether the last `update_frame` waited out its timeout: healthy, and
+    /// nothing was acquired. The ordinary answer on a still screen, so it
+    /// writes no note; a caller that logs it does so from here.
+    pub fn timed_out(&self) -> bool {
+        self.timed_out
     }
 
     /// The desktop image of the held frame, valid until `release_frame`.
@@ -594,6 +613,7 @@ impl Duplicator {
         self.updated = false;
         self.last_error.clear();
         self.frame_acquired = false;
+        self.timed_out = false;
 
         if let Some(lost) = &self.lost {
             self.last_error = lost.message.clone();
@@ -617,13 +637,6 @@ impl Duplicator {
                     "COMError in update_frame: {e} (HRESULT: {})",
                     format_hresult(code)
                 );
-                if code == DXGI_ERROR_WAIT_TIMEOUT {
-                    // Normal on a static desktop.
-                    self.invalid_call_streak = 0;
-                    self.note(Level::Debug, "Frame acquisition timed out.");
-                    self.updated = false;
-                    return Ok(true);
-                }
                 self.note(Level::Warning, self.last_error.clone());
                 if code == DXGI_ERROR_INVALID_CALL && !frame_was_held {
                     self.invalid_call_streak += 1;
@@ -681,7 +694,24 @@ impl Duplicator {
         let duplication = self.duplication.clone().expect("checked by update_frame");
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut resource: Option<IDXGIResource> = None;
-        unsafe { duplication.AcquireNextFrame(self.timeout_ms, &mut info, &mut resource) }?;
+        // Through the vtable, for the HRESULT itself: the generated wrapper turns
+        // a timeout into a `windows::core::Error`, which looks up COM error info
+        // on every idle call for an answer that is not an error.
+        let acquired = unsafe {
+            (Interface::vtable(&duplication).AcquireNextFrame)(
+                Interface::as_raw(&duplication),
+                self.timeout_ms,
+                &mut info,
+                &mut resource as *mut Option<IDXGIResource> as *mut *mut c_void,
+            )
+        };
+        if acquired == DXGI_ERROR_WAIT_TIMEOUT {
+            // Normal on a static desktop.
+            self.timed_out = true;
+            self.last_error.push_str(WAIT_TIMEOUT_MESSAGE);
+            return Ok(true);
+        }
+        acquired.ok()?;
         self.frame_acquired = true;
         self.note(Level::Debug, "Frame acquired successfully");
 
@@ -1263,16 +1293,45 @@ mod tests {
     }
 
     #[test]
-    fn a_caller_that_never_drains_holds_at_most_the_cap() {
+    fn a_timeout_is_healthy_writes_no_note_and_says_so() {
         let _only = exclusive();
         let (output, device) = primary();
-        // 1 ms timeout: a static desktop still writes a note per call.
         let Some(mut dup) = unless_refused(Duplicator::new(&output, &device, 1)) else {
             return;
         };
-        for _ in 0..LOG_CAPACITY * 3 {
+        let mut seen = 0;
+        for _ in 0..400 {
+            dup.take_log();
+            assert!(dup.update_frame().unwrap(), "{}", dup.last_error);
+            assert_eq!(dup.timed_out(), !dup.frame_acquired());
+            if dup.timed_out() {
+                seen += 1;
+                assert!(!dup.updated);
+                assert!(!dup.has_notes(), "{:?}", dup.take_log());
+                assert_eq!(dup.last_error, WAIT_TIMEOUT_MESSAGE);
+            } else {
+                assert!(dup.has_notes());
+                dup.release_frame();
+            }
+        }
+        dup.release();
+        // Never a timeout in 400 calls of 1 ms means a desktop that presents
+        // faster than that, which no display here does.
+        assert!(seen > 0);
+    }
+
+    #[test]
+    fn a_caller_that_never_drains_holds_at_most_the_cap() {
+        let _only = exclusive();
+        let (output, device) = primary();
+        let Some(mut dup) = unless_refused(Duplicator::new(&output, &device, 1)) else {
+            return;
+        };
+        // A static desktop writes no note per call, so the test writes them.
+        for i in 0..LOG_CAPACITY * 3 {
             assert!(dup.update_frame().unwrap(), "{}", dup.last_error);
             dup.release_frame();
+            dup.note(Level::Debug, format!("note {i}"));
         }
         assert_eq!(dup.log.entries.len(), LOG_CAPACITY);
         let taken = dup.take_log();

@@ -11,7 +11,10 @@ name = "rapidshot-native"
 #
 # 0.5.0: GpuConverter12 releases the GIL while it waits on the GPU, and takes
 # dtype="nv12_texture" (NV12 into a texture an encoder reads).
-version = "0.5.0"
+#
+# 0.6.0: DesktopDuplicator.poll() answers a poll in one call, and an idle one
+# builds no error object. Built on pyo3 0.30.1 and windows 0.101.
+version = "0.6.0"
 edition = "2021"
 # `as_chunks` (used by the scalar kernels in luma.rs / swizzle.rs)
 # stabilised in 1.88. Clippy since 1.98 rejects the `chunks_exact`
@@ -28,14 +31,14 @@ crate-type = ["cdylib"]
 # abi3-py39 builds one wheel that works on every supported Python version,
 # matching the project's requires-python = ">=3.9", instead of one wheel per
 # minor version. Python 3.8 is end-of-life and PyO3 has dropped it.
-pyo3 = { version = "0.29", features = ["abi3-py39", "extension-module"] }
+pyo3 = { version = "0.30.1", features = ["abi3-py39", "extension-module"] }
 # Everything that is not Python: capture, conversion, transfer. The Rust
 # remote-support helper links this same crate, so the binding holds no logic
 # a second consumer would have to repeat.
 rapidshot-core = { path = "core" }
 
 [dependencies.windows]
-version = "0.62"
+version = "0.101"
 features = [
     # Windows.Graphics.Capture (wgc.rs): the WinRT capture API, plus the
     # interop that makes its items from an HMONITOR/HWND and its device from

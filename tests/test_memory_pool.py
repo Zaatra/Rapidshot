@@ -80,6 +80,18 @@ def test_numpy_pool_buffer_release_method():
     assert stats['in_use'] == 0
     pool.destroy_pool()
 
+def test_has_available_answers_without_checking_out():
+    pool = NumpyMemoryPool((4, 4, 4), np.uint8, 1)
+    assert pool.has_available()
+    assert pool.get_stats()["in_use"] == 0
+    held = pool.checkout()
+    assert not pool.has_available()
+    held.release()
+    assert pool.has_available()
+    pool.destroy_pool()
+    assert not pool.has_available()
+
+
 def test_numpy_pool_exhaustion():
     pool = NumpyMemoryPool(buffer_shape=BUFFER_SHAPE, dtype=BUFFER_DTYPE, num_buffers=1)
     buf1 = pool.checkout()

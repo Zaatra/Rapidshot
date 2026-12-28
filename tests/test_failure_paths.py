@@ -60,9 +60,10 @@ class FakeDuplication:
 
     def AcquireNextFrame(self, timeout, info_ref, res_ref):
         self.acquire_calls += 1
+        # The HRESULT, as the real method returns it: the library raises.
         if self.acquire_error is not None:
-            raise com_error(self.acquire_error)
-        raise com_error(DXGI_ERROR_WAIT_TIMEOUT)  # default: nothing new
+            return self.acquire_error
+        return DXGI_ERROR_WAIT_TIMEOUT  # default: nothing new
 
     def ReleaseFrame(self):
         self.release_frame_calls += 1

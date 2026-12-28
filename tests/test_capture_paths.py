@@ -541,6 +541,37 @@ def test_an_exhausted_staging_pool_returns_none(pipeline):
     assert cam.grab() is not None
 
 
+def test_an_exhausted_staging_pool_does_not_consume_a_frame(pipeline):
+    """Refused before the acquire: the update stays with DXGI for the next call."""
+    cam, _, _, _ = pipeline(output_color="BGRA", pool_size_frames=1)
+    held = cam.grab()
+    calls = cam._duplicator.calls
+
+    assert cam.grab() is None
+    assert cam._duplicator.calls == calls, "an exhausted pool reached the acquire"
+    assert cam._needs_reinit is False, "exhaustion is the caller's, not a fault"
+    held.release()
+
+
+@pytest.mark.parametrize("output_color", ["BGRA", "RGB"])
+@pytest.mark.parametrize("nothing_new", ["timeout", "idle"])
+def test_a_grab_that_finds_no_frame_takes_no_buffer(pipeline, monkeypatch, output_color, nothing_new):
+    """Most calls on a still screen find nothing. Checking a buffer out and back
+    in for each was a tenth of what they cost."""
+    cam, _, _, _ = pipeline(output_color=output_color)
+    FakeDuplicator.script = [nothing_new]
+    FakeDuplicator.position = 0
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("an idle grab() checked a buffer out")
+
+    monkeypatch.setattr(cam.memory_pool, "checkout", refuse)
+    for _ in range(3):
+        assert cam.grab() is None
+    assert cam._needs_reinit is False
+    assert pool_idle(cam.memory_pool)
+
+
 # --------------------------------------------------------------------------
 # re-initialization
 # --------------------------------------------------------------------------

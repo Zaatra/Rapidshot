@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from rapidshot import ChangedFrame, ChangeSet
-from rapidshot.changes import _ChangeHistory
+from rapidshot.changes import _ChangeHistory, _merged_boxes, _rectangles, _TiledHistory
 from rapidshot.memory_pool import BufferReleasedError, NumpyMemoryPool, PoolExhaustedError
 
 
@@ -261,3 +261,198 @@ def test_released_camera_refuses_capture():
     camera.release()
     with pytest.raises(RuntimeError, match="released"):
         camera.grab_with_changes()
+
+
+def test_tight_rectangles_match_a_pixel_scan_for_single_channels_and_partial_tiles():
+    """Every channel, corner and undersized edge tile bounds to the changed pixels."""
+    rng = np.random.default_rng(29)
+    previous = rng.integers(0, 256, (200, 300, 4), dtype=np.uint8)
+    history = _ChangeHistory()
+    _update(history, previous)
+    points = [(0, 0, 3), (127, 127, 0), (128, 128, 1), (199, 299, 2), (199, 256, 3), (60, 299, 0)]
+    serial = 1
+    for count in range(1, len(points) + 1):
+        current = previous.copy()
+        for y, x, channel in points[:count]:
+            current[y, x, channel] ^= 1
+        serial += 1
+        changes = _update(history, current, serial=serial, tight_rectangles=True)
+        differs = np.any(previous != current, axis=2)
+        expected = []
+        for left, top, right, bottom in changes.rectangles:
+            ys, xs = np.nonzero(differs[top:bottom, left:right])
+            expected.append((left + xs.min(), top + ys.min(), left + xs.max() + 1, top + ys.max() + 1))
+        assert changes.indices == _oracle(previous, current)
+        assert changes.tight_rectangles == tuple(expected)
+        previous = current
+
+
+def test_merged_copy_boxes_cover_the_requested_tiles_and_nothing_else():
+    width, height, columns, rows = 600, 400, 5, 4
+    rectangles = _rectangles(width, height)
+    assert _merged_boxes((), rectangles, columns) == ()
+    assert _merged_boxes(tuple(range(20)), rectangles, columns) == ((0, 0, width, height),)
+    # The last tile of one row and the first of the next are not neighbours.
+    assert _merged_boxes((4, 5), rectangles, columns) == ((512, 0, 600, 128), (0, 128, 128, 256))
+    # The same columns two rows apart must not swallow the row between them.
+    assert _merged_boxes((1, 11), rectangles, columns) == ((128, 0, 256, 128), (128, 256, 256, 384))
+    rng = np.random.default_rng(7)
+    for density in (0.1, 0.4, 0.7, 0.95):
+        for _ in range(50):
+            chosen = tuple(int(n) for n in np.flatnonzero(rng.random(columns * rows) < density))
+            wanted = np.zeros((height, width), dtype=np.uint8)
+            covered = wanted.copy()
+            for index in chosen:
+                left, top, right, bottom = rectangles[index]
+                wanted[top:bottom, left:right] = 1
+            boxes = _merged_boxes(chosen, rectangles, columns)
+            for left, top, right, bottom in boxes:
+                covered[top:bottom, left:right] += 1
+            np.testing.assert_array_equal(covered, wanted)
+            assert len(boxes) <= len(chosen)
+
+
+class _TiledFeed:
+    """Drive the tiled history with whole frames, and count its busy updates."""
+
+    def __init__(self, monkeypatch, audit_interval=0):
+        self.history = _TiledHistory(audit_interval)
+        self.serial = self.busy = 0
+        update_whole = _TiledHistory._update_whole
+
+        def counted(history, *args):
+            self.busy += history is self.history
+            return update_whole(history, *args)
+
+        monkeypatch.setattr(_TiledHistory, "_update_whole", counted)
+
+    def __call__(self, pixels, dirty=None, **options):
+        height, width, _ = pixels.shape
+        self.serial += 1
+        region = (0, 0, width, height)
+        plan = self.history.plan(source=1, serial=self.serial, region=region, output_size=(width, height),
+                                 dirty_rects=[region] if dirty is None else dirty, move_rects=[],
+                                 accumulated_frames=1)
+        return self.history.update(plan, lambda _, rect: pixels[rect[1]:rect[3], rect[0]:rect[2]],
+                                   pixels=pixels, **options)
+
+
+def _noise(seed, shape=(300, 520, 4)):
+    return np.random.default_rng(seed).integers(0, 256, shape, dtype=np.uint8)
+
+
+def test_busy_updates_start_and_stop_by_what_really_changed(monkeypatch):
+    feed = _TiledFeed(monkeypatch)
+    frame = _noise(0)
+    feed(frame)
+    feed(_noise(1))
+    assert feed.busy == 0, "the first full change is what earns the switch"
+    feed(_noise(2))
+    current = _noise(3)
+    feed(current)
+    assert feed.busy == 2
+    # Everything is hinted, but one pixel changes. The hint has lost its
+    # credit, so the update after this one goes tile by tile again.
+    current = current.copy()
+    current[200, 300, 1] ^= 1
+    assert feed(current).changes.indices == (7,)
+    assert feed.busy == 3
+    current = current.copy()
+    current[0, 0, 3] ^= 1
+    assert feed(current).changes.indices == (0,)
+    assert feed.busy == 3
+
+
+@pytest.mark.parametrize("shape", [(300, 520, 4), (5, 700, 4), (390, 3, 4), (256, 256, 4), (1, 1, 4)])
+def test_busy_change_maps_match_a_pixel_scan(monkeypatch, shape):
+    feed = _TiledFeed(monkeypatch)
+    rng = np.random.default_rng(5)
+    previous = _noise(0, shape)
+    feed(previous)
+    for step in range(40):
+        current = _noise(step + 1, shape) if step % 3 else previous.copy()
+        if not step % 3:
+            for _ in range(int(rng.integers(0, 5))):
+                current[int(rng.integers(shape[0])), int(rng.integers(shape[1])), int(rng.integers(4))] ^= 1
+        feed.history._hint_accuracy = 1.0
+        frame = feed(current, tight_rectangles=bool(step % 2))
+        assert frame.changes.indices == _oracle(previous, current)
+        np.testing.assert_array_equal(frame.materialize(), current)
+        for tile, (left, top, right, bottom) in zip(frame.tiles, frame.changes.rectangles):
+            np.testing.assert_array_equal(tile, current[top:bottom, left:right])
+        if step % 2:
+            differs = np.any(previous != current, axis=2)
+            for bound, (left, top, right, bottom) in zip(frame.changes.tight_rectangles, frame.changes.rectangles):
+                ys, xs = np.nonzero(differs[top:bottom, left:right])
+                assert bound == (left + xs.min(), top + ys.min(), left + xs.max() + 1, top + ys.max() + 1)
+        previous = current
+    assert feed.busy == 40
+
+
+def test_busy_frames_and_views_kept_after_release_never_change(monkeypatch):
+    feed = _TiledFeed(monkeypatch)
+    feed(_noise(0))
+    feed(_noise(1))
+    kept_pixels = _noise(2)
+    kept = feed(kept_pixels)
+    views_pixels = _noise(3)
+    released = feed(views_pixels)
+    views = released.tiles
+    rectangles = released.changes.rectangles
+    released.release()
+    with pytest.raises(ValueError):
+        views[0].setflags(write=True)
+    for seed in range(4, 10):
+        feed(_noise(seed)).release()
+    assert feed.busy >= 8
+    np.testing.assert_array_equal(kept.materialize(), kept_pixels)
+    for view, (left, top, right, bottom) in zip(views, rectangles):
+        np.testing.assert_array_equal(view, views_pixels[top:bottom, left:right])
+
+
+def test_a_calm_screen_gives_the_whole_frame_back(monkeypatch):
+    feed = _TiledFeed(monkeypatch)
+    current = _noise(0, (128 * 6, 128 * 8, 4))
+    feed(current)
+    for seed in range(1, 5):
+        current = _noise(seed, current.shape)
+        feed(current).release()
+    assert feed.busy and feed.history._whole is not None
+    for step in range(6):
+        current = current.copy()
+        current[step, step, 0] ^= 1
+        with feed(current, dirty=[(0, 0, 100, 100)]) as frame:
+            assert frame.changes.indices == (0,)
+            np.testing.assert_array_equal(frame.materialize(), current)
+    history = feed.history
+    assert all(isinstance(page, bytes) for page in history._pages)
+    assert history.size_bytes == current.nbytes
+    del frame
+    feed(current, dirty=[(0, 0, 100, 100)]).release()
+    assert not history._spares
+
+
+def test_a_busy_update_keeps_unhinted_pixels_so_an_audit_still_sees_the_miss(monkeypatch):
+    feed = _TiledFeed(monkeypatch, audit_interval=4)
+    top_half = [(0, 0, 512, 256)]
+    current = _noise(0, (512, 512, 4))
+    feed(current)
+    for seed in (1, 2):
+        current = current.copy()
+        current[:256] = _noise(seed, (256, 512, 4))
+        if seed == 2:
+            current[400, 400, 0] ^= 1  # changed, and DXGI did not say so
+        frame = feed(current, dirty=top_half)
+        assert frame.changes.indices == tuple(range(8))
+    assert feed.busy == 1
+    assert frame.materialize()[400, 400, 0] == current[400, 400, 0] ^ 1
+    current = current.copy()
+    current[:256] = _noise(3, (256, 512, 4))
+    feed(current, dirty=top_half)
+    current = current.copy()
+    current[:256] = _noise(4, (256, 512, 4))
+    audited = feed(current, dirty=top_half)
+    assert audited.changes.fallback_reason == "dirty_rects_audit_miss"
+    assert audited.changes.indices == (*range(8), 15)
+    assert feed.history.audit_stats.missed_tiles == 1
+    np.testing.assert_array_equal(audited.materialize(), current)

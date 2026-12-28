@@ -2,7 +2,7 @@ import time
 import ctypes
 import warnings
 from typing import Tuple, Optional, Union, List, Any
-from threading import BoundedSemaphore, Thread, Event, Lock, RLock, current_thread
+from threading import Thread, Event, Lock, RLock, current_thread
 import comtypes  # type: ignore[import-untyped]
 import numpy as np
 import logging
@@ -13,7 +13,10 @@ from rapidshot.memory_pool import (
     PooledBuffer,
     PoolExhaustedError,
 )
-from rapidshot.changes import ChangeAuditStats, ChangedFrame, TiledFrame, _ChangeHistory, _TiledHistory
+from rapidshot.changes import (
+    TILE_SIZE, ChangeAuditStats, ChangedFrame, TiledFrame, _ChangeHistory, _LeaseSlots, _merged_boxes,
+    _TiledHistory,
+)
 from rapidshot.util.errors import ( # Added for Phase 2
     RapidShotError,
     RapidShotDXGIError,
@@ -391,7 +394,7 @@ class ScreenCapture:
         self._generation = 0
         self._change_history: Optional[_ChangeHistory] = None
         self._tile_history: Optional[_TiledHistory] = None
-        self._tile_lease_slots = BoundedSemaphore(pool_size_frames)
+        self._tile_lease_slots = _LeaseSlots(pool_size_frames)
         self._tile_protected = False
         self._last_tile_capture_cost = None
         self._sequence = 0
@@ -914,7 +917,8 @@ class ScreenCapture:
     ) -> Optional[TiledFrame]:
         """Grab exact CPU BGRA tiles with an on-demand snapshot of the entire region.
 
-        Only candidate tiles are staged when DXGI metadata is usable. Returned
+        Only candidate tiles are staged when DXGI metadata is usable. When most
+        of the screen changes, the frame is copied once and kept whole. Returned
         tile pixels are read-only. Materialize a crop or full image for an
         independently owned array. Release each lease to free its slot.
         ``audit_every`` counts eligible metadata-guided acquisitions, with zero
@@ -927,34 +931,36 @@ class ScreenCapture:
             if region is not None:
                 region = self._normalize_region(region)
             self._last_tile_capture_cost = None
-            slots = self._tile_lease_slots
-            if not slots.acquire(blocking=False):
+            # Refused before the acquire, so exhausted slots never consume an
+            # update. The slot itself is taken once a frame has arrived.
+            if not self._tile_lease_slots.has_available():
                 raise PoolExhaustedError("No tile snapshot slots available. Release a tiled frame.")
-            token_lock = Lock()
-            returned = False
-
-            def release_slot():
-                nonlocal returned
-                with token_lock:
-                    if not returned:
-                        returned = True
-                        slots.release()
 
             frame = None
             try:
-                frame = self._grab_locked(region, tiled=(tight_rectangles, audit_every, release_slot))
+                frame = self._grab_locked(region, tiled=(tight_rectangles, audit_every))
                 return frame
             finally:
-                if frame is None:
-                    release_slot()
-                    if self._tile_history is not None and not self._last_grab_unchanged:
-                        self._tile_history.clear()
+                if frame is None and self._tile_history is not None and not self._last_grab_unchanged:
+                    self._tile_history.clear()
 
     def change_audit_stats(self) -> ChangeAuditStats:
         """Return cumulative audit counts for this camera's tiled capture history."""
         with self._dup_lock():
             history = self._tile_history
             return ChangeAuditStats() if history is None else history.audit_stats
+
+    def _lease_tiles_locked(self, region, tight_rectangles, audit_every):
+        """Take a lease slot for the acquired frame, and keep it only if one is returned."""
+        release_slot = self._tile_lease_slots.take()
+        delivered = False
+        try:
+            frame = self._read_tiled_locked(region, tight_rectangles, audit_every, release_slot)
+            delivered = True
+            return frame
+        finally:
+            if not delivered:
+                release_slot()
 
     def _read_tiled_locked(self, region, tight_rectangles, audit_every, release_slot):
         duplicator = self._duplicator
@@ -990,7 +996,8 @@ class ScreenCapture:
                 if len(plan.read_indices) == len(plan.rectangles):
                     copied = ((0, 0, width, height),)
                 else:
-                    copied = tuple(plan.rectangles[index] for index in plan.read_indices)
+                    columns = (plan.size[0] + TILE_SIZE - 1) // TILE_SIZE
+                    copied = _merged_boxes(plan.read_indices, plan.rectangles, columns)
                 stage.copy_bgra_regions(self._device.im_context, duplicator.texture, memory_region, copied)
 
             if duplicator._frame_acquired:
@@ -1006,11 +1013,12 @@ class ScreenCapture:
                 left, top, right, bottom = rect
                 return pixels[top:bottom, left:right]
 
-            frame = history.update(plan, read_tile, tight_rectangles=tight_rectangles, release_token=release_slot)
+            frame = history.update(plan, read_tile, tight_rectangles=tight_rectangles, release_token=release_slot,
+                                   pixels=pixels)
             self._last_tile_capture_cost = {
                 "gpu_readback_bytes": sum((r - l) * (b - t) * 4 for l, t, r, b in copied),
                 "gpu_copy_operations": len(copied),
-                "history_bytes_written": sum((r - l) * (b - t) * 4 for l, t, r, b in frame.changes.rectangles),
+                "history_bytes_written": history.last_update_bytes,
                 "history_bytes_retained": frame.changes.size[0] * frame.changes.size[1] * 4,
             }
             return frame
@@ -1130,8 +1138,13 @@ class ScreenCapture:
         until processing errors were made to raise; after that, as None and a
         recovery that failed the same way until capture gave up.
         """
-        left, top, right, bottom = self.region_to_memory_region(
-            region, self.rotation_angle, self._output)
+        left, top, right, bottom = region
+        # Only the extent, which depends on the rotation alone: every formula in
+        # region_to_memory_region keeps it at 0 and 180 degrees and transposes it
+        # at 90 and 270. Going through that method read the output's descriptor
+        # on every grab(), an idle poll included.
+        if self.rotation_angle in (90, 270):
+            return (right - left, bottom - top, 4)
         return (bottom - top, right - left, 4)
 
     def _scratch_staging_buffer(self, height: int, width: int):
@@ -2027,14 +2040,12 @@ class ScreenCapture:
             if tiled is None:
                 staging_shape = self._staging_shape(region)
                 can_use_pool = bool(self.memory_pool and tuple(self.memory_pool.buffer_shape) == staging_shape)
-                if can_use_pool:
-                    pooled_buffer_wrapper = self.memory_pool.checkout()
-                    output_array_for_region = pooled_buffer_wrapper.array
-                else:
-                    logger.debug(
-                        f"Region {region} not matching pool config. Using temporary buffer for this grab."
-                    )
-                    output_array_for_region = self._scratch_staging_buffer(staging_shape[0], staging_shape[1])
+                # Refused before the acquire, so an exhausted pool never consumes
+                # an update. The buffer itself is taken once a frame has arrived:
+                # most calls on a still screen find none, and taking a buffer and
+                # giving it back was a tenth of what such a call cost.
+                if can_use_pool and not self.memory_pool.has_available():
+                    raise PoolExhaustedError("No buffers available in the pool.")
 
             try:
                 self._duplicator.update_frame()
@@ -2043,16 +2054,12 @@ class ScreenCapture:
                 self._note_recovery_needed("DXGI re-init error during update_frame")
                 if self._duplicator._frame_acquired:
                     self._duplicator.release_frame()
-                if pooled_buffer_wrapper:
-                    pooled_buffer_wrapper.release()
                 return None
             except RapidShotDeviceError as e:
                 logger.error(f"DXGI Device error during update_frame: {e}. Flagging for re-initialization.")
                 self._note_recovery_needed("DXGI device error during update_frame")
                 if self._duplicator._frame_acquired:
                     self._duplicator.release_frame()
-                if pooled_buffer_wrapper:
-                    pooled_buffer_wrapper.release()
                 return None
             except RapidShotProtectedContentError as e:
                 # Not recoverable by retrying: the OS is refusing while the
@@ -2061,27 +2068,19 @@ class ScreenCapture:
                 self._last_capture_error_message = str(e)
                 if self._duplicator._frame_acquired:
                     self._duplicator.release_frame()
-                if pooled_buffer_wrapper:
-                    pooled_buffer_wrapper.release()
                 return None
             except RapidShotDXGIError as e:
                 logger.error(f"DXGI error during update_frame: {e}")
                 if self._duplicator._frame_acquired:
                     self._duplicator.release_frame()
-                if pooled_buffer_wrapper:
-                    pooled_buffer_wrapper.release()
                 return None
             except RapidShotSourceClosedError as e:
                 self._source_closed(e)
-                if pooled_buffer_wrapper:
-                    pooled_buffer_wrapper.release()
                 return None
             except RapidShotError as e:
                 logger.error(f"RapidShot error during update_frame: {e}")
                 if self._duplicator._frame_acquired:
                     self._duplicator.release_frame()
-                if pooled_buffer_wrapper:
-                    pooled_buffer_wrapper.release()
                 return None
 
             now = time.perf_counter()
@@ -2111,17 +2110,24 @@ class ScreenCapture:
                 if self._duplicator._frame_acquired:
                     self._duplicator.release_frame()
 
-                if pooled_buffer_wrapper:
-                    pooled_buffer_wrapper.release()
                 self._last_grab_unchanged = True
                 return None
 
             if tiled is not None:
-                return self._read_tiled_locked(region, *tiled)
+                return self._lease_tiles_locked(region, *tiled)
 
             frame_needs_release = self._duplicator._frame_acquired
             mapped_rect = None
             try:
+                if can_use_pool:
+                    pooled_buffer_wrapper = self.memory_pool.checkout()
+                    output_array_for_region = pooled_buffer_wrapper.array
+                else:
+                    logger.debug(
+                        f"Region {region} not matching pool config. Using temporary buffer for this grab."
+                    )
+                    output_array_for_region = self._scratch_staging_buffer(staging_shape[0], staging_shape[1])
+
                 memory_region = self.region_to_memory_region(region, self.rotation_angle, self._output)
                 region_width = memory_region[2] - memory_region[0]
                 region_height = memory_region[3] - memory_region[1]

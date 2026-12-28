@@ -188,6 +188,15 @@ class BaseMemoryPool:
             
             self._initialized = True
 
+    def has_available(self) -> bool:
+        """Whether a checkout would succeed now, without making one.
+
+        For a caller that must refuse before doing something it cannot undo and
+        only needs the buffer afterwards. Reads one deque length, so it takes no
+        lock; the answer holds only while nothing else checks buffers out.
+        """
+        return self._initialized and bool(self._available_buffers)
+
     def checkout(self, timeout=None): # timeout is not used yet
         """
         Checks out a buffer from the pool.
