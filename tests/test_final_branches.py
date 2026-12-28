@@ -37,7 +37,7 @@ from rapidshot.frame import Frame  # noqa: E402
 from rapidshot.memory_pool import BaseMemoryPool, NumpyMemoryPool  # noqa: E402
 from rapidshot.processor.base import Processor  # noqa: E402
 
-from test_capture_paths import FakeDuplicator, pipeline  # noqa: E402,F401
+from _replay import FakeDuplicator, pipeline  # noqa: E402,F401
 from test_cupy_processor_paths import NumpyAsCupy  # noqa: E402
 from test_duplicator_paths import FakeDuplication, make_duplicator  # noqa: E402
 

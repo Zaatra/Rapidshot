@@ -2,7 +2,7 @@
 
 Headless throughout: the factory is assembled over fakes the way
 tests/test_factory_paths.py does it, and the camera-level checks run on
-tests/test_capture_paths.py's fake pipeline.
+the fake pipeline in tests/_replay.py.
 """
 import dataclasses
 import types
@@ -24,7 +24,7 @@ from rapidshot.core.duplicator import Duplicator  # noqa: E402
 from rapidshot.core.output import Output  # noqa: E402
 from rapidshot.util.errors import RapidShotConfigError  # noqa: E402
 
-from test_capture_paths import pipeline  # noqa: E402,F401
+from _replay import pipeline  # noqa: E402,F401
 
 
 # --------------------------------------------------------------------------

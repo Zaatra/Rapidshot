@@ -17,7 +17,7 @@ import pytest
 
 comtypes = pytest.importorskip("comtypes", reason="COM is Windows-only")
 
-from test_capture_paths import pipeline  # noqa: E402,F401  (fixture)
+from _replay import pipeline  # noqa: E402,F401  (fixture)
 
 from rapidshot._libs.dxgi import (  # noqa: E402
     DXGI_ERROR_ACCESS_LOST,
@@ -901,7 +901,7 @@ def _quiet_warning_fired(pipeline, monkeypatch, clock_values, updated_flags):
     library reads it.
     """
     import rapidshot.capture as capture_module
-    from test_capture_paths import FakeDuplicator
+    from _replay import FakeDuplicator
 
     cam, _, _, _ = pipeline(pool_output=False)
     warnings = []

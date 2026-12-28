@@ -4,7 +4,7 @@ Both are thin layers, which is why their gaps are easy to miss. The DXcam shim's
 `latest_frame_time` was reported as covered by a unit test and was 0 on every
 real camera: the test's fake camera had an attribute the real one did not.
 So the shim is exercised here against a real ScreenCapture over the fake
-pipeline from test_capture_paths, and the native wrappers against fake
+pipeline from _replay.py, and the native wrappers against fake
 extension objects.
 """
 import ctypes
@@ -21,7 +21,7 @@ import rapidshot.dxcam_compat as dxcam  # noqa: E402
 import rapidshot.native as native  # noqa: E402
 from rapidshot.frame import Frame, FrameQuarantinedError  # noqa: E402
 
-from test_capture_paths import FakeDuplicator, pipeline  # noqa: E402,F401
+from _replay import FakeDuplicator, pipeline  # noqa: E402,F401
 
 
 # --------------------------------------------------------------------------

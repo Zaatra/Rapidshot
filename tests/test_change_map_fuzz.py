@@ -21,8 +21,8 @@ import pytest
 pytest.importorskip("comtypes", reason="COM is Windows-only")
 
 from rapidshot.changes import _ChangeHistory, _TiledHistory  # noqa: E402
-from test_capture_paths import FakeDuplicator, pipeline  # noqa: E402,F401
-from test_tiled_capture import pitched_pipeline  # noqa: E402,F401
+from _replay import FakeDuplicator, pipeline  # noqa: E402,F401
+from test_tiled_capture import tiled_pipeline  # noqa: E402,F401
 
 CASES = int(os.environ.get("RAPIDSHOT_FUZZ_CASES", 10_000))
 SEED = int(os.environ.get("RAPIDSHOT_FUZZ_SEED", 29))
@@ -452,14 +452,14 @@ def test_random_omitted_hints_are_found_by_the_next_audit():
 
 
 @pytest.mark.parametrize("rotation", [0, 90, 180, 270])
-def test_random_public_calls_match_a_full_pixel_scan(pitched_pipeline, rotation):  # noqa: F811
+def test_random_public_calls_match_a_full_pixel_scan(tiled_pipeline, rotation):  # noqa: F811
     """grab_tiles(), grab_with_changes() and grab() in any order on one camera.
 
     The two exact calls keep separate histories, so each map is relative to the
     last image that same call returned, however many frames the others took.
     """
     rng = np.random.default_rng([SEED, 2, rotation])
-    camera, desktop, _ = pitched_pipeline(width=300, height=270, rotation=rotation)
+    camera, desktop, _ = tiled_pipeline(width=300, height=270, rotation=rotation)
     width, height = camera.width, camera.height
     regions = [None, (0, 0, width, height), (5, 9, 5 + TILE, 9 + TILE), (17, 11, width - 3, height), (40, 30, 41, 31)]
     before, kept = {}, None

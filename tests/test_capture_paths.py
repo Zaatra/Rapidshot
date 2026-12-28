@@ -10,23 +10,21 @@ at a time.
 Pieces tested one at a time is how grab() came to fail on every display rotated
 90 or 270 degrees. Region mapping was right, and the processors were right when
 handed a buffer of the right shape; nothing checked that capture handed them
-one. So the fake here is a pipeline rather than a set of stubs: the "desktop" is
-a real image in the panel's orientation, CopySubresourceRegion really copies the
-requested box out of it, and the real ScreenCapture, Processor and memory pools
-run on top.
+one. So the fake (tests/_replay.py) is a pipeline rather than a set of stubs: the
+"desktop" is a real image in the panel's orientation, CopySubresourceRegion
+really copies the requested box out of it, and the real ScreenCapture, Processor
+and memory pools run on top.
 """
 import ctypes
-import threading
-import time as real_time
 
 import numpy as np
 import pytest
 
 pytest.importorskip("comtypes", reason="COM is Windows-only")
 
+from _replay import FakeDuplicator, FakeStageSurface, pipeline, wait_until  # noqa: E402,F401
 import rapidshot.capture as capture_module  # noqa: E402
 from rapidshot.capture import ScreenCapture  # noqa: E402
-from rapidshot.memory_pool import PoolExhaustedError  # noqa: E402
 from rapidshot.processor.numpy_processor import NumpyProcessor  # noqa: E402
 from rapidshot.util.errors import (  # noqa: E402
     RapidShotDeviceError,
@@ -35,279 +33,6 @@ from rapidshot.util.errors import (  # noqa: E402
     RapidShotProtectedContentError,
     RapidShotReinitError,
 )
-
-_real_sleep = real_time.sleep
-
-
-def wait_until(predicate, timeout=5.0):
-    """Poll without time.sleep, which the fixtures replace with a no-op."""
-    deadline = real_time.monotonic() + timeout
-    tick = threading.Event()
-    while real_time.monotonic() < deadline:
-        if predicate():
-            return True
-        tick.wait(0.002)
-    return predicate()
-
-
-# --------------------------------------------------------------------------
-# the fake pipeline
-# --------------------------------------------------------------------------
-
-class FakeOutput:
-    def __init__(self, width, height, rotation):
-        self.devicename = r"\\.\FAKE1"
-        self._native = (width, height)       # the panel's own orientation
-        self.rotation_angle = rotation
-        self.update_desc_error = None
-
-    @property
-    def surface_size(self):
-        return self._native
-
-    @property
-    def resolution(self):
-        width, height = self._native
-        return (height, width) if self.rotation_angle in (90, 270) else (width, height)
-
-    def update_desc(self):
-        if self.update_desc_error is not None:
-            raise self.update_desc_error
-
-
-class FakeDesktop:
-    """The duplicated texture: BGRA, panel orientation.
-
-    `as_desktop` is what a correct capture returns: turned clockwise, which is
-    what DXGI_MODE_ROTATION_ROTATE90 means (Microsoft's Desktop Duplication
-    sample; test_cupy_rotation.desktop_from_texture builds it pixel by pixel).
-    """
-
-    def __init__(self, output, seed=0):
-        self.output = output
-        self.refresh(seed)
-
-    def refresh(self, seed):
-        width, height = self.output.surface_size
-        rng = np.random.default_rng(seed)
-        self.image = rng.integers(0, 256, (height, width, 4), dtype=np.uint8)
-
-    def as_desktop(self, color="RGB"):
-        """What a correct capture of the whole desktop returns."""
-        k = self.output.rotation_angle // 90
-        image = np.ascontiguousarray(np.rot90(self.image, k=-k))
-        return {"RGB": image[..., [2, 1, 0]], "BGRA": image}[color]
-
-
-class FakeContext:
-    def __init__(self, desktop):
-        self.desktop = desktop
-        self.log = []
-
-    def CopySubresourceRegion(self, dst, dst_sub, x, y, z, src, src_sub, box_ref):
-        box = box_ref._obj
-        self.log.append(("copy", (box.left, box.top, box.right, box.bottom)))
-        region = self.desktop.image[box.top:box.bottom, box.left:box.right]
-        dst.buffer[:region.shape[0], :region.shape[1]] = region
-
-
-class FakeDevice:
-    def __init__(self, desktop):
-        self.im_context = FakeContext(desktop)
-
-
-class FakeMappedRect(ctypes.Structure):
-    _fields_ = [("Pitch", ctypes.c_int), ("pBits", ctypes.c_void_p)]
-
-
-class FakeStageSurface:
-    null_bits = False
-    rebuild_error = None
-    release_error = None
-    dxgi_format = 87           # B8G8R8A8_UNORM, as an SDR desktop duplicates
-    color = None
-
-    @staticmethod
-    def format_of(texture):
-        return getattr(texture, "dxgi_format", 87)
-
-    def ensure(self, output, device, dim, source_format):
-        if (self.width, self.height) != tuple(dim) or self.dxgi_format != source_format:
-            self.release()
-            self.dxgi_format = source_format
-            self.rebuild(output, device, dim)
-
-    def __init__(self, output=None, device=None):
-        self.log = getattr(device, "im_context", None)
-        self.rebuild(output, device)
-
-    def rebuild(self, output, device, dim=None):
-        if FakeStageSurface.rebuild_error is not None:
-            raise FakeStageSurface.rebuild_error
-        self.width, self.height = dim if dim is not None else output.surface_size
-        self.buffer = np.zeros((self.height, self.width, 4), dtype=np.uint8)
-        self.texture = self
-        self.mapped = False
-
-    def release(self):
-        if FakeStageSurface.release_error is not None:
-            raise FakeStageSurface.release_error
-        self.width = self.height = 0
-
-    def map(self):
-        if self.log is not None:
-            self.log.log.append(("map", None))
-        self.mapped = True
-        rect = FakeMappedRect()
-        rect.Pitch = self.width * 4
-        rect.pBits = None if FakeStageSurface.null_bits else self.buffer.ctypes.data
-        return rect
-
-    def unmap(self):
-        self.mapped = False
-
-
-class FakeDuplicator:
-    """update_frame() follows `script`, one step per call, repeating the last.
-
-    The position is shared by every duplicator built, so a script reads as the
-    camera's history: an access loss followed by frames means the *rebuilt*
-    duplicator delivers the frames, rather than replaying the loss.
-
-    Steps: "frame" (new content), "idle" (acquired, nothing new), "timeout"
-    (not acquired), or an exception instance to raise.
-    """
-
-    script = ["frame"]
-    position = 0
-    built = []
-    construct_errors = []
-
-    def __init__(self, output=None, device=None, timeout_ms=10):
-        if FakeDuplicator.construct_errors:
-            raise FakeDuplicator.construct_errors.pop(0)
-        self.device = device
-        self.timeout_ms = timeout_ms
-        self.updated = False
-        self._frame_acquired = False
-        self.texture = None
-        self.dirty_rects = None
-        # `[]` -- "this frame carried no move metadata" -- is what a real
-        # duplicator reports for an ordinary frame; it reassigns this per
-        # acquire. `None` means "could not be read", which forces a full
-        # convert, and leaving it here made the fake model a display whose
-        # move metadata failed on every single frame.
-        self.move_rects = []
-        self.rects_coalesced = False
-        self.last_present_time = 0
-        self.accumulated_frames = 0
-        self.instance_id = len(FakeDuplicator.built) + 1
-        self.protected_content_detected = False
-        self.cursor_visible = False
-        self.cursor = None
-        self.released = False
-        self.calls = 0
-        self.frame_serial = 0         # frames with new content, as Duplicator counts them
-        self.numbers_frames = True
-        FakeDuplicator.built.append(self)
-
-    def update_frame(self):
-        script = FakeDuplicator.script
-        step = script[min(FakeDuplicator.position, len(script) - 1)]
-        FakeDuplicator.position += 1
-        self.calls += 1
-        self.updated = False
-        if isinstance(step, BaseException):
-            raise step
-        if step == "unhealthy":
-            return False
-        if step == "timeout":
-            return True
-        self._frame_acquired = True
-        if step == "frame":
-            self.updated = True
-            self.texture = "desktop"
-            if self.numbers_frames:
-                self.frame_serial += 1
-        return True
-
-    def release_frame(self):
-        log = getattr(self.device, "im_context", None)
-        if log is not None:
-            log.log.append(("release_frame", None))
-        self._frame_acquired = False
-        self.texture = None
-
-    def release(self):
-        self.released = True
-
-
-class FakeTimers:
-    def __init__(self):
-        self.created = self.cancelled = self.closed = 0
-        self.wait_result = 0
-        self.cancel_error = None
-        self.close_error = None
-
-    def install(self, monkeypatch):
-        monkeypatch.setattr(capture_module, "create_high_resolution_timer", self.create)
-        monkeypatch.setattr(capture_module, "set_periodic_timer", lambda h, p: None)
-        monkeypatch.setattr(capture_module, "wait_for_timer", self.wait)
-        monkeypatch.setattr(capture_module, "cancel_timer", self.cancel)
-        monkeypatch.setattr(capture_module, "close_timer", self.close)
-
-    def create(self):
-        self.created += 1
-        return 0xABC
-
-    def wait(self, handle, timeout):
-        _real_sleep(0.001)
-        return self.wait_result
-
-    def cancel(self, handle):
-        self.cancelled += 1
-        if self.cancel_error is not None:
-            raise self.cancel_error
-
-    def close(self, handle):
-        self.closed += 1
-        if self.close_error is not None:
-            raise self.close_error
-
-
-@pytest.fixture
-def pipeline(monkeypatch):
-    """Returns make(**kwargs) -> (camera, output, desktop, device)."""
-    FakeDuplicator.script = ["frame"]
-    FakeDuplicator.position = 0
-    FakeDuplicator.built = []
-    FakeDuplicator.construct_errors = []
-    FakeStageSurface.null_bits = False
-    FakeStageSurface.rebuild_error = None
-    FakeStageSurface.release_error = None
-    monkeypatch.setattr(capture_module, "Duplicator", FakeDuplicator)
-    monkeypatch.setattr(capture_module, "StageSurface", FakeStageSurface)
-    sleeps = []
-    monkeypatch.setattr(capture_module.time, "sleep", sleeps.append)
-    timers = FakeTimers()
-    timers.install(monkeypatch)
-    cameras = []
-
-    def make(*, width=64, height=48, rotation=0, script=("frame",), **kwargs):
-        FakeDuplicator.script = list(script)
-        output = FakeOutput(width, height, rotation)
-        desktop = FakeDesktop(output)
-        device = FakeDevice(desktop)
-        kwargs.setdefault("output_color", "RGB")
-        cam = ScreenCapture(output=output, device=device, **kwargs)
-        cameras.append(cam)
-        return cam, output, desktop, device
-
-    make.sleeps = sleeps
-    make.timers = timers
-    yield make
-    for cam in cameras:
-        cam.release()
 
 
 def pool_idle(pool):
@@ -516,7 +241,7 @@ def test_a_region_off_the_pool_shape_resizes_the_stage_surface(pipeline):
     frame = cam.grab(region=(10, 5, 30, 25))
 
     assert (cam._stagesurf.width, cam._stagesurf.height) == (20, 20)
-    assert device.im_context.log[0] == ("copy", (10, 5, 30, 25))
+    assert device.im_context.log[0] == ("copy", (10, 5, 30, 25, 0, 0))
     np.testing.assert_array_equal(frame, desktop.as_desktop()[5:25, 10:30])
 
 

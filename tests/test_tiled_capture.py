@@ -5,43 +5,13 @@ import pytest
 
 pytest.importorskip("comtypes", reason="COM is Windows-only")
 
-from rapidshot.core.stagesurf import StageSurface
 from rapidshot.memory_pool import BufferReleasedError, PoolExhaustedError
-from test_capture_paths import FakeContext, FakeStageSurface, pipeline  # noqa: F401
+from _replay import FakeStageSurface, pipeline  # noqa: F401
 
 
 @pytest.fixture
-def pitched_pipeline(pipeline, monkeypatch):  # noqa: F811
-    original_rebuild = FakeStageSurface.rebuild
-    original_map = FakeStageSurface.map
-
-    def rebuild(stage, output, device, dim=None):
-        original_rebuild(stage, output, device, dim)
-        stage.pitch = stage.width * 4 + 32
-        stage.storage = np.full((stage.height, stage.pitch), 0xAD, np.uint8)
-        stage.buffer = stage.storage[:, : stage.width * 4].reshape(stage.height, stage.width, 4)
-
-    def map_with_padding(stage):
-        result = original_map(stage)
-        result.Pitch = stage.pitch
-        return result
-
-    def copy_with_offsets(context, dst, dst_sub, x, y, z, src, src_sub, box_ref):
-        box = box_ref._obj
-        left, top, right, bottom = box.left, box.top, box.right, box.bottom
-        context.log.append(("copy", (left, top, right, bottom, x, y)))
-        assert not dst.mapped and dst_sub == src_sub == z == 0
-        assert 0 <= left < right <= context.desktop.image.shape[1]
-        assert 0 <= top < bottom <= context.desktop.image.shape[0]
-        assert x + right - left <= dst.width and y + bottom - top <= dst.height
-        dst.buffer[y : y + bottom - top, x : x + right - left] = context.desktop.image[top:bottom, left:right]
-
-    monkeypatch.setattr(FakeStageSurface, "rebuild", rebuild)
-    monkeypatch.setattr(FakeStageSurface, "map", map_with_padding)
-    monkeypatch.setattr(FakeStageSurface, "copy_bgra_regions", StageSurface.copy_bgra_regions, raising=False)
-    monkeypatch.setattr(FakeStageSurface, "bgra_view", StageSurface.bgra_view, raising=False)
-    monkeypatch.setattr(FakeContext, "CopySubresourceRegion", copy_with_offsets)
-
+def tiled_pipeline(pipeline):  # noqa: F811
+    """make(**kwargs) -> (camera, desktop, log), set up as the exact calls need."""
     def make(**settings):
         options = {"width": 320, "height": 312, "output_color": "BGRA", **settings}
         camera, _, desktop, device = pipeline(**options)
@@ -62,8 +32,8 @@ def oracle_tiles(previous, current):
     return tuple(np.unique(ys // 128 * columns + xs // 128))
 
 
-def test_explicit_tiled_region_is_validated_after_recovery_changes_size(pitched_pipeline, monkeypatch):
-    camera, _, log = pitched_pipeline()
+def test_explicit_tiled_region_is_validated_after_recovery_changes_size(tiled_pipeline, monkeypatch):
+    camera, _, log = tiled_pipeline()
     camera._needs_reinit = True
 
     def recover_to_smaller_output():
@@ -79,8 +49,8 @@ def test_explicit_tiled_region_is_validated_after_recovery_changes_size(pitched_
     assert not events(log, "copy")
 
 
-def test_cropped_readback_uses_candidate_boxes_and_holds_immutable_page_snapshots(pitched_pipeline):
-    camera, desktop, log = pitched_pipeline()
+def test_cropped_readback_uses_candidate_boxes_and_holds_immutable_page_snapshots(tiled_pipeline):
+    camera, desktop, log = tiled_pipeline()
     crop = (17, 11, 283, 277)
     baseline = desktop.image[11:277, 17:283].copy()
     first = camera.grab_tiles(crop, tight_rectangles=True)
@@ -127,8 +97,8 @@ def test_cropped_readback_uses_candidate_boxes_and_holds_immutable_page_snapshot
         assert second.changes.indices == (4, 8)
 
 
-def test_neighbouring_candidate_tiles_are_staged_with_one_copy(pitched_pipeline):
-    camera, desktop, log = pitched_pipeline()
+def test_neighbouring_candidate_tiles_are_staged_with_one_copy(tiled_pipeline):
+    camera, desktop, log = tiled_pipeline()
     with camera.grab_tiles():
         pass
     baseline = desktop.image.copy()
@@ -145,8 +115,8 @@ def test_neighbouring_candidate_tiles_are_staged_with_one_copy(pitched_pipeline)
     assert cost["gpu_readback_bytes"] == 256 * 256 * 4
 
 
-def test_idle_differs_from_acquired_identical_without_a_copy(pitched_pipeline):
-    camera, desktop, log = pitched_pipeline(script=("frame", "timeout", "frame"))
+def test_idle_differs_from_acquired_identical_without_a_copy(tiled_pipeline):
+    camera, desktop, log = tiled_pipeline(script=("frame", "timeout", "frame"))
     crop = (0, 0, 200, 180)
     with camera.grab_tiles(crop) as first:
         assert first.changes.tight_rectangles is None
@@ -167,8 +137,8 @@ def test_idle_differs_from_acquired_identical_without_a_copy(pitched_pipeline):
      ({"dirty_rects": None}, "metadata_unavailable"), ({"dirty_rects": []}, "empty_dirty_rects"),
      ({"dirty_rects": [(0, 0, 321, 1)]}, "invalid_dirty_rects"), ({"frame_serial": 9}, "frame_gap")],
 )
-def test_uncertain_metadata_copies_same_acquired_texture_in_full(pitched_pipeline, metadata, fallback):
-    camera, desktop, log = pitched_pipeline()
+def test_uncertain_metadata_copies_same_acquired_texture_in_full(tiled_pipeline, metadata, fallback):
+    camera, desktop, log = tiled_pipeline()
     with camera.grab_tiles() as first:
         baseline = first.materialize()
     log.clear()
@@ -186,8 +156,8 @@ def test_uncertain_metadata_copies_same_acquired_texture_in_full(pitched_pipelin
 
 
 @pytest.mark.parametrize("rotation", [90, 180, 270])
-def test_rotated_tiled_readback_uses_logical_coordinates(pitched_pipeline, rotation):
-    camera, desktop, _ = pitched_pipeline(rotation=rotation)
+def test_rotated_tiled_readback_uses_logical_coordinates(tiled_pipeline, rotation):
+    camera, desktop, _ = tiled_pipeline(rotation=rotation)
     crop = (17, 11, 281, 277)
     with camera.grab_tiles(crop) as first:
         before = desktop.as_desktop("BGRA")[11:277, 17:281]
@@ -201,8 +171,8 @@ def test_rotated_tiled_readback_uses_logical_coordinates(pitched_pipeline, rotat
         np.testing.assert_array_equal(second.materialize(), after)
 
 
-def test_protected_content_transition_cannot_reuse_old_pixels(pitched_pipeline):
-    camera, desktop, log = pitched_pipeline()
+def test_protected_content_transition_cannot_reuse_old_pixels(tiled_pipeline):
+    camera, desktop, log = tiled_pipeline()
     with camera.grab_tiles() as first:
         baseline = first.materialize()
     camera._duplicator.dirty_rects = [(0, 0, 1, 1)]
@@ -216,8 +186,8 @@ def test_protected_content_transition_cannot_reuse_old_pixels(pitched_pipeline):
         assert events(log, "copy") == [(0, 0, 320, 312, 0, 0)]
 
 
-def test_audit_repairs_an_omitted_tile_and_disables_selective_copy(pitched_pipeline):
-    camera, desktop, log = pitched_pipeline()
+def test_audit_repairs_an_omitted_tile_and_disables_selective_copy(tiled_pipeline):
+    camera, desktop, log = tiled_pipeline()
     with camera.grab_tiles(audit_every=1) as baseline:
         assert baseline.changes.reason == "initial"
     desktop.image[-1, -1, 3] ^= 255
@@ -238,8 +208,8 @@ def test_audit_repairs_an_omitted_tile_and_disables_selective_copy(pitched_pipel
     assert events(log, "copy") == [(0, 0, 320, 312, 0, 0)]
 
 
-def test_tiled_pool_exhaustion_does_not_consume_a_frame(pitched_pipeline):
-    camera, desktop, _ = pitched_pipeline(pool_size_frames=1)
+def test_tiled_pool_exhaustion_does_not_consume_a_frame(tiled_pipeline):
+    camera, desktop, _ = tiled_pipeline(pool_size_frames=1)
     with camera.grab_tiles() as held:
         first = held.materialize()
         desktop.image[-1, -1, 3] ^= 255
@@ -255,8 +225,8 @@ def test_tiled_pool_exhaustion_does_not_consume_a_frame(pitched_pipeline):
         np.testing.assert_array_equal(recovered.materialize(), desktop.image)
 
 
-def test_tiled_snapshot_survives_camera_release(pitched_pipeline):
-    camera, desktop, _ = pitched_pipeline(pool_size_frames=1)
+def test_tiled_snapshot_survives_camera_release(tiled_pipeline):
+    camera, desktop, _ = tiled_pipeline(pool_size_frames=1)
     with camera.grab_tiles() as held:
         camera.release()
         np.testing.assert_array_equal(held.materialize(), desktop.image)
@@ -264,8 +234,8 @@ def test_tiled_snapshot_survives_camera_release(pitched_pipeline):
             camera.grab_tiles()
 
 
-def test_failed_map_does_not_leak_slot_or_publish_stale_tiles(pitched_pipeline, monkeypatch):
-    camera, desktop, _ = pitched_pipeline(pool_size_frames=1)
+def test_failed_map_does_not_leak_slot_or_publish_stale_tiles(tiled_pipeline, monkeypatch):
+    camera, desktop, _ = tiled_pipeline(pool_size_frames=1)
     with camera.grab_tiles() as first:
         original = first.materialize()
     desktop.image[-1, -1, 3] ^= 255
@@ -281,8 +251,8 @@ def test_failed_map_does_not_leak_slot_or_publish_stale_tiles(pitched_pipeline, 
         np.testing.assert_array_equal(recovered.materialize(), desktop.image)
 
 
-def test_full_frame_api_exposes_optional_tight_bounds_without_changing_its_lease(pitched_pipeline):
-    camera, desktop, _ = pitched_pipeline()
+def test_full_frame_api_exposes_optional_tight_bounds_without_changing_its_lease(tiled_pipeline):
+    camera, desktop, _ = tiled_pipeline()
     with camera.grab_with_changes() as first:
         assert first.changes.tight_rectangles is None
         assert first.pixels.flags.writeable
@@ -294,8 +264,8 @@ def test_full_frame_api_exposes_optional_tight_bounds_without_changing_its_lease
         np.testing.assert_array_equal(second.pixels, desktop.image)
 
 
-def test_an_idle_tiled_grab_takes_no_lease_slot(pitched_pipeline, monkeypatch):
-    camera, _, _ = pitched_pipeline(script=("frame", "timeout", "timeout"))
+def test_an_idle_tiled_grab_takes_no_lease_slot(tiled_pipeline, monkeypatch):
+    camera, _, _ = tiled_pipeline(script=("frame", "timeout", "timeout"))
     with camera.grab_tiles():
         pass
     taken = []
@@ -306,8 +276,8 @@ def test_an_idle_tiled_grab_takes_no_lease_slot(pitched_pipeline, monkeypatch):
 
 
 @pytest.mark.parametrize("stage_call", ["map", "unmap", "copy_bgra_regions"])
-def test_a_failed_tiled_read_returns_its_slot(pitched_pipeline, monkeypatch, stage_call):
-    camera, _, _ = pitched_pipeline(pool_size_frames=2)
+def test_a_failed_tiled_read_returns_its_slot(tiled_pipeline, monkeypatch, stage_call):
+    camera, _, _ = tiled_pipeline(pool_size_frames=2)
     with camera.grab_tiles():
         pass
     free = camera._tile_lease_slots._free
@@ -347,14 +317,14 @@ def test_lease_slots_return_once_from_any_thread():
 
 
 @pytest.mark.parametrize("rotation", [0, 90, 180, 270])
-def test_a_busy_screen_is_captured_exactly_through_the_public_call(pitched_pipeline, monkeypatch, rotation):
+def test_a_busy_screen_is_captured_exactly_through_the_public_call(tiled_pipeline, monkeypatch, rotation):
     from rapidshot.changes import _TiledHistory
 
     busy = []
     update_whole = _TiledHistory._update_whole
     monkeypatch.setattr(_TiledHistory, "_update_whole",
                         lambda history, *args: busy.append(1) or update_whole(history, *args))
-    camera, desktop, _ = pitched_pipeline(rotation=rotation)
+    camera, desktop, _ = tiled_pipeline(rotation=rotation)
     rng = np.random.default_rng(rotation)
     # A rotated output has no usable hints, so every frame is read in full.
     for step in range(5):

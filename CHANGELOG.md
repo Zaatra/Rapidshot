@@ -26,6 +26,23 @@ caught all of them, and the existing tile tests caught 16.
 `RAPIDSHOT_FUZZ_CASES` and `RAPIDSHOT_FUZZ_SEED` run a longer hunt or repeat a
 failure.
 
+### Added — a replayed desktop for the tests
+
+`tests/_replay.py` runs the real capture code over a timeline of screen updates,
+pointer moves, access losses and mode changes, on a clock the test controls. It
+needs no display. `tests/test_replay.py` uses it for exact tiles across merged
+frames and rebuilds, the three stream policies, frame age, video mode and
+recovery, and checks each frame's pixels against the image that was on screen.
+
+The fake capture pipeline that eight test files shared now lives there too, with
+one fake staging texture where there were two. This is test code: nothing in the
+package changed, and there is no public replay API. It models Desktop
+Duplication's delivery rules, not a driver's own behaviour, so the live tests
+remain necessary.
+
+No defect was found. All 18 bugs planted in `capture.py` to check the new tests
+were caught, as they were by the existing tests.
+
 ### Fixed — `SECURITY.md` listed 2.8.x as the supported line
 
 It now lists 2.9.x.

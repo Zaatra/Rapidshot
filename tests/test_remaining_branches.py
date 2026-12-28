@@ -32,7 +32,7 @@ from rapidshot.util.errors import (  # noqa: E402
     RapidShotProtectedContentError,
 )
 
-from test_capture_paths import (  # noqa: E402,F401
+from _replay import (  # noqa: E402,F401
     FakeDuplicator,
     FakeOutput,
     FakeStageSurface,

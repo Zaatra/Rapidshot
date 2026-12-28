@@ -28,7 +28,7 @@ from rapidshot.util.errors import (  # noqa: E402
     RapidShotSourceClosedError,
 )
 
-from test_capture_paths import FakeDuplicator, pipeline  # noqa: E402,F401
+from _replay import FakeDuplicator, pipeline  # noqa: E402,F401
 from test_sources import two_displays  # noqa: E402
 
 
@@ -114,7 +114,7 @@ def test_wgc_and_dxgi_cameras_can_share_a_monitor(monkeypatch, wgc_available):
 
 @pytest.fixture
 def wgc_pipeline(pipeline, monkeypatch):  # noqa: F811
-    """test_capture_paths' fake pipeline, with FakeDuplicator standing in for
+    """the fake pipeline, with FakeDuplicator standing in for
     WgcBackend -- both are built as Backend(output=, device=, timeout_ms=)."""
     monkeypatch.setattr(wgc, "WgcBackend", FakeDuplicator)
     return pipeline
