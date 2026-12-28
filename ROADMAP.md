@@ -3905,6 +3905,7 @@ only when it must.
 > in another process, and CUDA. `GpuConverter` is the only consumer so far; the
 > other GPU classes refuse these frames, since they order their reads through
 > the capture device's context, which a consumer's thread must not touch.
+> What to run on the NVIDIA laptop: [docs/NVIDIA_TESTS.md](docs/NVIDIA_TESTS.md).
 
 **IPC is harder than it looks.** A Windows `HANDLE` cannot be put on a socket and
 used elsewhere — it needs `DuplicateHandle` or a named shared handle, plus

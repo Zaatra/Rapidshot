@@ -1,0 +1,78 @@
+# What to test on the NVIDIA laptop
+
+For the RTX 4060 laptop (Machine B), on branch `dev`, after 2.9.0. Everything new
+since then was built and measured on one PC with Intel graphics at 1080p. What
+each part is, and what it measured there, is in ROADMAP § 7.5 and the CHANGELOG.
+
+Record for every result: the MUX mode, resolution, refresh rate and driver. Commit
+results on `dev`. Commit messages carry no co-author or "generated with" lines.
+
+## Set up
+
+Needs Python 3.9 or later, Git, and Rust with the MSVC build tools.
+
+```powershell
+git fetch origin
+git switch dev
+git pull
+python -m pip install -e ".[dev]"
+cargo build --release --manifest-path native/Cargo.toml
+python native/install_dev.py
+python -c "from rapidshot import native; print(hasattr(native.require(), 'FrameRing'))"
+python -m rapidshot diagnose
+```
+
+**The second to last line must print `True`.** The `rapidshot-native` 0.6.0 wheel
+from PyPI has the same version number but no frame bus, and with it the bus tests
+skip without failing. CUDA tests also need CuPy: `pip install cupy-cuda12x`.
+
+Keep the display awake, and leave the screen alone during live tests and
+benchmarks. Look at what was skipped, and why: `-rs` prints it.
+
+## 1. NVIDIA-only mode (MUX discrete)
+
+| | Run | What it answers |
+| --- | --- | --- |
+| 1 | `python -m pytest tests -q -rs` | Does everything hold on this GPU, at its own resolution? |
+| 2 | `python -m pytest tests/test_frame_bus.py -v -rs` | Are the bus's rules kept by NVIDIA's driver? `test_bus_frames_reach_cuda` has never run anywhere, and must not skip here |
+| 3 | `python benchmarks/frame_bus.py --out frame-bus-rtx4060.json` | Is the copy cheaper than Intel's 0.39 ms? Do three stalled consumers (`stalled:3`) raise p95 by less than 10% against `bus:1`? |
+| 4 | `cargo run --release --manifest-path native/Cargo.toml -p rapidshot-core --bin mf_encode -- --list` | Does the NVIDIA H.264 encoder activate? In hybrid mode it did not |
+| 5 | `cargo run --release --manifest-path native/Cargo.toml -p rapidshot-core --bin mf_encode -- --seconds 5 --out run.h264 --times run.json` | If it does: time from submission to packet. Intel's took 14.9 ms on this laptop |
+
+Number 4 decides whether Media Foundation goes back into the plan. It was rejected
+on this laptop's hybrid mode alone. Do 4 and 5 before any work on NVENC.
+
+## 2. Hybrid mode
+
+Run 1 to 3 again. Intel captures here, so the CUDA test of the bus skips: frames of
+the bus cannot cross to the other GPU yet. The cross-adapter tests must not skip.
+
+## 3. Things only a person can do
+
+None of these has been done on any PC. Start this, do them one after the other,
+and then end it with Ctrl+C:
+
+```powershell
+python benchmarks/stream_soak.py --hours 1 --every 5 --out recovery.jsonl
+```
+
+- Let the display sleep for a minute, and wake it.
+- Lock with Win+L, wait, and unlock.
+- Unplug an external monitor, and plug it in again.
+- Change the resolution, and change it back.
+
+It should go on by itself each time. The bus has only seen these from a stand-in
+camera and is not part of this script.
+
+## 4. The long run
+
+```powershell
+python benchmarks/stream_soak.py --hours 24 --out soak.jsonl
+```
+
+Use the PC as usual meanwhile. It ends with a slope for memory and handles.
+
+## Stays on the Intel PC
+
+The Intel numbers in the ROADMAP, which this laptop cannot repeat, and HDR, which
+needs the HDR monitor.

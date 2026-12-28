@@ -625,6 +625,23 @@ def test_a_failed_copy_starts_a_new_ring(screen, bus, monkeypatch):
         bus.pump()
 
 
+def test_bus_frames_reach_cuda(screen, bus):
+    """Two consumers' tensors as CuPy arrays, on the GPU they were made on."""
+    cp = pytest.importorskip("cupy", reason="CuPy not installed")
+    from rapidshot.converter import CrossAdapterRequired
+    readers = [Reader(bus.add_consumer()) for _ in range(2)]
+    for number in range(1, 30):
+        show(screen, bus)
+        for reader in readers:
+            with reader.consumer.latest() as frame:
+                assert reader.number(frame) == number
+                try:
+                    tensor = reader.converter.process(frame).to_cupy()
+                except CrossAdapterRequired:
+                    pytest.skip("no CUDA device on the adapter that captures")
+                assert int(cp.min(tensor)) == int(cp.max(tensor)) == number
+
+
 def test_paths_that_need_the_capture_context_refuse_these_frames(screen, bus):
     consumer = bus.add_consumer()
     show(screen, bus)
