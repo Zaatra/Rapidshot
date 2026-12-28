@@ -478,9 +478,7 @@ impl WgcSession {
             unsupported.push("border");
         }
         if session
-            .SetMinUpdateInterval(TimeSpan {
-                Duration: min_update_interval_100ns,
-            })
+            .SetMinUpdateInterval(TimeSpan::from_ticks(min_update_interval_100ns))
             .is_err()
         {
             unsupported.push("min_update_interval");
@@ -580,7 +578,7 @@ impl WgcSession {
         }
 
         let result = copy_out(live, self.format, &frame);
-        let system_relative = frame.SystemRelativeTime().map(|t| t.Duration).unwrap_or(0);
+        let system_relative = frame.SystemRelativeTime().map(|t| t.ticks()).unwrap_or(0);
         // Back to the pool at once: the copy is all that is kept.
         let _ = frame.Close();
         let (texture, width, height) = result?;

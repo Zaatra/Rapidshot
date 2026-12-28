@@ -107,7 +107,7 @@ an independent reference come before any performance claim.
 - If you found something surprising, put it in `ROADMAP.md`. A measurement that
   changed your mind will change someone else's.
 
-CI must be green: tests on Python 3.9/3.11/3.13 without the extension, the Rust
+CI must be green: tests on Python 3.9/3.11/3.13/3.14/3.15 without the extension, the Rust
 build with `fmt` and `clippy`, the benchmark correctness gate, and a packaging
 check that installs the built wheel and imports it from outside the source tree.
 

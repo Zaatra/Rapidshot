@@ -1,14 +1,26 @@
 """Exact CPU change maps and the frame leases that carry them."""
 
+from collections import deque
 from dataclasses import dataclass
-from typing import Optional, Tuple, Union
+from threading import Lock
+from typing import Callable, Optional, Tuple, Union
 
 import numpy as np
 
-from rapidshot.memory_pool import BufferReleasedError, PooledBuffer
+from rapidshot.memory_pool import BufferReleasedError, PooledBuffer, PoolExhaustedError
 
 
 TILE_SIZE = 128
+# Tiled capture keeps a busy screen as one whole frame instead of tile by tile.
+# It does so when at least BUSY_SHARE of the tiles must be read, and at least
+# BUSY_ACCURACY of the tiles in the last such read had really changed. DXGI's
+# hint alone is not enough: it can mark half the screen for a handful of tiles.
+BUSY_SHARE = 0.5
+BUSY_ACCURACY = 0.5
+# Rows compared first on a busy screen. One differing pixel proves a change.
+SAMPLE_OFFSET, SAMPLE_STEP = 7, 16
+# Tiles moved out of a whole frame by each later update, so it can be freed.
+PACK_PER_UPDATE = 16
 Rectangle = Tuple[int, int, int, int]
 
 
@@ -76,6 +88,38 @@ class ChangedFrame:
 
     def __exit__(self, exc_type, exc_value, traceback):
         self.release()
+
+
+class _LeaseSlots:
+    """Counts the tiled frames a caller may hold at once.
+
+    One grab at a time takes slots, while any thread may return one. So a slot
+    seen free stays free until that grab takes it, and an idle grab only looks.
+    """
+
+    def __init__(self, count: int):
+        self._lock = Lock()
+        self._free = count
+
+    def has_available(self) -> bool:
+        return self._free > 0
+
+    def take(self) -> Callable[[], None]:
+        """Take a slot and return the call that gives it back, once."""
+        with self._lock:
+            if self._free <= 0:
+                raise PoolExhaustedError("No tile snapshot slots available. Release a tiled frame.")
+            self._free -= 1
+        returned = False
+
+        def release():
+            nonlocal returned
+            with self._lock:
+                if not returned:
+                    returned = True
+                    self._free += 1
+
+        return release
 
 
 class TiledFrame:
@@ -158,18 +202,102 @@ class TiledFrame:
 
 
 def _page_array(page, rect):
+    """A read-only view of a tile, from its own bytes or from a whole frame."""
     left, top, right, bottom = rect
-    return np.frombuffer(page, dtype=np.uint8).reshape(bottom - top, right - left, 4)
+    if isinstance(page, bytes):
+        return np.frombuffer(page, dtype=np.uint8).reshape(bottom - top, right - left, 4)
+    return page[top:bottom, left:right]
+
+
+def _page_bytes(page, rect):
+    return page if isinstance(page, bytes) else _page_array(page, rect).tobytes()
+
+
+def _pixel_words(image):
+    """View C-contiguous BGRA as one 32-bit word per pixel.
+
+    Any differing byte makes the whole word differ, alpha included, so one
+    comparison per pixel is as exact as one per channel.
+    """
+    return image.view(np.uint32)[..., 0]
+
+
+def _bounds(changed, rect):
+    """Bound the true pixels of a tile's comparison, or None if there are none."""
+    left, top = rect[:2]
+    rows = changed.any(axis=1).tobytes()
+    first = rows.find(1)
+    if first < 0:
+        return None
+    columns = changed.any(axis=0).tobytes()
+    return (left + columns.find(1), top + first, left + columns.rfind(1) + 1, top + rows.rfind(1) + 1)
 
 
 def _tight_rectangle(previous, current, rect):
-    """Bound the unequal positions of a tile already confirmed to differ."""
-    changed = np.any(previous != current, axis=2)
-    rows = np.flatnonzero(changed.any(axis=1))
-    columns = np.flatnonzero(changed.any(axis=0))
-    left, top = rect[:2]
-    return (left + int(columns[0]), top + int(rows[0]),
-            left + int(columns[-1]) + 1, top + int(rows[-1]) + 1)
+    """Bound the unequal pixels of a tile whose packed BGRA bytes differ."""
+    left, top, right, bottom = rect
+    shape = bottom - top, right - left
+    return _bounds(np.frombuffer(previous, dtype=np.uint32).reshape(shape)
+                   != np.frombuffer(current, dtype=np.uint32).reshape(shape), rect)
+
+
+def _sample_changes(previous, current):
+    """Compare a few rows of two frames of pixel words, and answer for each tile.
+
+    The first list says whether a difference was found. True proves the tile
+    changed. False proves nothing, and that tile still needs a full comparison.
+    The second says whether differences were found on all four sides, which
+    makes the tile its own tight rectangle.
+    """
+    height, width = current.shape
+    lefts, tops = np.arange(0, width, TILE_SIZE), np.arange(0, height, TILE_SIZE)
+    rights = np.minimum(lefts + TILE_SIZE, width) - 1
+    bottoms = np.minimum(tops + TILE_SIZE, height) - 1
+    sampled = slice(SAMPLE_OFFSET, None, SAMPLE_STEP)
+    differs = previous[sampled] != current[sampled]
+    bands = np.arange(height)[sampled] // TILE_SIZE
+    starts = np.flatnonzero(np.diff(bands, prepend=-1))
+
+    def per_tile(flags):
+        found = np.zeros((len(tops), len(lefts)), dtype=bool)
+        if len(starts):
+            found[bands[starts]] = np.logical_or.reduceat(flags, starts, axis=0)
+        return found
+
+    def line(rows):
+        return np.logical_or.reduceat(previous[rows] != current[rows], lefts, axis=1)
+
+    top, bottom = line(tops), line(bottoms)
+    changed = per_tile(np.logical_or.reduceat(differs, lefts, axis=1)) | top | bottom
+    filled = per_tile(differs[:, lefts]) & per_tile(differs[:, rights]) & top & bottom
+    return changed.ravel().tolist(), filled.ravel().tolist()
+
+
+def _merged_boxes(indices, rectangles, columns):
+    """Cover exactly the given ascending tiles with fewer, larger boxes.
+
+    Neighbours in a row become one run, and runs with the same sides in
+    consecutive rows become one box, so a copy costs one call per box instead
+    of one per tile. No pixel outside the given tiles is covered.
+    """
+    boxes = []
+    open_boxes = {}
+    position = 0
+    while position < len(indices):
+        first = last = indices[position]
+        position += 1
+        while position < len(indices) and indices[position] == last + 1 and indices[position] % columns:
+            last = indices[position]
+            position += 1
+        left, top, _, bottom = rectangles[first]
+        right = rectangles[last][2]
+        above = open_boxes.get((left, right))
+        if above is not None and boxes[above][3] == top:
+            boxes[above] = (left, boxes[above][1], right, bottom)
+        else:
+            open_boxes[left, right] = len(boxes)
+            boxes.append((left, top, right, bottom))
+    return tuple(boxes)
 
 
 def _rectangles(width: int, height: int) -> Tuple[Rectangle, ...]:
@@ -311,7 +439,7 @@ class _ChangeHistory:
             left, top, right, bottom = self._rectangles[index]
             previous = self._pixels[top:bottom, left:right]
             current = pixels[top:bottom, left:right]
-            if not np.array_equal(previous, current):
+            if previous.tobytes() != current.tobytes():
                 np.copyto(previous, current)
                 self.last_update_bytes += current.nbytes
                 yield index
@@ -323,9 +451,10 @@ class _ChangeHistory:
             left, top, right, bottom = rect
             previous = self._pixels[top:bottom, left:right]
             current = pixels[top:bottom, left:right]
-            if not np.array_equal(previous, current):
+            before, after = previous.tobytes(), current.tobytes()
+            if before != after:
                 changed.append(index)
-                bounds.append(_tight_rectangle(previous, current, rect))
+                bounds.append(_tight_rectangle(before, after, rect))
                 np.copyto(previous, current)
                 self.last_update_bytes += current.nbytes
         return tuple(changed), tuple(bounds)
@@ -348,6 +477,31 @@ class _TilePlan:
     accumulated_frames: int
 
 
+class _WholeFrame:
+    """The memory of one whole frame, offered for reuse once nothing views it.
+
+    A caller may keep a tile view after releasing its lease. Every view keeps
+    this object alive, so its memory is never overwritten under a view.
+    """
+
+    __slots__ = ("memory", "_spares")
+
+    def __init__(self, shape, spares):
+        memory = spares.pop() if spares else None
+        self._spares = spares
+        self.memory = memory if memory is not None and memory.shape == shape else np.empty(shape, dtype=np.uint8)
+
+    @property
+    def __array_interface__(self):
+        return {"version": 3, "shape": self.memory.shape, "typestr": "|u1",
+                "data": (self.memory.ctypes.data, True)}
+
+    def __del__(self):
+        memory = getattr(self, "memory", None)
+        if memory is not None:
+            self._spares.append(memory)
+
+
 class _TiledHistory:
     """A complete snapshot whose immutable tile pages can be shared with leases."""
 
@@ -357,11 +511,16 @@ class _TiledHistory:
         self.bytes_written = 0
         self._seeded = False
         self._untrusted_source = None
+        # One spare is enough: a busy screen alternates between two frames.
+        self._spares = deque(maxlen=1)
         self.clear()
 
     @property
     def size_bytes(self) -> int:
-        return 0 if self._pages is None else sum(map(len, self._pages))
+        if self._pages is None:
+            return 0
+        whole = {id(page): page.nbytes for page in self._pages if not isinstance(page, bytes)}
+        return sum(len(page) for page in self._pages if isinstance(page, bytes)) + sum(whole.values())
 
     def clear(self) -> None:
         self._pages = None
@@ -370,6 +529,10 @@ class _TiledHistory:
         self._rectangles = ()
         self._revision = object()
         self._guided_since_audit = 0
+        self._hint_accuracy = 0.0
+        self._whole = None
+        self._unpacked = ()
+        self._spares.clear()
         self.last_update_bytes = 0
 
     def plan(
@@ -412,10 +575,8 @@ class _TiledHistory:
         return _TilePlan(self._revision, identity, serial, size, rectangles, indices, hinted,
                          initial_reason, fallback, audited, audit_interval, present_time_qpc, accumulated_frames)
 
-    def update(self, plan: _TilePlan, read_tile, *, tight_rectangles=False, release_token=None) -> TiledFrame:
-        """Compare and own the needed pixels before atomically replacing the baseline."""
-        if plan.revision is not self._revision:
-            raise RuntimeError("The tile plan no longer matches the frame history")
+    def _update_tiles(self, plan, read_tile, tight_rectangles):
+        """Read, compare and keep each tile on its own."""
         initial = plan.initial_reason is not None
         pages = [None] * len(plan.rectangles) if initial else list(self._pages)
         changed, bounds = [], []
@@ -427,18 +588,106 @@ class _TiledHistory:
             if (not isinstance(current, np.ndarray) or current.dtype != np.uint8
                     or current.shape != (bottom - top, right - left, 4)):
                 raise ValueError("Each read tile must provide BGRA8 pixels of the requested size")
+            # Packed once, then compared as bytes. A changed tile keeps this
+            # copy as its new page, so packing costs it nothing extra.
+            page = current.tobytes(order="C")
             if initial:
                 if tight_rectangles:
                     bounds.append(rect)
             else:
-                previous = _page_array(pages[index], rect)
-                if np.array_equal(previous, current):
+                previous = _page_bytes(pages[index], rect)
+                if previous == page:
+                    # A tile of a whole frame moves to its own page here.
+                    pages[index] = previous
                     continue
                 if tight_rectangles:
-                    bounds.append(_tight_rectangle(previous, current, rect))
-            pages[index] = current.tobytes(order="C")
-            bytes_written += len(pages[index])
+                    bounds.append(_tight_rectangle(previous, page, rect))
+            pages[index] = page
+            bytes_written += len(page)
             changed.append(index)
+
+        # The screen is calm again. Move the rest out of the whole frame a few
+        # at a time, so that it does not stay in memory beside the pages.
+        self._spares.clear()
+        unpacked = [] if initial else [i for i in self._unpacked if not isinstance(pages[i], bytes)]
+        for index in unpacked[:PACK_PER_UPDATE]:
+            pages[index] = _page_bytes(pages[index], plan.rectangles[index])
+            bytes_written += len(pages[index])
+        return pages, changed, bounds, bytes_written, None, tuple(unpacked[PACK_PER_UPDATE:])
+
+    def _update_whole(self, plan, pixels, tight_rectangles):
+        """Keep one copy of the frame, and read in full only the undecided tiles."""
+        width, height = plan.size
+        if (not isinstance(pixels, np.ndarray) or pixels.dtype != np.uint8
+                or pixels.shape != (height, width, 4)):
+            raise ValueError("A busy update must provide BGRA8 pixels of the requested size")
+        owner = _WholeFrame((height, width, 4), self._spares)
+        image = owner.memory
+        if len(plan.read_indices) == len(plan.rectangles):
+            np.copyto(image, pixels)
+        else:
+            # Only the planned tiles were read. The others keep their pixels.
+            columns = (width + TILE_SIZE - 1) // TILE_SIZE
+            for left, top, right, bottom in _merged_boxes(plan.read_indices, plan.rectangles, columns):
+                image[top:bottom, left:right] = pixels[top:bottom, left:right]
+            planned = set(plan.read_indices)
+            kept = [index for index in range(len(plan.rectangles)) if index not in planned]
+            if self._whole is not None:
+                for left, top, right, bottom in _merged_boxes(kept, plan.rectangles, columns):
+                    image[top:bottom, left:right] = self._whole[top:bottom, left:right]
+            else:
+                for index in kept:
+                    left, top, right, bottom = rect = plan.rectangles[index]
+                    image[top:bottom, left:right] = _page_array(self._pages[index], rect)
+
+        words = _pixel_words(image)
+        proven = filled = None
+        if self._whole is not None:
+            before = _pixel_words(self._whole)
+            proven, filled = _sample_changes(before, words)
+        changed, bounds = [], []
+        for index in plan.read_indices:
+            rect = left, top, right, bottom = plan.rectangles[index]
+            if tight_rectangles:
+                if filled is not None and filled[index]:
+                    bound = rect
+                elif proven is not None:
+                    bound = _bounds(before[top:bottom, left:right] != words[top:bottom, left:right], rect)
+                else:
+                    previous, current = _page_bytes(self._pages[index], rect), image[top:bottom, left:right].tobytes()
+                    bound = None if previous == current else _tight_rectangle(previous, current, rect)
+                if bound is None:
+                    continue
+                bounds.append(bound)
+            elif not (proven is not None and proven[index]):
+                if _page_bytes(self._pages[index], rect) == image[top:bottom, left:right].tobytes():
+                    continue
+            changed.append(index)
+
+        whole = np.asarray(owner)
+        count = len(plan.rectangles)
+        return [whole] * count, changed, bounds, image.nbytes, whole, tuple(range(count))
+
+    def update(
+        self, plan: _TilePlan, read_tile, *, tight_rectangles=False, release_token=None, pixels=None,
+    ) -> TiledFrame:
+        """Compare and own the needed pixels before atomically replacing the baseline.
+
+        ``pixels`` is the staged frame that ``read_tile`` reads from. With it, a
+        busy screen is kept as one whole frame. The change map is the same.
+        """
+        if plan.revision is not self._revision:
+            raise RuntimeError("The tile plan no longer matches the frame history")
+        initial = plan.initial_reason is not None
+        many = len(plan.read_indices) >= BUSY_SHARE * len(plan.rectangles)
+        if many and not initial and pixels is not None and self._hint_accuracy >= BUSY_ACCURACY:
+            result = self._update_whole(plan, pixels, tight_rectangles)
+        else:
+            result = self._update_tiles(plan, read_tile, tight_rectangles)
+        pages, changed, bounds, bytes_written, whole, unpacked = result
+        hint_accuracy = self._hint_accuracy
+        if many:
+            hint_accuracy = 0.0 if initial else len(changed) / len(plan.read_indices)
 
         fallback = plan.fallback_reason
         stats = self.audit_stats
@@ -479,6 +728,9 @@ class _TiledHistory:
         self._seeded = True
         self._untrusted_source = untrusted_source
         self._guided_since_audit = guided_since_audit
+        self._hint_accuracy = hint_accuracy
+        self._whole = whole
+        self._unpacked = unpacked
         self.audit_stats = stats
         self.last_update_bytes = bytes_written
         self.bytes_written += bytes_written

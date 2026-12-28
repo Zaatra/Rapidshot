@@ -120,6 +120,25 @@ def test_each_texture_pixel_round_trips(rotation):
             assert capture.region_to_memory_region(on_desktop, rotation, output) == texel
 
 
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+def test_the_staging_shape_is_the_extent_of_the_mapped_region(rotation):
+    """_staging_shape works the extent out from the rotation alone, so that an
+    idle grab() never reads the output's descriptor. It must stay the extent
+    region_to_memory_region would give, for every region."""
+    capture = make_capture(*DESKTOP)
+    output = DummyOutput(SURFACES[rotation], rotation)
+    capture.rotation_angle = rotation
+    capture._output = None      # reading it at all is what this avoids
+    dw, dh = DESKTOP
+    for left in range(dw):
+        for right in range(left + 1, dw + 1):
+            for top in range(dh):
+                for bottom in range(top + 1, dh + 1):
+                    region = (left, top, right, bottom)
+                    l, t, r, b = capture.region_to_memory_region(region, rotation, output)
+                    assert capture._staging_shape(region) == (b - t, r - l, 4)
+
+
 def test_region_to_memory_region_rotation_mismatch():
     capture = make_capture(10, 10)
     output = DummyOutput((10, 10), 90)

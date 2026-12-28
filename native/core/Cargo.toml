@@ -12,7 +12,7 @@ publish = false
 name = "rapidshot_core"
 
 [dependencies.windows]
-version = "0.62"
+version = "0.101"
 features = [
     # Windows.Graphics.Capture (wgc.rs): the WinRT capture API, plus the
     # interop that makes its items from an HMONITOR/HWND and its device from

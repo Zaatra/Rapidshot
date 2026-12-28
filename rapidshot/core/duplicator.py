@@ -108,6 +108,14 @@ def _format_hresult(hresult) -> str:
     return str(hresult)
 
 
+# `last_error` after a timed-out acquire. Built once: it is the same every time,
+# and on a still screen it is recorded on every call.
+WAIT_TIMEOUT_MESSAGE = (
+    "AcquireNextFrame timed out with no new frame "
+    f"(HRESULT: {_format_hresult(DXGI_ERROR_WAIT_TIMEOUT)})"
+)
+
+
 def _desktop_refusal(hresult, detail: str = "") -> Optional[RapidShotError]:
     """Return a desktop-specific error if that is what a refusal really means.
 
@@ -518,12 +526,25 @@ class Duplicator:
             return False
 
         try:
-            # Acquire the next frame with a short timeout
-            self.duplicator.AcquireNextFrame(
+            # Acquire the next frame with a short timeout. This method returns
+            # its HRESULT rather than raising (see its declaration in
+            # _libs/dxgi.py), so the ordinary "nothing new" costs no exception.
+            acquired = self.duplicator.AcquireNextFrame(
                 self.timeout_ms,
                 ctypes.byref(info),
                 ctypes.byref(res),
             )
+            if acquired == DXGI_ERROR_WAIT_TIMEOUT:
+                # Normal on a static desktop, not an error worth warning about.
+                self._invalid_call_streak = 0
+                self.last_error = WAIT_TIMEOUT_MESSAGE
+                logger.debug("Frame acquisition timed out.")
+                return True
+            if acquired is not None and acquired < 0:
+                # The COMError comtypes would have raised, classified below.
+                raise comtypes.COMError(
+                    acquired, ctypes.FormatError(acquired).strip(),
+                    (None, None, None, 0, None))
             frame_acquired = True
             self._frame_acquired = True
             self._invalid_call_streak = 0
@@ -606,13 +627,6 @@ class Duplicator:
                 f"COMError in update_frame: {ce} "
                 f"(HRESULT: {_format_hresult(hresult)})"
             )
-
-            if hresult == DXGI_ERROR_WAIT_TIMEOUT:
-                # Normal on a static desktop, not an error worth warning about.
-                self._invalid_call_streak = 0
-                logger.debug("Frame acquisition timed out.")
-                self.updated = False  # No new frame
-                return True  # finally: still runs and releases the resource
 
             logger.warning(self.last_error)
 

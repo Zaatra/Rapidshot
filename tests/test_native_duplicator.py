@@ -27,6 +27,7 @@ from rapidshot._libs.dxgi import (
     DXGI_OUTDUPL_POINTER_SHAPE_INFO,
     E_ACCESSDENIED,
 )
+from rapidshot.core import duplicator as duplicator_module
 from rapidshot.core import native_duplicator
 from rapidshot.core.backend import CaptureBackend
 from rapidshot.core.duplicator import Duplicator
@@ -102,6 +103,92 @@ def test_the_environment_selects_the_native_class(monkeypatch, desktop_duplicati
         assert frame is not None and frame.ndim == 3
     finally:
         camera.release()
+
+
+# --------------------------------------------------------------------------
+# poll(): one call for the acquire and everything read back
+# --------------------------------------------------------------------------
+
+
+class ScriptedNative:
+    """The pyo3 object's surface, answering a timeout. Records what is read."""
+
+    last_error = "from a property"
+    frame_acquired = False
+    updated = False
+    texture_address = 0
+
+    def __init__(self, state=None):
+        self.state = state
+        self.log = []
+        self.drained = 0
+
+    def poll(self):
+        return self.state
+
+    def update_frame(self):
+        return True
+
+    def take_log(self):
+        self.drained += 1
+        notes, self.log = self.log, []
+        return notes
+
+
+def wrapped(native, poll=True):
+    backend = NativeDuplicator.__new__(NativeDuplicator)
+    backend._native = native
+    backend._poll = native.poll if poll else None
+    backend.texture, backend.updated, backend._frame_acquired = object(), True, True
+    return backend
+
+
+def test_a_timed_out_poll_reads_nothing_else_back():
+    native = ScriptedNative(state=None)
+    backend = wrapped(native)
+
+    assert backend.update_frame() is True
+    assert (backend.updated, backend._frame_acquired, backend.texture) == (False, False, None)
+    assert backend.last_error == duplicator_module.WAIT_TIMEOUT_MESSAGE
+    assert native.drained == 0, "an idle poll drained an empty log"
+
+
+def test_notes_left_by_a_poll_are_logged(caplog):
+    native = ScriptedNative(state=(True, False, False, 0, "", True))
+    native.log = [("warning", "something worth saying")]
+    backend = wrapped(native)
+    with caplog.at_level("WARNING", logger="rapidshot.core.duplicator"):
+        assert backend.update_frame() is True
+    assert "something worth saying" in caplog.text
+
+
+def test_an_extension_without_poll_still_works():
+    """rapidshot-native 0.4.0 to 0.5.0: the floor, and still what PyPI serves."""
+    native = ScriptedNative()
+    backend = wrapped(native, poll=False)
+
+    assert backend.update_frame() is True
+    assert (backend.updated, backend._frame_acquired, backend.texture) == (False, False, None)
+    assert backend.last_error == "from a property"
+    assert native.drained == 1
+
+
+def test_a_live_timeout_reads_the_same_from_both_classes(target):
+    output, device = target
+    for cls in (Duplicator, NativeDuplicator):
+        backend = cls(output=output, device=device, timeout_ms=1)
+        try:
+            for _ in range(400):
+                assert backend.update_frame() is True, backend.last_error
+                if not backend._frame_acquired:
+                    break
+                backend.release_frame()
+            else:
+                pytest.skip("the screen never stood still for 1 ms")
+            assert backend.updated is False
+            assert "0x887a0027" in backend.last_error.lower()
+        finally:
+            backend.release()
 
 
 # --------------------------------------------------------------------------

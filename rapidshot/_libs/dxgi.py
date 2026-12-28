@@ -338,8 +338,14 @@ class IDXGIOutputDuplication(IDXGIObject):
         comtypes.STDMETHOD(
             None, "GetDesc", [ctypes.POINTER(DXGI_OUTDUPL_DESC)]
         ),
+        # Declared to return a plain integer, not comtypes.HRESULT, so the call
+        # hands its HRESULT back instead of raising. A timeout is this call's
+        # ordinary answer on a still screen, and for an HRESULT method comtypes
+        # looks up the interface's error info and formats a message for it:
+        # 339 us of CPU per timed-out call against 129 us for the same call
+        # returning the code. Duplicator.update_frame raises for real failures.
         comtypes.STDMETHOD(
-            comtypes.HRESULT,
+            ctypes.c_long,
             "AcquireNextFrame",
             [
                 wintypes.UINT,

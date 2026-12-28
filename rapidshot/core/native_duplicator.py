@@ -31,7 +31,7 @@ from rapidshot._libs.dxgi import (
     DXGI_OUTDUPL_POINTER_POSITION,
     DXGI_OUTDUPL_POINTER_SHAPE_INFO,
 )
-from rapidshot.core.duplicator import Cursor, _duplicator_ids
+from rapidshot.core.duplicator import WAIT_TIMEOUT_MESSAGE, Cursor, _duplicator_ids
 from rapidshot.util.errors import (
     RapidShotConfigError,
     RapidShotDeviceError,
@@ -122,6 +122,9 @@ class NativeDuplicator:
             logger.error(str(error))
             self.last_error = str(error)
             raise error from e
+        # One call for the acquire and all update_frame() reads back; absent
+        # from rapidshot-native 0.5.0 and older.
+        self._poll = getattr(self._native, "poll", None)
         self._drain_log()
         logger.info(
             f"Duplicator initialized for output: {output.devicename} "
@@ -141,6 +144,30 @@ class NativeDuplicator:
         """``CaptureBackend.update_frame``; see ``Duplicator.update_frame``."""
         self.updated = False
         self._frame_acquired = False
+        poll = self._poll
+        if poll is not None:
+            try:
+                state = poll()
+            except _ext().DuplicationError as e:
+                self.texture = None
+                self.last_error = self._native.last_error
+                self._drain_log()
+                raise _translate(e) from e
+            if state is None:
+                # Timed out: healthy, nothing acquired, nothing to log or read.
+                self.texture = None
+                self.last_error = WAIT_TIMEOUT_MESSAGE
+                logger.debug("Frame acquisition timed out.")
+                return True
+            (healthy, self._frame_acquired, self.updated, address,
+             self.last_error, has_notes) = state
+            if has_notes:
+                self._drain_log()
+            self.texture = _texture_from_address(address) if address else None
+            if self._frame_acquired:
+                self._refresh_cursor()
+            return healthy
+        # An extension from before poll(): the same, one property at a time.
         try:
             healthy = self._native.update_frame()
         except _ext().DuplicationError as e:

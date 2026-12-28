@@ -393,7 +393,8 @@ finally:
   it when the consumer wants a full image anyway.
 - **`grab_tiles()`** stages only the candidate tiles off the GPU — 1.51 MiB
   instead of 7.91 on a sparse 1080p frame — and exposes them as read-only views
-  through `frame.tiles`, or as an owned crop through `materialize(rect)`.
+  through `frame.tiles`, or as an owned crop through `materialize(rect)`. When
+  most of the screen changes it switches to one whole-frame copy by itself.
 
 **Why the hint is not the answer.** Desktop Duplication's dirty rectangles say
 which tiles *may* have changed. RapidShot compares those candidate tiles
@@ -1018,7 +1019,7 @@ run, which is a different claim:
 | Cross-adapter **tensor** transfer + CUDA import | `TensorTransfer` on real Optimus, CUDA reading the transferred buffer |
 | Hybrid, capture to YOLO11n detections | All six hybrid paths verified, then timed |
 | HP 324pe, Intel iGPU, 1080p 100 Hz | The exact-change feature: 2,192 cost-matrix windows, a one-hour public-API soak, the frozen release gates |
-| Python 3.9 – 3.14 | CI matrix |
+| Python 3.9 – 3.15 | CI matrix |
 
 **Partly verified, or not at all**
 

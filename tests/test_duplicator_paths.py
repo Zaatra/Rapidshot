@@ -78,8 +78,9 @@ class FakeDuplication:
     def AcquireNextFrame(self, timeout, info_ref, res_ref):
         self.calls.append("AcquireNextFrame")
         if self.acquire is None:
-            raise com_error(DXGI_ERROR_WAIT_TIMEOUT)
-        self.acquire(info_ref._obj)
+            return DXGI_ERROR_WAIT_TIMEOUT
+        # The HRESULT, as the real method returns it: 0 unless scripted.
+        return self.acquire(info_ref._obj) or 0
 
     def ReleaseFrame(self):
         self.calls.append("ReleaseFrame")
@@ -618,7 +619,7 @@ def test_already_released_keeps_the_duplication():
 
 
 def _refuse(info):
-    raise com_error(DXGI_ERROR_INVALID_CALL)
+    return DXGI_ERROR_INVALID_CALL
 
 
 def test_a_run_of_invalid_calls_with_no_frame_held_means_the_duplication_is_lost():
@@ -661,8 +662,8 @@ def test_the_invalid_call_run_must_be_unbroken():
     def acquire(info):
         step = next(steps)
         if step is None:
-            raise com_error(DXGI_ERROR_WAIT_TIMEOUT)
-        step(info)
+            return DXGI_ERROR_WAIT_TIMEOUT
+        return step(info)
 
     duplication.acquire = acquire
     dup = make_duplicator(duplication)
@@ -674,6 +675,42 @@ def test_the_invalid_call_run_must_be_unbroken():
                 dup.update_frame()
 
     assert dup.duplicator is duplication
+
+
+def test_acquire_returns_its_hresult_instead_of_raising():
+    """Declared as comtypes.HRESULT, a timeout raised a COMError that comtypes
+    had looked up error info and formatted a message for: 339 us of CPU per
+    idle call against 129 us. The other methods keep raising."""
+    from rapidshot._libs.dxgi import IDXGIOutputDuplication
+
+    # By position: comtypes 1.1.0, the declared floor, has plain tuples here.
+    restypes = {m[1]: m[0] for m in IDXGIOutputDuplication._methods_}
+    assert restypes["AcquireNextFrame"] is ctypes.c_long
+    assert restypes["ReleaseFrame"] is comtypes.HRESULT
+
+
+def test_a_timeout_raises_nothing_inside_update_frame(monkeypatch):
+    """No COMError is built on the ordinary "nothing new" path."""
+    def refuse(*args):
+        raise AssertionError("a timeout built a COMError")
+
+    monkeypatch.setattr(duplicator_module.comtypes, "COMError",
+                        type("Trap", (Exception,), {"__init__": refuse}))
+    dup = make_duplicator()
+    dup._invalid_call_streak = 2
+
+    assert dup.update_frame() is True
+    assert (dup.updated, dup._frame_acquired, dup._invalid_call_streak) == (False, False, 0)
+    assert dup.last_error == duplicator_module.WAIT_TIMEOUT_MESSAGE
+    assert "0x887a0027" in dup.last_error
+
+
+def test_a_failed_acquire_still_carries_the_com_error_as_its_cause():
+    dup = make_duplicator(FakeDuplication(acquire=lambda info: E_FAIL))
+    with pytest.raises(RapidShotDXGIError) as caught:
+        dup.update_frame()
+    assert isinstance(caught.value.__cause__, comtypes.COMError)
+    assert caught.value.__cause__.args[0] == caught.value.hresult == E_FAIL
 
 
 # --------------------------------------------------------------------------

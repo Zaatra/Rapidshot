@@ -127,6 +127,24 @@ def test_cropped_readback_uses_candidate_boxes_and_holds_immutable_page_snapshot
         assert second.changes.indices == (4, 8)
 
 
+def test_neighbouring_candidate_tiles_are_staged_with_one_copy(pitched_pipeline):
+    camera, desktop, log = pitched_pipeline()
+    with camera.grab_tiles():
+        pass
+    baseline = desktop.image.copy()
+    desktop.image[5, 5, 1] ^= 255
+    desktop.image[200, 200, 2] ^= 255
+    log.clear()
+    camera._duplicator.dirty_rects = [(0, 0, 256, 256)]
+    with camera.grab_tiles() as frame:
+        assert events(log, "copy") == [(0, 0, 256, 256, 0, 0)]
+        assert frame.changes.indices == oracle_tiles(baseline, desktop.image) == (0, 4)
+        np.testing.assert_array_equal(frame.materialize(), desktop.image)
+    cost = camera._last_tile_capture_cost
+    assert cost["gpu_copy_operations"] == 1
+    assert cost["gpu_readback_bytes"] == 256 * 256 * 4
+
+
 def test_idle_differs_from_acquired_identical_without_a_copy(pitched_pipeline):
     camera, desktop, log = pitched_pipeline(script=("frame", "timeout", "frame"))
     crop = (0, 0, 200, 180)
@@ -274,3 +292,77 @@ def test_full_frame_api_exposes_optional_tight_bounds_without_changing_its_lease
         assert second.changes.tight_rectangles == ((127, 129, 128, 130),)
         assert second.changes.rectangles == ((0, 128, 128, 256),)
         np.testing.assert_array_equal(second.pixels, desktop.image)
+
+
+def test_an_idle_tiled_grab_takes_no_lease_slot(pitched_pipeline, monkeypatch):
+    camera, _, _ = pitched_pipeline(script=("frame", "timeout", "timeout"))
+    with camera.grab_tiles():
+        pass
+    taken = []
+    take = camera._tile_lease_slots.take
+    monkeypatch.setattr(camera._tile_lease_slots, "take", lambda: taken.append(1) or take())
+    assert camera.grab_tiles() is None and camera.grab_tiles() is None
+    assert taken == []
+
+
+@pytest.mark.parametrize("stage_call", ["map", "unmap", "copy_bgra_regions"])
+def test_a_failed_tiled_read_returns_its_slot(pitched_pipeline, monkeypatch, stage_call):
+    camera, _, _ = pitched_pipeline(pool_size_frames=2)
+    with camera.grab_tiles():
+        pass
+    free = camera._tile_lease_slots._free
+    failures = []
+
+    def broken(*_args):
+        failures.append(1)
+        raise ValueError("staging failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(FakeStageSurface, stage_call, broken)
+        for _ in range(3):
+            try:
+                assert camera.grab_tiles() is None
+            except Exception as error:
+                assert "slots" not in str(error)
+    assert failures
+    assert camera._tile_lease_slots._free == free
+
+
+def test_lease_slots_return_once_from_any_thread():
+    from threading import Thread
+
+    from rapidshot.changes import _LeaseSlots
+
+    slots = _LeaseSlots(8)
+    releases = [slots.take() for _ in range(8)]
+    assert not slots.has_available()
+    with pytest.raises(PoolExhaustedError):
+        slots.take()
+    threads = [Thread(target=lambda: [release() for release in releases]) for _ in range(6)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert slots._free == 8
+
+
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+def test_a_busy_screen_is_captured_exactly_through_the_public_call(pitched_pipeline, monkeypatch, rotation):
+    from rapidshot.changes import _TiledHistory
+
+    busy = []
+    update_whole = _TiledHistory._update_whole
+    monkeypatch.setattr(_TiledHistory, "_update_whole",
+                        lambda history, *args: busy.append(1) or update_whole(history, *args))
+    camera, desktop, _ = pitched_pipeline(rotation=rotation)
+    rng = np.random.default_rng(rotation)
+    # A rotated output has no usable hints, so every frame is read in full.
+    for step in range(5):
+        desktop.image[...] = rng.integers(0, 256, desktop.image.shape, dtype=np.uint8)
+        with camera.grab_tiles(tight_rectangles=True) as frame:
+            expected = np.rot90(desktop.image, k=-(rotation // 90))
+            np.testing.assert_array_equal(frame.materialize(), expected)
+            assert len(frame.changes.indices) == len(camera._tile_history._rectangles)
+            cost = camera._last_tile_capture_cost
+            assert cost["gpu_readback_bytes"] == cost["history_bytes_written"] == desktop.image.nbytes
+    assert len(busy) == 3
