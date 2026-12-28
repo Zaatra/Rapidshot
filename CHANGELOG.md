@@ -10,6 +10,39 @@ each release can be traced back to the plan it implements.
 
 ## [Unreleased]
 
+### Fixed — a stream ended for good when the display went to sleep
+
+After losing the display, capture tried five times over 11.5 seconds and then
+failed permanently. A display asleep, a locked PC or an unplugged monitor
+outlasts that, so an unattended stream, or a plain `grab()` loop, was dead by the
+time anyone came back. `stop()` also had to sit out the current wait.
+
+- **Capture now suspends and resumes by itself.** When a rebuild fails and
+  Windows says why (display asleep, session locked, sign-in box, monitor gone),
+  the camera keeps looking for as long as it lasts, after 0.25 s, 0.5 s and then
+  once a second. `grab()` returns `None` and a stream delivers nothing meanwhile.
+- **A failure nobody can explain is still bounded:** five attempts, as before.
+  The final error now includes the last cause.
+- **`stop()` interrupts any wait** on the capture thread.
+- **An unplugged monitor is found again** by its device name when it returns.
+  This also applies to a WGC display, which used to be treated as closed.
+- **Nothing stale:** a suspended `policy="latest"` stream drops its waiting frame
+  at once. `drop_oldest` and `block` keep theirs readable until capture
+  recovers. Exact change maps restart from a whole image.
+
+### Added — capture gaps
+
+`camera.suspended_reason` says why capture is waiting. `camera.capture_gaps`
+lists the last 64 interruptions, short rebuilds included, each a
+`rapidshot.CaptureGap` with its reason, start, end and frames dropped.
+`camera.on_capture_gap = fn` is called when capture suspends, recovers or gives
+up. `stream_stats` gains `capture_gaps` and `capture_gap_ms`.
+
+`tests/test_stream_recovery.py` replays sleeps of 30 seconds, 5 minutes and an
+hour, 100 lock and unlock cycles, an unplugged monitor that returns the same,
+resized or rotated, and stopping while suspended. All 31 bugs planted in the new
+code to check these tests were caught.
+
 ### Fixed — a sleeping display was reported as protected content
 
 On a locked PC whose display had gone to sleep, `create()` said "protected

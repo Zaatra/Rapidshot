@@ -26,7 +26,9 @@ until it has seen everything up to there, so a test of continuous capture gives
 the same result on every run.
 
 A model, not a recording. It does not reproduce a driver's own quirks, GPU
-timing, or a frame that mixes two desktop updates.
+timing, or a frame that mixes two desktop updates. One known difference: a real
+new duplicator's first acquire carries no image, and the whole screen follows
+2-13 ms later (measured on a still screen, 2026-12-28); here it comes at once.
 """
 import ctypes
 import threading
@@ -42,9 +44,12 @@ import rapidshot.capture as capture_module  # noqa: E402
 from rapidshot import frame as frame_module  # noqa: E402
 from rapidshot.capture import ScreenCapture  # noqa: E402
 from rapidshot.core.stagesurf import StageSurface  # noqa: E402
+from rapidshot.util.desktop import DesktopState  # noqa: E402
 from rapidshot.util.errors import (  # noqa: E402
+    RapidShotConfigError,
     RapidShotDeviceError,
     RapidShotDXGIError,
+    RapidShotProtectedContentError,
     RapidShotReinitError,
 )
 
@@ -326,7 +331,7 @@ class FakeTimers:
             raise self.close_error
 
 
-def _install(monkeypatch, duplicator, timers, sleep):
+def _install(monkeypatch, duplicator, timers, sleep, wait_or_stop=None, blocked_reason=lambda: None):
     """Put the fakes where capture.py looks, with nothing left from another test."""
     FakeDuplicator.script = ["frame"]
     FakeDuplicator.position = 0
@@ -339,6 +344,16 @@ def _install(monkeypatch, duplicator, timers, sleep):
     monkeypatch.setattr(capture_module, "Duplicator", duplicator)
     monkeypatch.setattr(capture_module, "StageSurface", FakeStageSurface)
     monkeypatch.setattr(capture_module.time, "sleep", sleep)
+
+    def wait(event, seconds):
+        sleep(seconds)
+        return event is not None and event.is_set()
+
+    # Not raising=True: the tests that show an old capture.py failing need it to load.
+    monkeypatch.setattr(capture_module, "_wait_or_stop", wait_or_stop or wait, raising=False)
+    # Whether this PC is locked just now is not part of any test.
+    monkeypatch.setattr(capture_module, "describe_desktop_access",
+                        lambda: DesktopState("Default", "Default", True, blocked_reason()), raising=False)
     timers.install(monkeypatch)
 
 
@@ -400,6 +415,10 @@ class Loss:
     refusals: int
     size: tuple
     rotation: int
+    until: float = 0            # nothing can be duplicated before this
+    reason: str = None          # what Windows says is the matter meanwhile
+    explained_from: float = 0   # and from when it says so
+    unplugged: bool = False
 
 
 class Timeline:
@@ -445,7 +464,17 @@ class Timeline:
     def move_cursor(self, at):
         self._add(CursorMove(at))
 
-    def lose(self, at, error=None, *, refusals=0, size=None, rotation=None):
+    def outage(self, at, until, reason="the display is asleep", *, unexplained_ms=0, unplugged=False,
+               size=None, rotation=None):
+        """Capture is refused from `at` to `until`, for a reason Windows gives.
+
+        It may give it late: a display going to sleep is refused for about four
+        seconds before Windows reports it.
+        """
+        self.lose(at, size=size, rotation=rotation, until=until, reason=None if unplugged else reason,
+                  explained_from=at + unexplained_ms, unplugged=unplugged)
+
+    def lose(self, at, error=None, *, refusals=0, size=None, rotation=None, **outage):
         """Lose the duplication, refusing `refusals` rebuilds before one works.
 
         A new `size` or `rotation` is a mode change: the screen is redrawn.
@@ -454,7 +483,8 @@ class Timeline:
         changed = size is not None or rotation is not None
         width, height = size or (width, height)
         self.rotation = self.rotation if rotation is None else rotation
-        self._add(Loss(at, error or RapidShotReinitError("access lost"), refusals, (width, height), self.rotation))
+        self._add(Loss(at, error or RapidShotReinitError("access lost"), refusals, (width, height),
+                       self.rotation, **outage))
         if changed:
             self._redraw(at, width, height)
 
@@ -473,6 +503,7 @@ class ReplayDuplicator(FakeDuplicator):
     player = None
 
     def __init__(self, output=None, device=None, timeout_ms=10):
+        ReplayDuplicator.player.refuse_during_an_outage()
         super().__init__(output, device, timeout_ms)
         self.dirty_rects = self.move_rects = None
         self._started = False
@@ -514,10 +545,16 @@ class ReplayDuplicator(FakeDuplicator):
 
 class ReplayOutput(FakeOutput):
     player = None
+    connected = True
 
     def update_desc(self):
         super().update_desc()
         self.player.settle()
+
+    def reconnect(self):
+        outage = self.player.outage()
+        self.connected = outage is None or not outage.unplugged
+        return self.connected
 
 
 class Player(FakeTimers):
@@ -531,6 +568,8 @@ class Player(FakeTimers):
         self._next = 0              # the first event no acquire has consumed
         self.caught_up = False
         self._numbers = {}
+        self.waits = []
+        self.refused = 0            # duplicators asked for during an outage
         self.timeline = self.output = self.camera = None
 
     # -- clock -----------------------------------------------------------
@@ -551,6 +590,38 @@ class Player(FakeTimers):
         """time.sleep() in capture code: a rebuild's back-off takes time too."""
         with self._changed:
             self.now += seconds * 1000
+
+    def wait_or_stop(self, event, seconds):
+        """A wait that stop() cuts short. On the capture thread it stays within
+        the time the test has allowed."""
+        if event is None:
+            self.sleep(seconds)
+            return False
+        with self._changed:
+            self.waits.append(seconds)
+            until = self.now + seconds * 1000
+            while not event.is_set():
+                if until <= self.horizon:
+                    self.now = max(self.now, until)
+                    return False
+                self.now = max(self.now, self.horizon)
+                self._pause()
+        return True
+
+    def outage(self):
+        """What makes duplication impossible right now, if anything does."""
+        return next((event for event in self.timeline.events
+                     if isinstance(event, Loss) and event.at <= self.now < event.until), None)
+
+    def blocked_reason(self):
+        outage = self.outage()
+        return outage.reason if outage and self.now >= outage.explained_from else None
+
+    def refuse_during_an_outage(self):
+        if self.outage() is not None:
+            self.refused += 1
+            error = RapidShotConfigError if self.blocked_reason() else RapidShotProtectedContentError
+            raise error("duplication was denied", hresult=-2147024891)
 
     def wait(self, handle, timeout):
         """The capture thread's periodic timer."""
@@ -666,7 +737,8 @@ class Player(FakeTimers):
 def replay(monkeypatch):
     """Returns play(timeline, **camera_kwargs) -> (camera, player)."""
     player = Player()
-    _install(monkeypatch, ReplayDuplicator, player, player.sleep)
+    _install(monkeypatch, ReplayDuplicator, player, player.sleep, player.wait_or_stop,
+             player.blocked_reason)
     monkeypatch.setattr(ReplayDuplicator, "player", player)
     monkeypatch.setattr(frame_module, "_qpc_now", player.qpc)
     monkeypatch.setattr(frame_module, "_qpc_freq", lambda: QPC_PER_MS * 1000)

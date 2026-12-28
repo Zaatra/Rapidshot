@@ -1,8 +1,8 @@
 import time
 import ctypes
 import warnings
-from typing import Tuple, Optional, Union, List, Any
-from threading import Thread, Event, Lock, RLock, current_thread
+from typing import Tuple, Optional, Union, List, Any, Callable
+from threading import Thread, Event, Lock, current_thread
 import comtypes  # type: ignore[import-untyped]
 import numpy as np
 import logging
@@ -26,6 +26,8 @@ from rapidshot.util.errors import ( # Added for Phase 2
     RapidShotProtectedContentError,
     RapidShotSourceClosedError,
 )
+from rapidshot.recovery import CaptureGap, DuplicationLock
+from rapidshot.util.desktop import describe_desktop_access
 from rapidshot.core.device import Device
 from rapidshot.core.output import Output
 from rapidshot.core.stagesurf import StageSurface
@@ -131,12 +133,21 @@ _STREAM_COUNTERS = (
     "consumer_drops",
     "frames_expired",
     "capture_drops",
+    "capture_gaps",
 )
+
+
+def _wait_or_stop(event: Optional[Event], seconds: float) -> bool:
+    """Wait, or until *event* is set, which is what stop() does. True if it was."""
+    if event is None:
+        time.sleep(seconds)
+        return False
+    return event.wait(seconds)
 
 
 def _new_stream_counters() -> dict:
     counters = dict.fromkeys(_STREAM_COUNTERS, 0)
-    counters.update(_age_sum_ms=0.0, _age_count=0, _age_last_ms=None)
+    counters.update(capture_gap_ms=0.0, _age_sum_ms=0.0, _age_count=0, _age_last_ms=None)
     return counters
 
 
@@ -192,6 +203,23 @@ class ScreenCapture:
     #: An abandoned thread still owns its timer handle and the frame queue, so
     #: this is also the point past which stop() stops tidying up after it.
     _stop_join_timeout_s = 10.0
+    #: Seconds between looks while capture is suspended. The last one repeats,
+    #: so it is also the longest a camera takes to notice the desktop is back.
+    _suspend_backoff_seconds = (0.25, 0.5, 1.0)
+    #: Finished gaps kept in :attr:`capture_gaps`.
+    _GAP_HISTORY = 64
+    #: Called with a :class:`~rapidshot.CaptureGap` when capture is suspended,
+    #: when it recovers and when it gives up. It runs on the thread that was
+    #: capturing, so return quickly; an exception is logged and ignored.
+    on_capture_gap: Optional[Callable[[CaptureGap], None]] = None
+    # Class-level, for the test doubles built with object.__new__.
+    _last_recovery_reason: Optional[str] = None
+    _suspended_reason: Optional[str] = None
+    _suspend_polls = 0
+    _gap_started_qpc: Optional[int] = None
+    _gap_reason: Optional[str] = None
+    _gap_suspended = False
+    _gap_frames_dropped = 0
 
     #: What ``__init__`` sets for a camera built straight from an output.
     #: Class-level as well so an instance assembled without ``__init__`` -- as
@@ -341,7 +369,7 @@ class ScreenCapture:
         # AcquireNextFrame on one duplication (DXGI_ERROR_INVALID_CALL), or
         # have a rebuild null the context mid-copy. Re-entrant because a grab
         # can trigger a rebuild on the same thread.
-        self._duplication_lock = RLock()
+        self._duplication_lock = DuplicationLock()
         self._stop_capture_event = Event() 
         self._frame_available_event = Event() 
         
@@ -574,6 +602,8 @@ class ScreenCapture:
         logger.error(f"Capture source closed: {error}")
         self._last_capture_error_message = str(error)
         self._capture_permanently_failed = True
+        self._open_gap()
+        self._close_gap("failed", str(error))
 
     def _initialize_resources(self, is_reinit=False) -> bool:
         """
@@ -589,7 +619,12 @@ class ScreenCapture:
         via ``_needs_reinit``, and ``_on_output_change`` holds the duplication
         lock -- but it is not a constraint the code states anywhere else.
         """
-        logger.info(f"{'Re-initializing' if is_reinit else 'Initializing'} capture resources...")
+        # While suspended this runs every second for as long as it takes, and a
+        # refusal is the expected answer rather than an error.
+        waiting = self._suspended_reason is not None
+        logger.log(logging.DEBUG if waiting else logging.INFO,
+                   f"{'Re-initializing' if is_reinit else 'Initializing'} capture resources...")
+        frames_dropped = 0
         
         # 1. Clean up existing resources (if any)
         if hasattr(self, '_duplicator') and self._duplicator:
@@ -624,13 +659,17 @@ class ScreenCapture:
                 # A pragmatic approach for now: if re-init, we trust the existing self._device, self._output
                 # have been externally managed/updated or are somehow still valid for re-creating Duplicator.
                 # This is a known simplification.
+                if not self._reconnect_output():
+                    raise RapidShotError(self._disconnected_reason())
                 self._output.update_desc() # Try to update the existing output object
                 self.width, self.height = self._output.resolution
                 logger.info(f"Output description updated. New resolution: {self.width}x{self.height}")
 
             except Exception as e:
-                logger.error(f"Failed to re-acquire/update device/output during re-initialization: {e}")
+                logger.log(logging.DEBUG if waiting else logging.ERROR,
+                           f"Failed to re-acquire/update device/output during re-initialization: {e}")
                 self._is_initialized = False
+                self._init_error = e
                 return False
 
         try:
@@ -685,7 +724,7 @@ class ScreenCapture:
                 # ever set. So it never ran: frames from before the display
                 # change stayed queued, and get_latest_frame() handed them out
                 # as though they were current.
-                self._drain_frame_queue()
+                frames_dropped = self._drain_frame_queue()
                 logger.debug("Destroying existing memory pool before re-initialization.")
                 self.memory_pool.destroy_pool()
             
@@ -712,11 +751,14 @@ class ScreenCapture:
                 logger.info(
                     f"Capture recovered (generation {self._generation}, "
                     f"reason: {self._last_recovery_reason or 'unspecified'})")
+                self._gap_frames_dropped += frames_dropped
+                self._recovered()
             logger.info("Capture resources successfully initialized.")
             return True
 
         except (RapidShotConfigError, RapidShotDeviceError, RapidShotDXGIError, RapidShotError) as e:
-            logger.error(f"Failed to {'re-initialize' if is_reinit else 'initialize'} resources: {e}")
+            logger.log(logging.DEBUG if waiting else logging.ERROR,
+                       f"Failed to {'re-initialize' if is_reinit else 'initialize'} resources: {e}")
             self._is_initialized = False
             if isinstance(e, RapidShotSourceClosedError):
                 self._source_closed(e)
@@ -736,37 +778,153 @@ class ScreenCapture:
 
     def _attempt_reinitialization(self) -> bool:
         """
-        Attempts to re-initialize capture resources after a recoverable error.
-        Manages retries and backoff periods.
+        Waits, then tries once to rebuild the capture resources.
+
+        There are two reasons for a rebuild to fail, and they are treated
+        differently. When Windows says why capture is impossible for now -- the
+        display is asleep, the session locked, the monitor unplugged -- the
+        camera suspends: it keeps looking, at most a second apart, for as long
+        as that lasts. A failure with no such explanation is counted, and after
+        ``_max_reinit_attempts`` of them capture has failed for good.
         """
         if self._capture_permanently_failed:
             logger.warning("Re-initialization attempt skipped: Capture is permanently failed.")
             return False
 
-        self._reinit_attempts += 1
-        logger.warning(f"Re-initialization attempt {self._reinit_attempts} of {self._max_reinit_attempts} scheduled.")
-        # No "attempts exceeded" check here: the failure of the last permitted
-        # attempt marks capture permanently failed below, and that is tested
-        # first, so the count can never pass the maximum on this path.
-
-        backoff_idx = min(self._reinit_attempts - 1, len(self._reinit_backoff_seconds) - 1)
-        wait_time = self._reinit_backoff_seconds[backoff_idx]
-        logger.info(f"Waiting for {wait_time:.1f} seconds before re-initialization attempt...")
-        time.sleep(wait_time)
-
-        logger.info(f"Attempting re-initialization (attempt {self._reinit_attempts}/{self._max_reinit_attempts})...")
-        if self._initialize_resources(is_reinit=True):
-            logger.info("Re-initialization successful.")
-            self._needs_reinit = False # Clear the flag as we succeeded
-            return True
+        if self._suspended_reason is not None:
+            waits = self._suspend_backoff_seconds
+            wait_time = waits[min(self._suspend_polls, len(waits) - 1)]
+            self._suspend_polls += 1
         else:
-            logger.warning(f"Re-initialization attempt {self._reinit_attempts} failed.")
-            # If this was the last attempt, mark as permanently failed
-            if self._reinit_attempts == self._max_reinit_attempts:
-                self._capture_permanently_failed = True
-                self._last_capture_error_message = f"Re-initialization failed after {self._max_reinit_attempts} attempts."
-                logger.error(self._last_capture_error_message)
+            waits = self._reinit_backoff_seconds
+            wait_time = waits[min(self._reinit_attempts, len(waits) - 1)]
+            logger.warning(
+                f"Re-initialization attempt {self._reinit_attempts + 1} of "
+                f"{self._max_reinit_attempts} in {wait_time:.1f} seconds.")
+        if self._pause(wait_time):
+            return False  # stop() was called; nothing was tried
+
+        if self._initialize_resources(is_reinit=True):
+            return True
+        if self._capture_permanently_failed:
+            return False  # The source closed
+
+        reason = self._unavailable_reason()
+        if reason is not None:
+            self._suspend(reason)
             return False
+
+        # Unexplained. Also the state of a display that is going to sleep, for
+        # the seconds before Windows says so, and the budget outlasts those.
+        self._suspended_reason = None
+        self._reinit_attempts += 1
+        logger.warning(f"Re-initialization attempt {self._reinit_attempts} failed.")
+        if self._reinit_attempts >= self._max_reinit_attempts:
+            self._capture_permanently_failed = True
+            self._last_capture_error_message = (
+                f"Re-initialization failed after {self._max_reinit_attempts} attempts: "
+                f"{self._init_error}")
+            logger.error(self._last_capture_error_message)
+            self._close_gap("failed", self._last_capture_error_message)
+        return False
+
+    def _pause(self, seconds: float) -> bool:
+        """Wait. True if stop() cut it short, which it can on the capture thread."""
+        on_capture_thread = current_thread() is getattr(self, "_capture_thread", None)
+        return _wait_or_stop(self._stop_capture_event if on_capture_thread else None, seconds)
+
+    def _reconnect_output(self) -> bool:
+        """Find the display again. True for a source that is not a display."""
+        reconnect = getattr(self._output, "reconnect", None)
+        return True if reconnect is None else reconnect()
+
+    def _disconnected_reason(self) -> str:
+        return f"the display {getattr(self._output, 'devicename', '')} is disconnected"
+
+    def _unavailable_reason(self) -> Optional[str]:
+        """Why nothing could be captured at the moment, if Windows can say."""
+        if not getattr(self._output, "connected", True):
+            return self._disconnected_reason()
+        return describe_desktop_access().blocked_reason
+
+    def _rebuild_if_unavailable(self) -> None:
+        """After an acquire was refused: the desktop may be why, and a rebuild
+        is then what brings capture back."""
+        reason = self._unavailable_reason()
+        if reason is not None:
+            self._note_recovery_needed(reason)
+
+    def _suspend_if_unavailable(self) -> bool:
+        reason = self._unavailable_reason()
+        if reason is None:
+            return False
+        self._note_recovery_needed("output change")
+        self._suspend(reason)
+        return True
+
+    def _suspend(self, reason: str) -> None:
+        """Wait for the desktop to come back instead of counting failures."""
+        if self._suspended_reason is None:
+            self._suspend_polls = 0
+        self._suspended_reason = reason
+        self._reinit_attempts = 0
+        self._last_capture_error_message = f"Capture is suspended: {reason}"
+        if self._gap_suspended:
+            return  # Already announced; only the reason may have changed
+        self._gap_suspended = True
+        logger.warning(f"{self._last_capture_error_message} It resumes by itself.")
+        if self.is_capturing and self._queue_policy == "latest":
+            # What waits there is no longer what the screen shows. The ordered
+            # policies keep theirs: those frames did happen.
+            self._gap_frames_dropped += self._drain_frame_queue()
+        self._open_gap()
+        self._report_gap("suspended", reason, None)
+
+    def _recovered(self) -> None:
+        """Capture works again: forget the outage and report it."""
+        reason = self._suspended_reason or self._gap_reason
+        # The quiet spell was the outage, not a still screen.
+        self._last_frame_time = None
+        self._close_gap("recovered", reason or self._last_recovery_reason or "unspecified")
+
+    def _open_gap(self) -> None:
+        if self._gap_started_qpc is None:
+            from rapidshot.frame import _qpc_now
+            self._gap_started_qpc = _qpc_now()
+
+    def _close_gap(self, state: str, reason: str) -> None:
+        self._suspended_reason = None
+        if self._gap_started_qpc is None:
+            return
+        from rapidshot.frame import _qpc_now
+        gap = self._report_gap(state, reason, _qpc_now())
+        history = self.__dict__.setdefault(
+            "_capture_gaps", collections.deque(maxlen=self._GAP_HISTORY))
+        with self._capture_lock:
+            history.append(gap)
+            counters = self._stream_counter_state()
+            counters["capture_gaps"] += 1
+            counters["capture_gap_ms"] += gap.duration_ms
+        self._gap_started_qpc = None
+        self._gap_reason = None
+        self._gap_suspended = False
+        self._gap_frames_dropped = 0
+
+    def _report_gap(self, state: str, reason: str, ended_qpc: Optional[int]) -> CaptureGap:
+        """Describe the current gap, and queue the user's callback for it."""
+        from rapidshot.frame import _qpc_freq
+        started = self._gap_started_qpc
+        if state == "suspended":
+            self._gap_reason = reason
+        gap = CaptureGap(
+            state=state, reason=reason, started_qpc=started, ended_qpc=ended_qpc,
+            duration_ms=None if ended_qpc is None else (ended_qpc - started) * 1000.0 / _qpc_freq(),
+            suspended=self._gap_suspended, frames_dropped=self._gap_frames_dropped,
+            generation=self._generation)
+        callback = self.on_capture_gap
+        if callback is not None:
+            self._dup_lock().pending.append((callback, gap))
+        return gap
 
     def region_to_memory_region(self, region: Tuple[int, int, int, int], rotation_angle: int, output: Output):
         """
@@ -1292,14 +1450,14 @@ class ScreenCapture:
                 clipped.append((nl - left, nt - top, nr - left, nb - top))
         return clipped
 
-    def _dup_lock(self) -> RLock:
+    def _dup_lock(self) -> DuplicationLock:
         """The duplication lock, created on first use if __init__ did not run.
 
         Test doubles are built with object.__new__ and never see __init__.
         """
         lock = self.__dict__.get("_duplication_lock")
         if lock is None:
-            lock = self._duplication_lock = RLock()
+            lock = self._duplication_lock = DuplicationLock()
         return lock
 
     def _refuse_while_capturing(self, caller: str) -> None:
@@ -1401,6 +1559,7 @@ class ScreenCapture:
         except RapidShotProtectedContentError as e:
             logger.error(f"Protected content blocks capture: {e}")
             self._last_capture_error_message = str(e)
+            self._rebuild_if_unavailable()
             return None
         except (RapidShotReinitError, RapidShotDeviceError) as e:
             logger.warning(f"grab_frame(): {e}. Flagging for re-initialization.")
@@ -1411,6 +1570,7 @@ class ScreenCapture:
             return None
         except RapidShotError as e:
             logger.error(f"grab_frame(): {e}")
+            self._rebuild_if_unavailable()
             return None
 
         if not self._duplicator.updated:
@@ -1563,6 +1723,28 @@ class ScreenCapture:
         """Record why a rebuild was scheduled. Does not itself rebuild."""
         self._last_recovery_reason = reason
         self._needs_reinit = True
+        self._open_gap()
+
+    @property
+    def suspended_reason(self) -> Optional[str]:
+        """Why capture is waiting for the desktop to come back, or None if it is not.
+
+        Set while the display is asleep, the session locked or the monitor
+        unplugged. ``grab()`` returns None and a stream delivers nothing until
+        then; both carry on by themselves.
+        """
+        return self._suspended_reason
+
+    @property
+    def capture_gaps(self) -> Tuple[CaptureGap, ...]:
+        """The last 64 finished stretches the camera could not capture, oldest first.
+
+        Every rebuild after a loss is one, however short. Set
+        :attr:`on_capture_gap` to be told as they happen, and see
+        :attr:`stream_stats` for totals.
+        """
+        with self._capture_lock:
+            return tuple(self.__dict__.get("_capture_gaps", ()))
 
     def grab_cursor(self):
         """
@@ -1793,6 +1975,7 @@ class ScreenCapture:
             # Access lost / device reset: rebuild, then let the caller retry.
             logger.warning(f"shot(): {e}. Rebuilding capture resources.")
             self._last_capture_error_message = str(e)
+            self._open_gap()
             self._on_output_change()
             return False
         except RapidShotSourceClosedError as e:
@@ -2010,10 +2193,11 @@ class ScreenCapture:
 
             if self._needs_reinit:
                 if not self._attempt_reinitialization():
-                    logger.error(
-                        "Re-initialization failed, current grab cannot proceed. "
-                        f"Permanent failure: {self._capture_permanently_failed}"
-                    )
+                    if self._suspended_reason is None:
+                        logger.error(
+                            "Re-initialization failed, current grab cannot proceed. "
+                            f"Permanent failure: {self._capture_permanently_failed}"
+                        )
                     return None
 
             if not self._is_initialized or self._duplicator is None:
@@ -2068,11 +2252,13 @@ class ScreenCapture:
                 self._last_capture_error_message = str(e)
                 if self._duplicator._frame_acquired:
                     self._duplicator.release_frame()
+                self._rebuild_if_unavailable()
                 return None
             except RapidShotDXGIError as e:
                 logger.error(f"DXGI error during update_frame: {e}")
                 if self._duplicator._frame_acquired:
                     self._duplicator.release_frame()
+                self._rebuild_if_unavailable()
                 return None
             except RapidShotSourceClosedError as e:
                 self._source_closed(e)
@@ -2081,6 +2267,7 @@ class ScreenCapture:
                 logger.error(f"RapidShot error during update_frame: {e}")
                 if self._duplicator._frame_acquired:
                     self._duplicator.release_frame()
+                self._rebuild_if_unavailable()
                 return None
 
             now = time.perf_counter()
@@ -2283,6 +2470,10 @@ class ScreenCapture:
         self._display_color_flip_since = None
 
         try:
+            if not self._reconnect_output():
+                self._note_recovery_needed("display disconnected")
+                self._suspend(self._disconnected_reason())
+                return False
             self._output.update_desc()
         except RapidShotSourceClosedError as e:
             # A window source that closed: nothing to rebuild against.
@@ -2340,8 +2531,11 @@ class ScreenCapture:
                     f"Duplication rebuilt after output change "
                     f"(attempt {attempt + 1}, resolution {self.width}x{self.height})."
                 )
+                self._recovered()
                 return True
             except RapidShotProtectedContentError as e:
+                if self._suspend_if_unavailable():
+                    return False
                 # Retrying cannot help while the protected surface is on screen.
                 logger.error(f"Cannot rebuild duplication: {e}")
                 self._last_capture_error_message = str(e)
@@ -2350,6 +2544,8 @@ class ScreenCapture:
                 self._source_closed(e)
                 return False
             except (comtypes.COMError, RapidShotError) as e:
+                if self._suspend_if_unavailable():
+                    return False
                 # DXGI commonly reports UNSUPPORTED/ACCESS_DENIED for a short
                 # window while the mode switch is in flight. Back off instead of
                 # busy-waiting, and give up rather than hang if it persists.
@@ -2920,6 +3116,11 @@ class ScreenCapture:
           instead of delivering separately -- frames the capture never saw,
           because it was held back (``policy="block"``) or slower than the
           screen. From DXGI's ``AccumulatedFrames`` or WGC's skipped count.
+        - ``capture_gaps``, ``capture_gap_ms``: how many times capture was
+          interrupted, and for how long in all: by a mode change, a sleeping
+          display, an unplugged monitor. A gap counts once it is over. What the
+          screen showed meanwhile was never seen, so it is in no other counter.
+          See :attr:`capture_gaps`.
         - ``age_ms_last``, ``age_ms_mean``: how old handed-out frames' pixels
           were when they were taken, from Windows' present time; None until
           one has been. On a still screen this grows with the time since the
@@ -3020,10 +3221,10 @@ class ScreenCapture:
                     self._frame_available_event.set()
                 
                 elif self._needs_reinit: # _grab returned None and might have set _needs_reinit
-                    logger.info("Continuous mode: Grab failed, re-initialization pending or in progress.")
-                    # Optional: Short sleep before next attempt if re-init is happening via _grab
-                    time.sleep(0.1) # Avoid tight loop if _grab keeps failing due to re-init
-                    continue # Try again, _grab will attempt re-init
+                    if self._suspended_reason is None:
+                        logger.info("Continuous mode: Grab failed, re-initialization pending or in progress.")
+                        self._pause(0.1)
+                    continue  # _grab waits, then tries again
 
                 if (grab_result is None and self._max_age_ms is not None
                         and self._last_grab_unchanged):
@@ -3120,6 +3321,9 @@ class ScreenCapture:
                 logger.error(f"Error in capture thread: {e}\n{traceback.format_exc()}")
                 self._last_capture_error_message = f"Runtime error in capture thread: {str(e)}"
                 self._capture_permanently_failed = True # Assume critical error
+                with self._dup_lock():  # Reported when it is released
+                    self._open_gap()
+                    self._close_gap("failed", self._last_capture_error_message)
                 self._stop_capture_event.set() 
                 capture_error = e
                 
@@ -3154,8 +3358,9 @@ class ScreenCapture:
         if get_stream is not None:
             get_stream().synchronize()
 
-    def _drain_frame_queue(self) -> None:
-        """Return every queued frame to its pool and empty the queue.
+    def _drain_frame_queue(self) -> int:
+        """Return every queued frame to its pool, empty the queue, and say how
+        many there were.
 
         Call this before destroying the pool those buffers came from: a
         wrapper outliving its pool releases into a dead one, which refuses the
@@ -3167,7 +3372,7 @@ class ScreenCapture:
         queue = getattr(self, "_pooled_frames_deque", None)
         if queue is None:
             self._last_dup_source = None
-            return
+            return 0
 
         with self._capture_lock:
             # Copy then clear under the lock; the pool check-ins happen outside
@@ -3179,6 +3384,7 @@ class ScreenCapture:
         for frame in stale_frames:
             self._discard_frame(frame)
         self._frame_available_event.clear()
+        return len(stale_frames)
 
     @staticmethod
     def _discard_frame(frame) -> None:

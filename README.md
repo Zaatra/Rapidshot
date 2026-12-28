@@ -310,6 +310,23 @@ keeps the reasons apart: `stale_frames_replaced`, `consumer_drops`,
 `frames_expired`, and `capture_drops` (screen updates Windows merged into a
 later frame), plus the age of the frames handed out.
 
+**Capture outlasts a sleeping display.** While the display is asleep, the PC
+locked or the monitor unplugged, Windows refuses capture. The camera then waits,
+looking about once a second, and carries on by itself with a fresh image.
+`stop()` works at any time. To know what was missed:
+
+```python
+def report(gap):                    # a rapidshot.CaptureGap
+    print(gap.state, gap.reason, gap.duration_ms)
+
+camera.on_capture_gap = report      # "suspended", then "recovered" (or "failed")
+print(camera.suspended_reason)      # why it is waiting now, or None
+print(camera.capture_gaps)          # the last 64 that are over
+```
+
+The callback runs on the capturing thread, so return quickly. A failure Windows
+gives no reason for still ends capture after five attempts.
+
 **`policy="latest"` is the default since 2.8**, because it is what anything
 live wants. It stops a slow consumer from paying for frames it will never
 use, and a paused one from waking up to a backlog. `video_mode=True` keeps
@@ -1273,6 +1290,7 @@ From a shell, `rapidshot diagnose` prints the same report.
 | `DXGI_ERROR_UNSUPPORTED` on every adapter of a laptop | Python is running on the discrete GPU of a muxless laptop; the error names the setting. See [Hybrid GPU laptops](#hybrid-gpu-laptops). |
 | `RapidShotProtectedContentError` | HDCP/DRM content; the OS blanks the region. |
 | Capture stops after a resolution change | Handled automatically; see `on_output_change`. |
+| No frames while the display is asleep, locked or unplugged | Capture is suspended and resumes by itself. `camera.suspended_reason` says why. |
 | Nothing captures at all | No desktop session (a CI runner, a service, an RDP session with no console). |
 | `SoftwareGpuWarning`, or `GpuConverter` slow and every core busy | No GPU (a VM without passthrough, a server): the GPU path is emulated on the CPU. Use `grab()`, with `to_nchw()` for a tensor. See [Known limitations](#known-limitations). |
 | A Media Foundation encoder (FFmpeg's `h264_mf`) fails to open after `import rapidshot` | `comtypes` makes the importing thread a single-threaded COM apartment, which Media Foundation refuses ("COM must not be in STA mode"). Set `sys.coinit_flags = 0` before the first import, or run the encoder on a thread of its own. |

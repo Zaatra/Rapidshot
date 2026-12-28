@@ -231,8 +231,8 @@ def test_a_frame_from_before_a_long_rebuild_is_too_old(replay):  # noqa: F811
     player.start(policy="drop_oldest", max_age_ms=25)
     player.play_to(29)
     assert waiting(camera) == 3
-    player.play_to(100)
-    assert player.now > 1000, "two refused rebuilds are two back-off waits"
+    player.play_to(4000)
+    assert player.waits == [0.1, 0.5, 0.1, 1.0, 0.1, 2.0], "each refused rebuild waits longer"
     # The queue belonged to the lost duplication. What is there now is the
     # rebuilt one's first frame: the screen as it is after the wait.
     assert waiting(camera) == 1

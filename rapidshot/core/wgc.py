@@ -134,6 +134,13 @@ class WgcMonitorGeometry:
     def hmonitor(self) -> int:
         return _handle(self.output.hmonitor)
 
+    def reconnect(self) -> bool:
+        return self.output.reconnect()
+
+    @property
+    def connected(self) -> bool:
+        return self.output.connected
+
     def update_desc(self) -> None:
         self.output.update_desc()
         self._size = tuple(_require().wgc_item_size(monitor=self.hmonitor))
@@ -353,6 +360,9 @@ class WgcBackend:
                 f"{self.geometry} changed size to {result['width']}x{result['height']}; "
                 "rebuilding the capture at the new size.")
         if status == "closed":
+            if isinstance(self.geometry, WgcMonitorGeometry):
+                # A display that was unplugged can come back; a window cannot.
+                raise RapidShotReinitError(f"{self.geometry} was disconnected.")
             raise RapidShotSourceClosedError(f"{self.geometry} was closed.")
 
         self.texture = _texture_from_address(result["texture"])

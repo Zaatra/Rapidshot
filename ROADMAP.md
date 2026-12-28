@@ -634,6 +634,14 @@ refused 26 s later as the display went to sleep, 4 s *before* Windows reported
 it off, and came back on sign-in. The diagnosis now also asks whether the
 session is locked and the display off.
 
+**And a stream did not survive it** until the same day. Five rebuilds over
+11.5 s, then permanent failure: replayed, every stream was dead 12.1 s into an
+outage of any length. A refusal Windows can explain now suspends capture until
+it is over; an unexplained one keeps the five attempts, which outlast the 4 s
+above. Two facts behind the design: a D3D11 device made before the outage works
+with a newly enumerated output, and a new duplicator's first acquire carries no
+image, the whole screen following 2-13 ms later.
+
 **Change-gated inference saves exactly the fraction of frames that are
 byte-identical, and nothing more.** Measured 2026-11-26 with the verified
 YOLOX-S CPU detector over three *recorded* application traces: spreadsheet

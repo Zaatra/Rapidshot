@@ -1,9 +1,11 @@
 import ctypes
 import logging
 from typing import Tuple
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import comtypes  # type: ignore[import-untyped]
 from rapidshot._libs.d3d11 import *
 from rapidshot._libs.dxgi import *
+from rapidshot.util.io import enum_dxgi_adapters, enum_dxgi_outputs
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +74,8 @@ class Output:
     output: ctypes.POINTER(IDXGIOutput1)
     rotation_mapping: tuple = (0, 0, 90, 180, 270)
     desc: DXGI_OUTPUT_DESC = None
+    #: False once reconnect() has looked for this display and not found it.
+    connected: bool = field(default=True, compare=False)
 
     def __post_init__(self):
         _ensure_process_dpi_awareness()
@@ -82,6 +86,28 @@ class Output:
         if self.desc is None:
             self.desc = DXGI_OUTPUT_DESC()
         self.output.GetDesc(ctypes.byref(self.desc))
+
+    def reconnect(self) -> bool:
+        """Look this display up again, by device name. False if it is not there.
+
+        A DXGI output describes the desktop as it was when it was enumerated.
+        One held across a monitor being unplugged and plugged back in goes on
+        describing the old one, so recovery asks a new factory.
+        """
+        try:
+            for adapter in enum_dxgi_adapters():
+                for candidate in enum_dxgi_outputs(adapter):
+                    desc = DXGI_OUTPUT_DESC()
+                    candidate.GetDesc(ctypes.byref(desc))
+                    if desc.DeviceName == self.devicename and desc.AttachedToDesktop:
+                        self.output, self.desc, self.connected = candidate, desc, True
+                        return True
+        except (comtypes.COMError, OSError) as e:
+            # Not knowing is not the same as not there: keep what we have.
+            logger.warning(f"Could not enumerate displays to find {self.devicename}: {e}")
+            return True
+        self.connected = False
+        return False
 
     @property
     def hmonitor(self) -> wintypes.HMONITOR:
