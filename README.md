@@ -496,8 +496,8 @@ for streaming whole frames and comparing them
 #### Several consumers of one capture
 
 `camera.add_reader()` gives each consumer its own place in the same stream: its
-own policy, `max_age_ms`, statistics, and maps relative to the last frame *it*
-finished. The screen is captured once, and the pixels are shared, not copied.
+own region, `max_rate`, policy, `max_age_ms`, statistics, and maps relative to
+the last frame *it* finished. The screen is captured once for all of them.
 
 ```python
 import threading
@@ -505,7 +505,7 @@ import rapidshot
 
 camera = rapidshot.create(output_color="BGRA")
 camera.start(tiles=True)
-ocr = camera.add_reader()                                        # newest only
+ocr = camera.add_reader(region=(0, 0, 600, 300), max_rate=5)     # newest only
 log = camera.add_reader(policy="block", max_buffer_len=30)       # every frame
 
 def read_text():
@@ -525,6 +525,15 @@ def record():
 for job in (read_text, record):
     threading.Thread(target=job).start()
 ```
+
+**A reader with a `region` is given a frame only when something in it changed.**
+Its tiles and rectangles are counted from the region's own corner, as with
+`grab_tiles(region=...)`. On a 1080p Intel desktop a region cost 0.2-0.3 ms
+of pixel age (`benchmarks/reader-regions-2026-12-28.json`).
+
+**`max_rate` limits frames a second.** With `"latest"` you get the newest frame
+each time the next one is allowed. `"drop_oldest"` and `"block"` queue at most
+that many. The last change before the screen goes still always arrives.
 
 **A slow, failing or stopped reader does not hold up the others.** Three stalled
 readers changed a fourth's 95th-percentile pixel age by no more than it varies

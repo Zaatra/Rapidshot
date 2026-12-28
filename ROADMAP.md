@@ -3757,8 +3757,39 @@ bundle = group.capture(target_time=qpc, tolerance_us=1500)
 > | *today: 4 threads comparing copies of a frame stream* | 11.89 ms | 11.21 ms |
 >
 > Runs of one row differ by up to 0.9 ms, so the dense +9% with three more
-> readers is not established either way. **Not done:** a region and `max_rate`
-> per reader, which the 2.10 plan also asks for, and `async`.
+> readers is not established either way.
+>
+> **A region and `max_rate` per reader: built 2026-12-28.** With this the CPU
+> side of 2.10's subscriptions is complete: any number of regions, each with its
+> own rate, policy and freshness, and one acquisition per frame. Settled on the
+> way:
+>
+> - **A region has its own tile grid**, so the same consumer works on
+>   `grab_tiles(region=...)` and on a stream. The price is comparing: a captured
+>   tile that changed proves nothing about the part of it inside the region.
+> - **No change in the region, no frame.** Decided twice: cheaply per captured
+>   tile on the capture thread, so nobody is woken, and exactly on the reader's.
+> - **`max_rate` limits hand-outs for `"latest"` and queue entries for the
+>   ordered policies.** Limiting hand-outs of a `"block"` reader would have
+>   slowed capture to its rate, for everyone.
+> - **An expired frame that is still the newest is withheld, not dropped.** A
+>   `"block"` reader can stall capture past another reader's `max_age_ms`; that
+>   reader would otherwise miss the change until the region changed again.
+>
+> Live on Machine A, six readers (four with a region, two with a rate), both
+> duplicators, sparse and dense: 6,801 maps checked against a full comparison of
+> the region alone, none wrong. Limits of 20 and 30 a second gave 19.9-20.0 and
+> 29.9-30.0. `benchmarks/stream_readers.py`, 1080p, pixel age p50 / p95, median
+> of three runs:
+>
+> | Measured reader | Sparse | Dense |
+> | --- | --- | --- |
+> | whole screen, alone | 0.86 / 1.42 ms | 4.21 / 5.44 ms |
+> | whole screen, with 3 readers of regions | 1.05 / 1.80 ms | 4.47 / 5.73 ms |
+> | a region of nearly the whole screen, off the grid | 1.06 / 1.63 ms | 4.42 / 5.67 ms |
+>
+> So regions cost 0.2-0.3 ms at the median; unlike whole-screen readers, each
+> has comparing of its own to do. **Not done:** `async`, full-screen 4K.
 
 > **This was numbered 2.9 until 2026-11-26.** 2.9 went to § 7.4b's exact change
 > detection instead, which was ready and measured first. Nothing in this

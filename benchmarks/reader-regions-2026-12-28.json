@@ -1,0 +1,188 @@
+{
+ "python": "3.13.14",
+ "numpy": "2.5.5",
+ "processor": "Intel64 Family 6 Model 198 Stepping 2, GenuineIntel",
+ "seconds": 3.0,
+ "results": [
+  {
+   "captured": 151,
+   "read": 151,
+   "cpu_ms_per_frame": 0.31043046357615894,
+   "held_mb": 72.91015625,
+   "age_ms_p50": 0.804,
+   "age_ms_p95": 1.31985,
+   "company": "alone",
+   "content": "sparse"
+  },
+  {
+   "captured": 153,
+   "read": 153,
+   "cpu_ms_per_frame": 0.4084967320261438,
+   "held_mb": 74.609375,
+   "age_ms_p50": 1.0508,
+   "age_ms_p95": 1.7408800000000002,
+   "company": "3 regions",
+   "content": "sparse"
+  },
+  {
+   "captured": 153,
+   "read": 153,
+   "cpu_ms_per_frame": 0.7148692810457516,
+   "held_mb": 74.265625,
+   "age_ms_p50": 1.0871,
+   "age_ms_p95": 1.48302,
+   "company": "a region",
+   "content": "sparse"
+  },
+  {
+   "captured": 148,
+   "read": 148,
+   "cpu_ms_per_frame": 1.0557432432432432,
+   "held_mb": 74.71875,
+   "age_ms_p50": 1.1380499999999998,
+   "age_ms_p95": 1.796845,
+   "company": "3 regions",
+   "content": "sparse"
+  },
+  {
+   "captured": 158,
+   "read": 158,
+   "cpu_ms_per_frame": 0.7911392405063291,
+   "held_mb": 73.24609375,
+   "age_ms_p50": 1.00355,
+   "age_ms_p95": 1.908355000000001,
+   "company": "a region",
+   "content": "sparse"
+  },
+  {
+   "captured": 157,
+   "read": 157,
+   "cpu_ms_per_frame": 0.5971337579617835,
+   "held_mb": 72.23046875,
+   "age_ms_p50": 0.861,
+   "age_ms_p95": 1.4241799999999998,
+   "company": "alone",
+   "content": "sparse"
+  },
+  {
+   "captured": 159,
+   "read": 159,
+   "cpu_ms_per_frame": 0.6878930817610063,
+   "held_mb": 72.62109375,
+   "age_ms_p50": 1.0640999999999998,
+   "age_ms_p95": 1.6253499999999999,
+   "company": "a region",
+   "content": "sparse"
+  },
+  {
+   "captured": 147,
+   "read": 147,
+   "cpu_ms_per_frame": 0.5314625850340136,
+   "held_mb": 73.19921875,
+   "age_ms_p50": 0.9102,
+   "age_ms_p95": 2.131129999999998,
+   "company": "alone",
+   "content": "sparse"
+  },
+  {
+   "captured": 153,
+   "read": 153,
+   "cpu_ms_per_frame": 1.4297385620915033,
+   "held_mb": 74.5,
+   "age_ms_p50": 1.0399999999999998,
+   "age_ms_p95": 1.8129200000000008,
+   "company": "3 regions",
+   "content": "sparse"
+  },
+  {
+   "captured": 140,
+   "read": 140,
+   "cpu_ms_per_frame": 1.6741071428571428,
+   "held_mb": 81.08203125,
+   "age_ms_p50": 4.2124,
+   "age_ms_p95": 5.643109999999999,
+   "company": "alone",
+   "content": "dense"
+  },
+  {
+   "captured": 134,
+   "read": 134,
+   "cpu_ms_per_frame": 1.632462686567164,
+   "held_mb": 82.48046875,
+   "age_ms_p50": 4.50595,
+   "age_ms_p95": 5.734474999999999,
+   "company": "3 regions",
+   "content": "dense"
+  },
+  {
+   "captured": 143,
+   "read": 143,
+   "cpu_ms_per_frame": 2.1853146853146854,
+   "held_mb": 81.3828125,
+   "age_ms_p50": 4.649699999999999,
+   "age_ms_p95": 6.0631900000000005,
+   "company": "a region",
+   "content": "dense"
+  },
+  {
+   "captured": 140,
+   "read": 140,
+   "cpu_ms_per_frame": 2.232142857142857,
+   "held_mb": 82.6953125,
+   "age_ms_p50": 4.47175,
+   "age_ms_p95": 5.901319999999998,
+   "company": "3 regions",
+   "content": "dense"
+  },
+  {
+   "captured": 137,
+   "read": 137,
+   "cpu_ms_per_frame": 1.5967153284671534,
+   "held_mb": 81.6484375,
+   "age_ms_p50": 4.417,
+   "age_ms_p95": 5.64666,
+   "company": "a region",
+   "content": "dense"
+  },
+  {
+   "captured": 139,
+   "read": 139,
+   "cpu_ms_per_frame": 1.7985611510791366,
+   "held_mb": 80.671875,
+   "age_ms_p50": 4.096299999999999,
+   "age_ms_p95": 5.43887,
+   "company": "alone",
+   "content": "dense"
+  },
+  {
+   "captured": 133,
+   "read": 133,
+   "cpu_ms_per_frame": 2.5845864661654137,
+   "held_mb": 81.3359375,
+   "age_ms_p50": 4.3853,
+   "age_ms_p95": 5.66676,
+   "company": "a region",
+   "content": "dense"
+  },
+  {
+   "captured": 134,
+   "read": 134,
+   "cpu_ms_per_frame": 1.2826492537313432,
+   "held_mb": 80.66796875,
+   "age_ms_p50": 4.24995,
+   "age_ms_p95": 5.207904999999999,
+   "company": "alone",
+   "content": "dense"
+  },
+  {
+   "captured": 136,
+   "read": 136,
+   "cpu_ms_per_frame": 2.297794117647059,
+   "held_mb": 82.13671875,
+   "age_ms_p50": 4.431749999999999,
+   "age_ms_p95": 5.532725,
+   "company": "3 regions",
+   "content": "dense"
+  }
+ ]
+}

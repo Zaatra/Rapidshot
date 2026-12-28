@@ -6,13 +6,18 @@ it) in different company, on the real screen:
 alone        no other reader
 with 3       three more readers doing the same, each on its own thread
 3 stalled    three more readers that each took one frame and never came back
+3 regions    three more readers, each of a region that lines up with no
+             captured tile
+a region     the measured reader itself has one, nearly the whole screen: the most
+             comparing a region can cost
 copying      for comparison, without tile streaming: one frame stream, and four
              threads that each compare every frame with their own copy
 
 Age is how old the pixels were once the reader knew what had changed. CPU is the
 whole process, per captured frame. Needs a display; shows a full-screen window.
 
-    python benchmarks/stream_readers.py [--seconds 3] [--rounds 2] [--out result.json]
+    python benchmarks/stream_readers.py [--seconds 3] [--rounds 2]
+        [--only alone "a region"] [--out result.json]
 """
 import argparse
 import json
@@ -29,7 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from tile_stream import WINDOW, changed_tiles, held_mb  # noqa: E402
 
-COMPANY = ("alone", "with 3", "3 stalled", "copying")
+COMPANY = ("alone", "with 3", "3 stalled", "3 regions", "a region", "copying")
 
 
 def measure(company, seconds):
@@ -80,7 +85,12 @@ def measure(company, seconds):
     if company == "copying":
         jobs = [(distribute, ())] + [(compare, (n == 0,)) for n in range(4)]
     else:
-        jobs = [(read, (camera, True))]
+        width, height = camera.width, camera.height
+        measured = camera if company != "a region" else camera.add_reader(region=(3, 5, width - 4, height - 6))
+        jobs = [(read, (measured, True))]
+        if company == "3 regions":
+            regions = (3, 5, 400, 300), (width // 3, height // 3, width - 50, height - 50), (70, 70, 135, 135)
+            jobs += [(read, (camera.add_reader(region=region), False)) for region in regions]
         if company == "with 3":
             jobs += [(read, (camera.add_reader(), False)) for _ in range(3)]
         if company == "3 stalled":
@@ -108,6 +118,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--seconds", type=float, default=3.0)
     parser.add_argument("--rounds", type=int, default=2)
+    parser.add_argument("--only", nargs="+", choices=COMPANY, default=COMPANY, metavar="COMPANY")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--one", help=argparse.SUPPRESS)
     options = parser.parse_args(argv)
@@ -117,7 +128,8 @@ def main(argv=None):
     results = []
     for kind in ("sparse", "dense"):
         for number in range(options.rounds):
-            for company in COMPANY[number % 4:] + COMPANY[:number % 4]:
+            turn = number % len(options.only)
+            for company in (*options.only[turn:], *options.only[:turn]):
                 window = subprocess.Popen([sys.executable, "-c", WINDOW, kind, str(options.seconds + 4)])
                 try:
                     time.sleep(0.8)
@@ -127,7 +139,7 @@ def main(argv=None):
                     window.terminate()
                     window.wait()
                 results.append(dict(json.loads(output.stdout.splitlines()[-1]), company=company, content=kind))
-        for company in COMPANY:
+        for company in options.only:
             runs = [r for r in results if r["company"] == company and r["content"] == kind]
 
             def show(key, digits):

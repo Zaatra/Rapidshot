@@ -31,18 +31,24 @@ Measurements: `benchmarks/tile_stream.py`, `benchmarks/consumer_history.py`.
 ### Added — several consumers of one capture
 
 `camera.add_reader()` returns a `rapidshot.TileReader`: another consumer of a
-running `start(tiles=True)` stream, with its own policy, `max_age_ms`, queue
-length and statistics, and change maps relative to the last frame it finished.
+running `start(tiles=True)` stream, with its own region, `max_rate`, policy,
+`max_age_ms`, queue length and statistics, and change maps relative to the last
+frame it finished.
 
 - The screen is captured once however many readers there are, and they share the
   pixels. A slow, failing or stopped reader does not hold up the others.
+- **`region`**: the reader's frames are that region, with the map
+  `grab_tiles(region=...)` would give, and arrive only when it changed.
+- **`max_rate`**: at most that many frames a second. The last change before the
+  screen goes still is always delivered.
 - **The exception is `policy="block"`:** it is promised every frame, so while its
   queue is full capture waits, for all readers.
 - A reader that joins late is given what the screen shows now.
 - Readers end with `stop()`, and a waiting call then returns `None` at once.
+- `stream_stats` of a tile stream also has `frames_unchanged`, `frames_skipped`
+  and `max_rate`.
 
-CPU only. Readers have no region or frame rate of their own yet.
-Measurements: `benchmarks/stream_readers.py`.
+CPU only. Measurements: `benchmarks/stream_readers.py`.
 
 ### Added — every captured image has an identity
 

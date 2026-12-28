@@ -68,10 +68,16 @@ When most of the screen changes, `grab_tiles()` switches by itself to one whole-
 
 **HDR switched on during a stream** makes the tile readers raise `ValueError` while no frame can be delivered. The stream goes on, and starts again with every tile when HDR goes off.
 
-**Several consumers.** `camera.add_reader(*, policy="latest", max_age_ms=None, max_buffer_len=None)` returns a `TileReader` of the running stream, with the same `get_latest_tiles()`, `get_next_tiles()` and `stream_stats`, plus `close()` and `closed`. It is a context manager.
+**Several consumers.** `camera.add_reader(*, region=None, max_rate=None, policy="latest", max_age_ms=None, max_buffer_len=None)` returns a `TileReader` of the running stream, with the same `get_latest_tiles()`, `get_next_tiles()` and `stream_stats`, plus `close()` and `closed`. It is a context manager.
 
 - Each reader has its own queue, unfinished frame, leases (`pool_size_frames` each), counters and `since`. Everything above holds for each one separately. The camera's own `get_latest_tiles()` is one more reader, with the policy given to `start()`.
-- All readers get the same immutable snapshots. More readers cause no further acquisition, GPU copy or pixel copy.
+- All readers get the same immutable snapshots. More readers cause no further acquisition or GPU copy.
+- **`region`** is in screen coordinates and must lie inside the region captured. The frame is that region: `size`, `indices`, `rectangles` and `tight_rectangles` are what `grab_tiles(region=...)` gives, with tiles counted from its own corner. A map is exact for the region alone, so a change beside it is not reported even in a tile they share.
+- **A reader with a region gets no frame without a change in it.** Changes elsewhere do not wake it or fill its queue (`frames_unchanged` in `stream_stats`), and one that was undone before it was read is not delivered. Readers without a region still get such a frame, with `reason="identical"`. While the rest of the screen moves, a still region counts as confirmed for `max_age_ms`.
+- A tile of a region that lies across captured tiles is put together when `tiles` or `materialize()` is read. One that is a captured tile, or part of a whole image, is not copied. To avoid both the copying and most comparing, start the region at a multiple of 128 pixels from the corner of what is captured.
+- A region that no longer fits the screen after a change of resolution makes the reader raise `ValueError`, and continues with every tile when it fits again.
+- **`max_rate`** is a limit in frames a second. `"latest"` hands out the newest frame once the next one is allowed; the ordered policies let at most that many into the queue, so a `"block"` reader at a low rate does not hold capture back while there is room. Frames left out are counted in `frames_skipped`. The newest is kept until it is allowed, so the last change is not lost. An unfinished frame is offered again no faster than this.
+- A frame older than `max_age_ms` that is still the newest is withheld, not discarded: it is handed out if capture later finds the screen unchanged.
 - A new reader is first given the frame the screen still shows, with every tile listed, so it need not wait for a change.
 - `"latest"` and `"drop_oldest"` readers never affect the others. A `"block"` reader holds capture back for all while its queue is full, until it reads, is closed, or is no longer referenced.
 - An outage withdraws the waiting frames of `"latest"` readers at once, and those of the others when capture is rebuilt. `CaptureGap.frames_dropped` counts the camera's own reader.

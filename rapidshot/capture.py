@@ -2822,7 +2822,8 @@ class ScreenCapture:
             return max_buffer_len
         return min(self.max_buffer_len, max(1, self._init_args.get("pool_size_frames", 2) - 1))
 
-    def add_reader(self, *, policy: str = "latest", max_age_ms: Optional[float] = None,
+    def add_reader(self, *, region: Optional[Tuple[int, int, int, int]] = None, max_rate: Optional[float] = None,
+                   policy: str = "latest", max_age_ms: Optional[float] = None,
                    max_buffer_len: Optional[int] = None) -> TileReader:
         """
         Another consumer of the running ``start(tiles=True)`` stream.
@@ -2837,11 +2838,20 @@ class ScreenCapture:
         frame is what the screen shows now, and lists every tile. ::
 
             camera.start(tiles=True)
-            ocr = camera.add_reader()
+            ocr = camera.add_reader(region=(0, 800, 600, 1080), max_rate=5)
             log = camera.add_reader(policy="block", max_buffer_len=30)
             # then, each in its own thread: reader.get_latest_tiles(), ...
 
         Args:
+            region: The part of the screen it reads, ``(left, top, right,
+                bottom)`` as for :meth:`start` and inside the region captured.
+                Its frames have that size, and its tiles are counted from that
+                corner, as from ``grab_tiles(region=...)``. It is given a frame
+                only when something in the region changed.
+            max_rate: At most this many frames a second. With ``"latest"`` the
+                newest is handed out when the next one is allowed. The other
+                policies queue at most this many. The last change before the
+                screen goes still is never left out.
             policy: As for :meth:`start`, which sets it for the camera's own
                 :meth:`get_latest_tiles`. If that one is never read, leave it at
                 ``"latest"``: with ``"block"`` it would hold capture back.
@@ -2855,15 +2865,24 @@ class ScreenCapture:
 
         Raises:
             RuntimeError: If no ``start(tiles=True)`` stream is running.
-            ValueError: For an unknown policy, or a limit that is not positive.
+            ValueError: For an unknown policy, a limit that is not positive, or
+                a region that is not inside the captured one.
         """
         _validate_queue_policy(policy, max_age_ms, False)
+        if max_rate is not None and (isinstance(max_rate, bool) or not isinstance(max_rate, (int, float))
+                                     or not 0 < max_rate < float("inf")):
+            raise ValueError(f"max_rate must be a positive number of frames a second, got {max_rate!r}")
         if max_buffer_len is not None:
             _require_positive_int("max_buffer_len", max_buffer_len)
         stream = self._tile_stream
         if stream is None or stream.closed or not self.is_capturing:
             raise RuntimeError("Readers need a running stream: call start(tiles=True) first.")
-        return stream.add_reader(policy=policy, max_age_ms=None if max_age_ms is None else float(max_age_ms),
+        if region is not None:
+            region = self._normalize_region(region)
+            left, top, right, bottom = self.region
+            if region[0] < left or region[1] < top or region[2] > right or region[3] > bottom:
+                raise ValueError(f"A reader's region must be inside the captured one, {self.region}; got {region}")
+        return stream.add_reader(region=region, max_rate=max_rate, policy=policy, max_age_ms=None if max_age_ms is None else float(max_age_ms),
                                  limit=self._tile_queue_limit(policy, max_buffer_len))
 
     def stop(self):
@@ -3441,8 +3460,7 @@ class ScreenCapture:
 
                 if tile_stream is not None:
                     if self._last_grab_unchanged:   # As below, for whichever reader has a limit
-                        from rapidshot.frame import _qpc_now
-                        tile_stream.confirm(_qpc_now())
+                        tile_stream.confirm()
                     continue
 
                 if (grab_result is None and self._max_age_ms is not None
@@ -3583,7 +3601,7 @@ class ScreenCapture:
             if frame is None:
                 return None, None
             stream.refused = None
-            return stream.publish(frame), frame.frame_id
+            return stream.publish(frame, self.region), frame.frame_id
 
     @staticmethod
     def _wait_for_device_copy() -> None:

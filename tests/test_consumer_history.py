@@ -408,7 +408,8 @@ def test_whole_frames_compared_by_rows_agree_with_a_scan(size):
             elif kind == 2:
                 after[top:bottom, left:right] ^= 255
         asked = sorted(rng.choice(len(grid), rng.integers(1, len(grid) + 1), replace=False).tolist())
-        same = consumers._changed_back_in_frame(before, after, asked, grid)
+        same = consumers._changed_back_in_frame(
+        consumers._pixel_words(before), consumers._pixel_words(after), asked, grid)
         assert same == set(asked) - set(scan(before, after))
 
 

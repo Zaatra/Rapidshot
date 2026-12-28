@@ -187,21 +187,10 @@ class TiledFrame:
         if not (0 <= left < right <= width and 0 <= top < bottom <= height):
             raise ValueError("A materialization rectangle must have positive area within the frame")
 
-        image = np.empty((bottom - top, right - left, 4), dtype=np.uint8)
-        columns = (width + TILE_SIZE - 1) // TILE_SIZE
-        for row in range(top // TILE_SIZE, (bottom - 1) // TILE_SIZE + 1):
-            tile_top = row * TILE_SIZE
-            tile_bottom = min(tile_top + TILE_SIZE, height)
-            y0, y1 = max(top, tile_top), min(bottom, tile_bottom)
-            for column in range(left // TILE_SIZE, (right - 1) // TILE_SIZE + 1):
-                tile_left = column * TILE_SIZE
-                tile_right = min(tile_left + TILE_SIZE, width)
-                x0, x1 = max(left, tile_left), min(right, tile_right)
-                tile = _page_array(pages[row * columns + column], (tile_left, tile_top, tile_right, tile_bottom))
-                image[y0 - top:y1 - top, x0 - left:x1 - left] = tile[
-                    y0 - tile_top:y1 - tile_top, x0 - tile_left:x1 - tile_left
-                ]
-        return image
+        coordinates = int(left), int(top), int(right), int(bottom)
+        if isinstance(pages, _RegionPages):
+            return pages.copy(coordinates)
+        return _copy_out(pages, (width, height), coordinates)
 
     def finish(self) -> None:
         """This frame was handled. Releases it if that has not happened yet.
@@ -240,6 +229,58 @@ class TiledFrame:
             self.finish()
         else:
             self.release()
+
+
+def _copy_out(pages, size, rect):
+    """A new array with one rectangle of a tiled image."""
+    width, height = size
+    left, top, right, bottom = rect
+    image = np.empty((bottom - top, right - left, 4), dtype=np.uint8)
+    columns = (width + TILE_SIZE - 1) // TILE_SIZE
+    for row in range(top // TILE_SIZE, (bottom - 1) // TILE_SIZE + 1):
+        tile_top = row * TILE_SIZE
+        tile_bottom = min(tile_top + TILE_SIZE, height)
+        y0, y1 = max(top, tile_top), min(bottom, tile_bottom)
+        for column in range(left // TILE_SIZE, (right - 1) // TILE_SIZE + 1):
+            tile_left = column * TILE_SIZE
+            tile_right = min(tile_left + TILE_SIZE, width)
+            x0, x1 = max(left, tile_left), min(right, tile_right)
+            tile = _page_array(pages[row * columns + column], (tile_left, tile_top, tile_right, tile_bottom))
+            image[y0 - top:y1 - top, x0 - left:x1 - left] = tile[
+                y0 - tile_top:y1 - tile_top, x0 - tile_left:x1 - tile_left
+            ]
+    return image
+
+
+class _RegionPages:
+    """The pages of a region's own tiles, made from the captured ones when asked for.
+
+    ``pieces`` says, for each tile of the region, which captured tiles it covers:
+    ``(index, their rectangle, the part it covers)``. Nothing is copied when the
+    tile is a captured tile, or when they all belong to one whole image.
+    """
+
+    __slots__ = ("_pages", "_size", "_region", "_rectangles", "_pieces")
+
+    def __init__(self, pages, size, region, rectangles, pieces):
+        self._pages, self._size, self._region = pages, size, region
+        self._rectangles, self._pieces = rectangles, pieces
+
+    def __getitem__(self, index):
+        pieces = self._pieces[index]
+        page = self._pages[pieces[0][0]]
+        if isinstance(page, bytes):
+            if len(pieces) == 1 and pieces[0][1] == pieces[0][2]:
+                return page
+        elif all(self._pages[source] is page for source, _, _ in pieces):
+            left, top, right, bottom = self._region
+            return page[top:bottom, left:right]
+        return self.copy(self._rectangles[index]).tobytes()
+
+    def copy(self, rect):
+        x, y = self._region[:2]
+        left, top, right, bottom = rect
+        return _copy_out(self._pages, self._size, (left + x, top + y, right + x, bottom + y))
 
 
 def _page_array(page, rect):

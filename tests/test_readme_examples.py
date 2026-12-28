@@ -488,7 +488,7 @@ def test_several_consumers_block():
     counts, errors = {"ocr": 0, "log": 0}, []
     try:
         camera.start(tiles=True)
-        ocr = camera.add_reader()
+        ocr = camera.add_reader(region=(0, 0, 600, 300), max_rate=5)
         log = camera.add_reader(policy="block", max_buffer_len=30)
 
         def read(name, reader, call):
@@ -513,8 +513,9 @@ def test_several_consumers_block():
             thread.join(5)
             assert not thread.is_alive(), "stop() ends every reader's loop"
         assert not errors, errors[0]
-        if not counts["ocr"]:
+        if not counts["log"]:
             pytest.skip("no frame captured — the screen must be changing")
+        assert 1 <= counts["ocr"] <= 7
         assert counts["log"] >= 1
     finally:
         camera.release()

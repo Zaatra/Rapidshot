@@ -21,17 +21,25 @@ two changes:
 That is two numbers a tile, however far behind a reader is, and no log to bound.
 Each snapshot has its own, so any two can be compared, the older one second too:
 the tiles that differ are the same either way round.
+
+A region
+--------
+A reader may want only a part of the image, with tiles counted from that part's
+own corner, as if it alone had been captured. Its tiles then lie across captured
+ones, so a captured tile that changed no longer proves that the region's tile
+did: only the part inside may be the same. Those parts are compared
+(:class:`RegionView`).
 """
 from __future__ import annotations
 
 from threading import Lock
-from typing import Dict, NamedTuple, Optional, Tuple
+from typing import Dict, List, NamedTuple, Optional, Tuple
 
 import numpy as np
 
 from rapidshot.changes import (
-    SAMPLE_OFFSET, SAMPLE_STEP, ChangeSet, TiledFrame, _bounds, _page_array, _pixel_words, _rectangles,
-    _sample_changes,
+    SAMPLE_OFFSET, SAMPLE_STEP, TILE_SIZE, ChangeSet, Rectangle, TiledFrame, _bounds, _page_array, _pixel_words,
+    _rectangles, _RegionPages, _sample_changes,
 )
 from rapidshot.identity import FrameId
 
@@ -51,11 +59,22 @@ class _Snapshot(NamedTuple):
     before: np.ndarray      # and the time before that
 
 
+def _tile_words(page, rect):
+    """A tile's pixels as 32-bit words.
+
+    Taken before cutting: NumPy below 1.23 cannot reinterpret a cut-out.
+    """
+    left, top, right, bottom = rect
+    if isinstance(page, bytes):
+        return _pixel_words(_page_array(page, rect))
+    return _pixel_words(page)[top:bottom, left:right]
+
+
 def _same_tile(before, after, rect) -> bool:
     """Whether two pages hold the same pixels, without copying either."""
     if isinstance(before, bytes) and isinstance(after, bytes):
         return before == after
-    before, after = _pixel_words(_page_array(before, rect)), _pixel_words(_page_array(after, rect))
+    before, after = _tile_words(before, rect), _tile_words(after, rect)
     # Most tiles that changed twice are different, and a few rows show it.
     rows = slice(SAMPLE_OFFSET, None, SAMPLE_STEP)
     if (before[rows] != after[rows]).any():
@@ -69,12 +88,19 @@ def _whole_frame(pages):
     return None if isinstance(first, bytes) or any(page is not first for page in pages) else first
 
 
+def _whole_words(before, after, indices):
+    """Both frames' pixel words, if each is one image and enough of it is read."""
+    if len(indices) < WHOLE_FRAME_TILES:
+        return None
+    old, new = _whole_frame(before), _whole_frame(after)
+    return None if old is None or new is None else (_pixel_words(old), _pixel_words(new))
+
+
 def _changed_back_in_frame(old, new, indices, rectangles) -> set:
-    """:func:`_changed_back` for two whole frames, a row of tiles at a time.
+    """:func:`_changed_back` for the words of two whole frames, a row of tiles at a time.
 
     Twice as fast as one tile at a time when all of them have to be read.
     """
-    old, new = _pixel_words(old), _pixel_words(new)
     proven, _ = _sample_changes(old, new)
     rows: Dict[int, list] = {}
     for index in indices:
@@ -92,38 +118,176 @@ def _changed_back_in_frame(old, new, indices, rectangles) -> set:
 
 def _changed_back(before, after, indices, rectangles) -> set:
     """Those of ``indices`` whose pixels are the same in both snapshots."""
-    if len(indices) >= WHOLE_FRAME_TILES:
-        old, new = _whole_frame(before), _whole_frame(after)
-        if old is not None and new is not None:
-            return _changed_back_in_frame(old, new, indices, rectangles)
+    words = _whole_words(before, after, indices)
+    if words is not None:
+        return _changed_back_in_frame(*words, indices, rectangles)
     return {index for index in indices if _same_tile(before[index], after[index], rectangles[index])}
 
 
-def _tight(before, after, indices, rectangles) -> dict:
-    """The bounding box of what differs in each tile. Tiles that do not are left out."""
-    old, new = _whole_frame(before), _whole_frame(after)
-    filled = None
-    if old is not None and new is not None and len(indices) >= WHOLE_FRAME_TILES:
-        _, filled = _sample_changes(_pixel_words(old), _pixel_words(new))
+def _tight_in_frame(old, new, indices, rectangles) -> dict:
+    """:func:`_tight` for the words of two whole frames."""
+    _, filled = _sample_changes(old, new)
     found = {}
     for index in indices:
         rect = rectangles[index]
-        if filled is not None and filled[index]:
-            found[index] = rect
-            continue
-        bound = _bounds(_pixel_words(_page_array(before[index], rect)) != _pixel_words(_page_array(after[index], rect)),
-                        rect)
+        left, top, right, bottom = rect
+        bound = rect if filled[index] else _bounds(old[top:bottom, left:right] != new[top:bottom, left:right], rect)
         if bound is not None:
             found[index] = bound
     return found
 
 
-def _changes_between(base: Optional[_Snapshot], snapshot: _Snapshot, tight: bool = False) -> ChangeSet:
+def _tight(before, after, indices, rectangles) -> dict:
+    """The bounding box of what differs in each tile. Tiles that do not are left out."""
+    words = _whole_words(before, after, indices)
+    if words is not None:
+        return _tight_in_frame(*words, indices, rectangles)
+    found = {}
+    for index in indices:
+        rect = rectangles[index]
+        bound = _bounds(_tile_words(before[index], rect) != _tile_words(after[index], rect), rect)
+        if bound is not None:
+            found[index] = bound
+    return found
+
+
+class RegionView:
+    """How a region's own tiles lie on the captured ones.
+
+    ``region`` is relative to the captured image, whose size is ``size``.
+    """
+
+    def __init__(self, size: Tuple[int, int], region: Rectangle):
+        self.captured_size, self.region = size, region
+        left, top, right, bottom = region
+        self.size = right - left, bottom - top
+        columns = (size[0] + TILE_SIZE - 1) // TILE_SIZE
+        across = np.arange(left // TILE_SIZE, (right - 1) // TILE_SIZE + 1)
+        down = np.arange(top // TILE_SIZE, (bottom - 1) // TILE_SIZE + 1)
+        self._captured = (down[:, None] * columns + across).ravel()
+        self._ready = False
+
+    def changed_in(self, snapshot: _Snapshot) -> bool:
+        """Whether a captured tile the region touches changed in this very snapshot.
+
+        Cheap, for the capture thread. The region itself may still be the same.
+        """
+        return bool((snapshot.last[self._captured] == snapshot.step).any())
+
+    def _prepare(self) -> None:
+        """Work out the pieces. Left to the reader's thread, and done once."""
+        if self._ready:
+            return
+        width, height = self.captured_size
+        left, top, right, bottom = self.region
+
+        def cut(start, end):
+            """``(own tile, captured tile, from, to)`` along one side."""
+            cuts = sorted({start, end, *range(start, end, TILE_SIZE),
+                           *range((start // TILE_SIZE + 1) * TILE_SIZE, end, TILE_SIZE)})
+            return [((a - start) // TILE_SIZE, a // TILE_SIZE, a, b) for a, b in zip(cuts, cuts[1:])]
+
+        across, down = cut(left, right), cut(top, bottom)
+        own_columns = (right - left + TILE_SIZE - 1) // TILE_SIZE
+        columns = (width + TILE_SIZE - 1) // TILE_SIZE
+        rectangles = _rectangles(*self.size)
+        pieces: List[list] = [[] for _ in rectangles]
+        tile_of, captured_of, whole = [], [], []
+        for row, captured_row, y0, y1 in down:
+            for column, captured_column, x0, x1 in across:
+                own, captured = row * own_columns + column, captured_row * columns + captured_column
+                x, y = captured_column * TILE_SIZE, captured_row * TILE_SIZE
+                source = x, y, min(x + TILE_SIZE, width), min(y + TILE_SIZE, height)
+                part = x0, y0, x1, y1
+                pieces[own].append((captured, source, part))
+                tile_of.append(own)
+                captured_of.append(captured)
+                whole.append(part == source)
+        self.rectangles, self._pieces = rectangles, pieces
+        self._tile_of, self._captured_of, self._whole = np.array(tile_of), np.array(captured_of), np.array(whole)
+        self._ready = True
+
+    def pages(self, snapshot: _Snapshot) -> _RegionPages:
+        self._prepare()
+        return _RegionPages(snapshot.pages, self.captured_size, self.region, self.rectangles, self._pieces)
+
+    def changed(self, base: _Snapshot, snapshot: _Snapshot, tight: bool):
+        """``(indices, tight boxes or None)`` of the region's tiles that differ."""
+        self._prepare()
+        older, newer = (base, snapshot) if base.step < snapshot.step else (snapshot, base)
+        touched = newer.last[self._captured_of] > older.step
+        candidates = np.unique(self._tile_of[touched]).tolist()
+        if tight:
+            found = self._tight(base, snapshot, candidates, newer.last, older.step)
+            return list(found), tuple(found.values())
+        # A captured tile that lies wholly inside and changed once does differ.
+        sure = set(self._tile_of[touched & self._whole & (newer.before[self._captured_of] <= older.step)].tolist())
+        unsure = [index for index in candidates if index not in sure]
+        images = self._images(base, snapshot, unsure)
+        if images is not None:
+            same = _changed_back_in_frame(*images, unsure, self.rectangles)
+        else:
+            same = {index for index in unsure if not any(
+                newer.last[captured] > older.step and not _same_part(
+                    base.pages[captured], snapshot.pages[captured], source, part)
+                for captured, source, part in self._pieces[index])}
+        return [index for index in candidates if index not in same], None
+
+    def _images(self, base, snapshot, indices):
+        """:func:`_whole_words`, of the region alone."""
+        words = _whole_words(base.pages, snapshot.pages, indices)
+        if words is None:
+            return None
+        left, top, right, bottom = self.region
+        return tuple([image[top:bottom, left:right] for image in words])
+
+    def _tight(self, base, snapshot, candidates, last, step):
+        images = self._images(base, snapshot, candidates)
+        if images is not None:
+            return _tight_in_frame(*images, candidates, self.rectangles)
+        x, y = self.region[:2]
+        found = {}
+        for index in candidates:
+            boxes = []
+            for captured, source, part in self._pieces[index]:
+                if last[captured] > step:
+                    before, after = (_part(which.pages[captured], source, part) for which in (base, snapshot))
+                    box = _bounds(before != after, part)
+                    if box is not None:
+                        boxes.append(box)
+            if boxes:
+                lefts, tops, rights, bottoms = zip(*boxes)
+                found[index] = min(lefts) - x, min(tops) - y, max(rights) - x, max(bottoms) - y
+        return found
+
+
+def _part(page, source, part):
+    """The pixel words of a part of a captured tile."""
+    x, y = source[:2]
+    left, top, right, bottom = part
+    return _tile_words(page, source)[top - y:bottom - y, left - x:right - x]
+
+
+def _same_part(before, after, source, part) -> bool:
+    if before is after:
+        return True
+    before, after = _part(before, source, part), _part(after, source, part)
+    rows = slice(None, None, SAMPLE_STEP)
+    if (before[rows] != after[rows]).any():
+        return False
+    return not (before != after).any()
+
+
+def _changes_between(base: Optional[_Snapshot], snapshot: _Snapshot, tight: bool = False,
+                     view: Optional[RegionView] = None) -> ChangeSet:
     """The exact map of ``snapshot`` relative to ``base``, or a baseline."""
     newest, rectangles = snapshot.changes, snapshot.rectangles
     comparable = base is not None and base.epoch is snapshot.epoch
-    if comparable and base.step == snapshot.step - 1 and not tight:
+    if comparable and base.step == snapshot.step - 1 and not tight and view is None:
         return newest
+    if view is not None:
+        view._prepare()
+        rectangles = view.rectangles
 
     if not comparable:
         indices = range(len(rectangles))
@@ -133,7 +297,9 @@ def _changes_between(base: Optional[_Snapshot], snapshot: _Snapshot, tight: bool
     else:
         older, newer = (base, snapshot) if base.step < snapshot.step else (snapshot, base)
         changed = np.flatnonzero(newer.last > older.step)
-        if tight:
+        if view is not None:
+            indices, boxes = view.changed(base, snapshot, tight)
+        elif tight:
             # Every box needs its tile's pixels, so that settles the rest too.
             found = _tight(base.pages, snapshot.pages, changed.tolist(), rectangles)
             indices, boxes = list(found), tuple(found.values())
@@ -148,7 +314,7 @@ def _changes_between(base: Optional[_Snapshot], snapshot: _Snapshot, tight: bool
     return ChangeSet(
         indices=tuple(indices),
         rectangles=tuple([rectangles[index] for index in indices]),
-        size=newest.size,
+        size=newest.size if view is None else view.size,
         reason=reason,
         present_time_qpc=newest.present_time_qpc,
         accumulated_frames=accumulated,
@@ -169,7 +335,7 @@ class ConsumerHistory:
         self._lock = Lock()
         self.latest: Optional[_Snapshot] = None
         # Readers at the same frame get the same answer, worked out once.
-        self._known: Dict[Tuple[int, int, bool], ChangeSet] = {}
+        self._known: Dict[tuple, ChangeSet] = {}
 
     def publish(self, frame: TiledFrame) -> _Snapshot:
         """Make a tiled frame the newest. It can be released afterwards."""
@@ -204,15 +370,16 @@ class ConsumerHistory:
     def reader(self) -> "ChangeReader":
         return ChangeReader(self)
 
-    def changes(self, base: Optional[_Snapshot], snapshot: _Snapshot, tight: bool = False) -> ChangeSet:
+    def changes(self, base: Optional[_Snapshot], snapshot: _Snapshot, tight: bool = False,
+                view: Optional[RegionView] = None) -> ChangeSet:
         """:func:`_changes_between`, shared by all who ask the same of the newest."""
         if base is None or snapshot is not self.latest or base.epoch is not snapshot.epoch:
-            return _changes_between(base, snapshot, tight)
-        key = base.step, snapshot.step, tight
+            return _changes_between(base, snapshot, tight, view)
+        key = base.step, snapshot.step, tight, None if view is None else view.region
         known = self._known.get(key)
         if known is None:
             # Snapshots never change, so the pixels are compared without the lock.
-            known = _changes_between(base, snapshot, tight)
+            known = _changes_between(base, snapshot, tight, view)
             with self._lock:
                 if self.latest is snapshot:
                     self._known[key] = known
@@ -236,8 +403,8 @@ class ChangeReader:
         return None if self._base is None else self._base.changes.frame_id
 
     def take(self, snapshot: Optional[_Snapshot] = None, *, tight_rectangles: bool = False,
-             release_token=None, on_finish=None) -> Optional[TiledFrame]:
-        """A frame and what changed since the last finished one.
+             view: Optional[RegionView] = None, release_token=None, on_finish=None) -> Optional[TiledFrame]:
+        """A frame, or its region, and what changed since the last finished one.
 
         The newest, or None when that was finished already, unless a snapshot is
         given. Until ``finish()`` on the frame, the next one is still relative to
@@ -250,7 +417,7 @@ class ChangeReader:
                 if snapshot is None or snapshot is base:
                     return None
             self._taken = snapshot
-        changes = self._history.changes(base, snapshot, tight_rectangles)
+        changes = self._history.changes(base, snapshot, tight_rectangles, view)
 
         # Numbers only: a released frame somebody keeps must not keep its pixels.
         step, base_step = snapshot.step, None if base is None else base.step
@@ -268,4 +435,10 @@ class ChangeReader:
             if on_finish is not None:
                 on_finish(taken)
 
-        return TiledFrame(snapshot.pages, changes, release_token=release_token, on_finish=finish)
+        pages = snapshot.pages if view is None else view.pages(snapshot)
+        return TiledFrame(pages, changes, release_token=release_token, on_finish=finish)
+
+    def give_up(self) -> None:
+        """The frame handed out will not be finished, so it need not be kept."""
+        with self._lock:
+            self._taken = None
