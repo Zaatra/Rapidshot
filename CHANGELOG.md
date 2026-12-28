@@ -10,6 +10,13 @@ each release can be traced back to the plan it implements.
 
 ## [Unreleased]
 
+### Internal — a prototype of change maps per consumer
+
+`rapidshot/_consumers.py` lets several readers of one capture each get the exact
+tiles that differ from the last frame they finished with. It is private and the
+camera does not use it yet: it settles how 2.10 will work and what it costs.
+Measurements are in ROADMAP § 7.5 and `benchmarks/consumer_history.py`.
+
 ### Added — every captured image has an identity
 
 Only `grab_frame()` said which capture it returned. Pixels from `grab()`, a

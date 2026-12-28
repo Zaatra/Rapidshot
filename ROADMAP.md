@@ -3671,6 +3671,45 @@ bundle = group.capture(target_time=qpc, tolerance_us=1500)
 
 ### 7.5 — 2.10: many consumers, and earned trust
 
+> **Per-consumer change history: prototyped 2026-12-28, and it is cheap enough.**
+> `rapidshot/_consumers.py` (private, not wired to the camera). Several readers
+> share one capture's tile snapshots. Each gets the exact tiles that differ from
+> the last frame *it finished with*; a frame it failed to handle is covered again
+> by its next map. Measured with `benchmarks/consumer_history.py` on Machine A,
+> four readers, ms per published frame for all four, mean (p95):
+>
+> | Content, reader speeds | each keeps a copy | compare shared pages | prototype |
+> | --- | --- | --- | --- |
+> | 1080p sparse, mixed | 2.47 (4.55) | 0.048 (0.087) | **0.048 (0.100)** |
+> | 4K sparse, mixed | 8.85 (14.76) | 0.130 (0.190) | **0.044 (0.089)** |
+> | 4K dense, in step | 20.52 (23.74) | 16.53 (19.93) | **0.063 (0.077)** |
+> | 4K dense, mixed | 8.86 (14.80) | 7.32 (12.02) | **0.71 (1.75)** |
+> | 4K, all redrawn, one line per tile new, mixed | 9.80 (17.35) | 8.26 (14.36) | **3.02 (7.95)** |
+>
+> - **The change maps make most comparisons unnecessary.** Each is exact, so a
+>   tile listed once since a reader's frame must differ. Only one listed twice
+>   can have changed back. The last two changes per tile are all the state there
+>   is, however slow a reader is. Skipping pages that are the same object, the
+>   first idea, fails on a busy screen, which is kept as one whole image.
+> - **Merging the lists instead would be wrong, not just loose:** 28% of the
+>   tiles it reported for a blinking caret had changed back.
+> - **The dense cost was allocation, not copying.** A 4K copy took 1.1 ms into
+>   memory used before and 10.2 ms into new memory. Readers holding old frames
+>   forced new memory, and capture went from 2.6 to 6.6 ms a frame. Keeping
+>   enough images for reuse (`_TiledHistory.expect_holders`) brings it back to
+>   2.5. `grab_tiles()` still keeps one, so a caller who holds busy frames pays
+>   this today.
+> - **Continuity is `ChangeSet.since`**, never the sequence number: another call
+>   on the camera leaves a gap in the numbers and none in the changes. A map
+>   relative to a frame that was not published gives every reader a baseline.
+> - **Memory:** a reader holds at most two snapshots, up to 32 MiB each at 4K on
+>   a busy screen, and capture keeps up to one spare per reader and one more.
+>
+> Exact in 120 random sequences against a full pixel scan, through the replayed
+> camera, and with four reader threads on a real 800x600 window on both
+> duplicators. **Not done:** tight rectangles for a reader that skipped frames,
+> full-screen 4K on real hardware, wiring to `start()`, and any public API.
+
 > **This was numbered 2.9 until 2026-11-26.** 2.9 went to § 7.4b's exact change
 > detection instead, which was ready and measured first. Nothing in this
 > section was dropped; it is the next release's content, and the

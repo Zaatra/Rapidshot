@@ -540,6 +540,16 @@ class _TiledHistory:
         self._spares = deque(maxlen=1)
         self.clear()
 
+    def expect_holders(self, count: int) -> None:
+        """Say how many older frames may be held at once while capture goes on.
+
+        On a busy screen each held frame is a whole image, and the next capture
+        needs memory for another. Filling newly allocated memory took nine times
+        as long as filling memory used before (10.2 against 1.1 ms at 4K), so as
+        many images as can be given back between two captures are kept for reuse.
+        """
+        self._spares = deque(self._spares, maxlen=1 + count)
+
     @property
     def size_bytes(self) -> int:
         if self._pages is None:
