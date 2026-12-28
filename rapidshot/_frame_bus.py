@@ -6,7 +6,7 @@ copies each captured surface into a ring of textures instead, on the GPU, and an
 number of consumers read those, each at its own pace. Nothing is read back to
 the CPU.
 
-    with FrameBus(camera, slots=5) as bus:
+    with FrameBus(camera) as bus:
         detector, encoder = bus.add_consumer(), bus.add_consumer(max_in_use=2)
         ...                                     # on each consumer's own thread:
         frame = detector.latest(timeout=1)
@@ -18,11 +18,18 @@ the CPU.
 - **A stalled consumer stalls nobody.** Each may occupy ``max_in_use`` textures,
   in its hands or in GPU work that has not finished, and gets no more until it
   lets go. ``slots`` has to hold all of them and one for the capture.
-- **Fixed memory.** The textures are made once. Only after a mode change or a
-  device loss can a consumer hold ones of the old ring beside the new, and those
-  count against its ``max_in_use`` too.
+- **Memory as needed, up to a limit.** The ring has one texture more than are in
+  use, so consumers that keep up need one or two between them. It makes more when
+  consumers hold on to theirs, never more than ``slots``, and lets go of those it
+  did not need for 300 frames. After a mode change or a device loss a consumer can
+  hold textures of the old ring beside the new; those count against its
+  ``max_in_use`` too.
 - **No stale frame after a loss.** Once capture is interrupted nothing is handed
   out until a new frame was captured.
+- **A lost GPU device** (a driver crash or update) is reported to each consumer
+  once, by ``RapidShotDeviceError`` from ``latest()``. Windows makes no new device
+  until the process has let go of everything on the old one, so frames come again
+  when all consumers have released theirs and dropped their converters.
 
 The logic of slots and fences is in ``native/core/src/frame_ring.rs``.
 """
@@ -39,6 +46,7 @@ from rapidshot import native
 from rapidshot._libs.d3d11 import ID3D11Texture2D
 from rapidshot.frame import Frame
 from rapidshot.memory_pool import PoolExhaustedError
+from rapidshot.util.errors import RapidShotDeviceError
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +76,7 @@ class BusConsumer:
         self._number = 0                # in the current ring
         self._held: Counter = Counter()     # frames not released, by ring
         self._seen: tuple = (0, 0)      # ring and number of the last frame taken
+        self._losses = bus._losses      # of the GPU device, that it was told of
         self.closed = False
         self.taken = 0
 
@@ -86,6 +95,8 @@ class BusConsumer:
 
         Raises:
             PoolExhaustedError: This consumer has not released ``max_in_use`` frames.
+            RapidShotDeviceError: The GPU device was lost. Raised once: release the
+                frames, drop the converter, and go on calling this.
             RuntimeError: Capture failed for good; or this consumer is closed.
         """
         return self._bus._take(self, timeout)
@@ -105,13 +116,13 @@ class FrameBus:
 
     Args:
         camera: A :class:`rapidshot.ScreenCapture` that nothing else captures from.
-        slots: Textures in the ring: the sum of all ``max_in_use``, and 1 or more.
-            With just 1 more, the newest frame is overwritten in place whenever
-            all others are occupied.
+        slots: The most textures the ring may have: the sum of all ``max_in_use``,
+            and 1 for the capture. A consumer that would need more is refused.
     """
 
-    def __init__(self, camera, *, slots: int = 4):
+    def __init__(self, camera, *, slots: int = 9):
         self._ring_type = native.require_feature("FrameRing")
+        self._lost_error = native.require_feature("DeviceLost")
         if isinstance(slots, bool) or not isinstance(slots, int) or slots < 2:
             raise ValueError(f"slots must be a whole number of at least 2, got {slots!r}")
         self._camera, self.slots = camera, slots
@@ -124,6 +135,7 @@ class FrameBus:
         self._error: Optional[BaseException] = None
         self.closed = False
         self._failures = 0
+        self._lost, self._losses = False, 0     # the GPU device: now, and how often
         self.rings = 0
 
     # -- the producer ------------------------------------------------------
@@ -132,6 +144,8 @@ class FrameBus:
         """Capture once and publish what changed. True if there was a new frame.
         What :meth:`start` does in a loop."""
         frame = self._camera.grab_frame()
+        if self._ring is not None and self._ring.lost:
+            self._lose_device()
         if frame is None:
             if self._interrupted():
                 self._drop_ring()
@@ -139,6 +153,9 @@ class FrameBus:
         with frame:
             try:
                 self._publish(frame)
+            except self._lost_error:
+                self._lose_device()
+                return False
             except RuntimeError as error:
                 self._drop_ring()
                 self._failures += 1
@@ -148,6 +165,15 @@ class FrameBus:
                 return False
         self._failures = 0
         return True
+
+    def _lose_device(self) -> None:
+        """Not a failure to give up on: it lasts until the consumers let go."""
+        self._drop_ring()
+        with self._changed:
+            if not self._lost:
+                logger.warning("The GPU device was lost. The frame bus goes on when its consumers have let go of it.")
+                self._lost, self._losses = True, self._losses + 1
+                self._changed.notify_all()
 
     def _interrupted(self) -> bool:
         """Whether what was captured last may no longer be what the screen shows."""
@@ -165,7 +191,7 @@ class FrameBus:
                     return
                 for consumer in self._consumers:
                     consumer._number = ring.add_consumer(consumer.max_in_use)
-                self._ring = ring
+                self._ring, self._lost = ring, False
                 self.rings += 1
         with self._changed:
             if self.closed:
@@ -259,6 +285,12 @@ class FrameBus:
                     raise RuntimeError("this consumer is closed")
                 if self.closed:
                     return None
+                if consumer._losses != self._losses:
+                    consumer._losses = self._losses
+                    if consumer.taken:      # else it has nothing of the old device
+                        raise RapidShotDeviceError(
+                            "The GPU device was lost. Release this consumer's frames and drop its GpuConverter, then "
+                            "go on: frames come again when every consumer has done so.")
                 held = sum(consumer._held.values())
                 if held >= consumer.max_in_use:
                     raise PoolExhaustedError(
@@ -302,7 +334,7 @@ class FrameBus:
 
     @property
     def gpu_bytes(self) -> int:
-        """What the ring takes now."""
+        """What the ring's textures take now."""
         ring = self._ring
         return 0 if ring is None else ring.byte_size
 

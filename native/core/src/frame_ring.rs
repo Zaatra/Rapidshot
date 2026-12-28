@@ -1,4 +1,4 @@
-//! One capture for several GPU consumers: a fixed ring of textures (ROADMAP § 7.5).
+//! One capture for several GPU consumers: a ring of textures (ROADMAP § 7.5).
 //!
 //! **Prototype, one process.** Desktop Duplication has one surface, and nobody
 //! can capture on while somebody reads it. So the producer copies each captured
@@ -18,8 +18,9 @@
 //!   counting GPU work that has not finished, and the ring refuses consumers it
 //!   has no textures for. So the producer always finds one, whatever they do.
 //!
-//! The memory is allocated once and never grows, whatever the number of consumers. A ring belongs to one device,
-//! size and format. After a device loss or a mode change there is a new one, and
+//! It has as many textures as were in use at once, and one: it makes one when none
+//! is free, up to a limit, and lets go of those it did not need for a while. A ring
+//! belongs to one device, size and format. After a device loss or a mode change there is a new one, and
 //! `close` makes sure that nothing of the old is handed out any more.
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -70,7 +71,13 @@ struct Pending {
     value: u64,
 }
 
+/// Published frames over which the ring looks how many textures it needed, to let
+/// go of the others: 5 s at 60 frames a second.
+const TRIM_AFTER: u32 = 300;
+
 struct Slot {
+    /// Leases know their slot by this: its place changes when others go.
+    id: u64,
     texture: ID3D11Texture2D,
     /// The same memory for D3D12, opened once for all consumers: every opening
     /// counts against the process's GPU memory as if it were memory of its own.
@@ -83,6 +90,27 @@ struct Slot {
 }
 
 impl Slot {
+    fn new(
+        id: u64,
+        device: &ID3D11Device,
+        device12: &ID3D12Device,
+        desc: &D3D11_TEXTURE2D_DESC,
+    ) -> Result<Self> {
+        let mut texture = None;
+        unsafe { device.CreateTexture2D(desc, None, Some(&mut texture))? };
+        let texture: ID3D11Texture2D = texture.expect("CreateTexture2D reported success");
+        let shared: IDXGIResource1 = texture.cast()?;
+        let handle = unsafe { shared.CreateSharedHandle(None, DXGI_SHARED_RESOURCE_READ.0, None)? };
+        Ok(Self {
+            id,
+            resource: open(device12, handle)?,
+            texture,
+            sequence: 0,
+            leases: Vec::new(),
+            pending: Vec::new(),
+        })
+    }
+
     fn used_by(&self, consumer: u32) -> bool {
         self.leases.contains(&consumer) || self.pending.iter().any(|p| p.consumer == consumer)
     }
@@ -94,7 +122,12 @@ impl Slot {
 
 struct State {
     slots: Vec<Slot>,
-    newest: Option<usize>,
+    next_slot: u64,
+    /// The id of the slot with the newest frame.
+    newest: Option<u64>,
+    /// The most textures needed at once in the last `published` frames.
+    needed: usize,
+    published: u32,
     sequence: u64,
     /// `(id, limit)` of each consumer.
     consumers: Vec<(u32, usize)>,
@@ -110,6 +143,29 @@ impl State {
             slot.pending
                 .retain(|p| unsafe { p.fence.GetCompletedValue() } < p.value);
         }
+    }
+
+    fn slot(&mut self, id: u64) -> Option<&mut Slot> {
+        self.slots.iter_mut().find(|slot| slot.id == id)
+    }
+
+    /// Let go of textures that were not needed for a while.
+    fn trim(&mut self) {
+        let busy = self.slots.iter().filter(|slot| !slot.free()).count();
+        self.needed = self.needed.max(busy + 1);
+        self.published += 1;
+        if self.published < TRIM_AFTER {
+            return;
+        }
+        while self.slots.len() > self.needed {
+            // There is one: fewer than `needed` are in use. The newest may go
+            // too, since `publish` is about to replace it.
+            let Some(at) = self.slots.iter().position(Slot::free) else {
+                break;
+            };
+            self.slots.remove(at);
+        }
+        (self.needed, self.published) = (0, 0);
     }
 
     fn in_use(&self, consumer: u32) -> usize {
@@ -162,7 +218,8 @@ pub enum Nothing {
 }
 
 impl FrameRing {
-    /// A ring for copies of surfaces like `source`, on its device.
+    /// A ring for copies of surfaces like `source`, on its device. It starts with
+    /// one texture and makes more, up to `slots`, when all it has are in use.
     pub fn new(source: &ID3D11Texture2D, slots: usize) -> Result<Arc<Self>> {
         if slots < 2 {
             return Err(refuse("a frame ring needs at least 2 textures"));
@@ -193,22 +250,7 @@ impl FrameRing {
                 as u32,
         };
         let device12 = super::preprocess12::device_for_texture(source)?;
-        let mut made = Vec::with_capacity(slots);
-        for _ in 0..slots {
-            let mut texture = None;
-            unsafe { device.CreateTexture2D(&desc, None, Some(&mut texture))? };
-            let texture: ID3D11Texture2D = texture.expect("CreateTexture2D reported success");
-            let shared: IDXGIResource1 = texture.cast()?;
-            let handle =
-                unsafe { shared.CreateSharedHandle(None, DXGI_SHARED_RESOURCE_READ.0, None)? };
-            made.push(Slot {
-                resource: open(&device12, handle)?,
-                texture,
-                sequence: 0,
-                leases: Vec::new(),
-                pending: Vec::new(),
-            });
-        }
+        let first = Slot::new(0, &device, &device12, &desc)?;
         let mut fence: Option<ID3D11Fence> = None;
         unsafe { device5.CreateFence(0, D3D11_FENCE_FLAG_SHARED, &mut fence)? };
         let fence = fence.expect("CreateFence reported success");
@@ -225,8 +267,11 @@ impl FrameRing {
             desc,
             capacity: slots,
             state: Mutex::new(State {
-                slots: made,
+                slots: vec![first],
+                next_slot: 1,
                 newest: None,
+                needed: 0,
+                published: 0,
                 sequence: 0,
                 consumers: Vec::new(),
                 next_consumer: 1,
@@ -250,7 +295,7 @@ impl FrameRing {
         self.capacity
     }
 
-    /// What its textures take, from creation until `close`.
+    /// What its textures take now.
     pub fn byte_size(&self) -> u64 {
         let pixel = if self.desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT {
             8
@@ -258,6 +303,15 @@ impl FrameRing {
             4
         };
         self.state().slots.len() as u64 * self.desc.Width as u64 * self.desc.Height as u64 * pixel
+    }
+
+    /// Whether either device is gone. Its fences then all count as reached, so
+    /// nothing here waits for ever, but nothing can be read any more either.
+    pub fn lost(&self) -> bool {
+        unsafe {
+            self.device.GetDeviceRemovedReason().is_err()
+                || self.device12.GetDeviceRemovedReason().is_err()
+        }
     }
 
     /// Whether `publish` can take this surface, or a new ring is needed.
@@ -287,19 +341,29 @@ impl FrameRing {
             return Err(refuse("the frame ring is closed"));
         }
         state.settle();
-        // The oldest free one. The newest is overwritten only if nothing else
-        // is free: until then a consumer may still come for it.
-        let newest = state.newest;
-        let free = (0..state.slots.len())
-            .filter(|&index| state.slots[index].free())
-            .min_by_key(|&index| (Some(index) == newest, state.slots[index].sequence));
-        let Some(index) = free else {
-            state.refused += 1;
-            return Ok(None);
+        state.trim();
+        // Any free one, the newest too: nobody misses it, as it is replaced under
+        // the lock and consumers want what comes now.
+        let free = state.slots.iter().position(Slot::free);
+        let index = match free {
+            Some(index) => index,
+            None if state.slots.len() < self.capacity => {
+                let id = state.next_slot;
+                state.next_slot += 1;
+                state
+                    .slots
+                    .push(Slot::new(id, &self.device, &self.device12, &self.desc)?);
+                state.slots.len() - 1
+            }
+            None => {
+                state.refused += 1;
+                return Ok(None);
+            }
         };
+        let id = state.slots[index].id;
         // From here on the old contents are gone, also if the copy fails.
         state.slots[index].sequence = 0;
-        if newest == Some(index) {
+        if state.newest == Some(id) {
             state.newest = None;
         }
         let sequence = state.sequence + 1;
@@ -315,7 +379,7 @@ impl FrameRing {
             self.device.GetDeviceRemovedReason()?;
         }
         state.slots[index].sequence = sequence;
-        state.newest = Some(index);
+        state.newest = Some(id);
         Ok(Some(sequence))
     }
 
@@ -369,23 +433,24 @@ impl FrameRing {
         let Some(&(_, limit)) = state.consumers.iter().find(|(id, _)| *id == consumer) else {
             return Err(refuse("this consumer is not registered with the ring"));
         };
-        let Some(index) = state.newest else {
+        state.settle();
+        let used = state.in_use(consumer);
+        let newest = state.newest;
+        let Some(slot) = newest.and_then(|id| state.slot(id)) else {
             return Ok(Err(Nothing::New));
         };
-        if state.slots[index].sequence <= after {
+        if slot.sequence <= after {
             return Ok(Err(Nothing::New));
         }
-        state.settle();
-        if state.in_use(consumer) >= limit {
+        if used >= limit {
             return Ok(Err(Nothing::Room));
         }
-        let slot = &mut state.slots[index];
         slot.leases.push(consumer);
         Ok(Ok(Lease {
             texture: slot.texture.clone(),
             resource: slot.resource.clone(),
             sequence: slot.sequence,
-            index,
+            slot: slot.id,
             consumer,
             given_back: Mutex::new(false),
             ring: self.clone(),
@@ -414,7 +479,7 @@ pub struct Lease {
     texture: ID3D11Texture2D,
     resource: ID3D12Resource,
     sequence: u64,
-    index: usize,
+    slot: u64,
     consumer: u32,
     given_back: Mutex<bool>,
     ring: Arc<FrameRing>,
@@ -462,7 +527,7 @@ impl Lease {
         }
         let mut state = self.ring.state();
         // Gone after `close`, and then never written again either.
-        if let Some(slot) = state.slots.get_mut(self.index) {
+        if let Some(slot) = state.slot(self.slot) {
             slot.pending.push(Pending {
                 consumer: self.consumer,
                 fence: fence.clone(),
@@ -479,7 +544,7 @@ impl Lease {
             return false;
         }
         let mut state = self.ring.state();
-        if let Some(slot) = state.slots.get_mut(self.index) {
+        if let Some(slot) = state.slot(self.slot) {
             if let Some(at) = slot.leases.iter().position(|id| *id == self.consumer) {
                 slot.leases.swap_remove(at);
             }

@@ -3841,41 +3841,52 @@ only when it must.
 > | No CPU readback | The live test forbids mapping the staging texture |
 > | Safe reuse | A texture is written again only when every lease is back **and** every consumer's own fence was reached |
 > | Independent completion | Each consumer brings its fence; they finish in any order |
-> | Bounded GPU memory | The ring is allocated once. A consumer the ring has no textures for is refused, so the capture always finds one |
+> | Bounded GPU memory | The ring has one texture more than are in use, up to a limit, and gives back what it did not need for 300 frames. A consumer it could not serve is refused, so the capture always finds a texture |
 > | A stalled consumer stalls nobody | It keeps the textures it has and gets no more |
 > | Recovery without stale textures | After a loss nothing is handed out until a new frame is captured, on a new ring if the device, size or format changed |
+> | Recovery from a lost GPU device | Each consumer is told once, by `RapidShotDeviceError`. Windows makes no new D3D12 device until the process has let go of the old, so frames come again when all consumers have. Tested by really removing the device |
 >
 > `benchmarks/frame_bus.py`, 1080p, whole screen redrawn, a 640x640 float16
-> tensor per consumer, GPU result complete, medians
-> (`benchmarks/frame-bus-2026-12-28.json`):
+> tensor per consumer, GPU result complete, medians of 3 rounds
+> (`benchmarks/frame-bus-2026-12-28.json`). "In turn" is `grab_frame()` and one
+> converter after the other on one thread. "Last" is when all consumers of a frame
+> have their tensor.
 >
-> | | Pixel age p50 / p95 | GPU memory |
-> | --- | --- | --- |
-> | `grab_frame()` and convert, one consumer | 1.38 / 1.86 ms | 18 MB |
-> | the same, four models in turn | 2.59 / 3.43 ms | 59 MB |
-> | bus, one consumer | 1.80 / 2.30 ms | 111 MB |
-> | bus, with 3 more converting every frame | 2.10 / 3.21 ms | 127 MB |
+> | Consumers | In turn: age p50 / p95 | last p95 | GPU | Bus: age p50 / p95 | last p95 | GPU |
+> | --- | --- | --- | --- | --- | --- | --- |
+> | 1 | 1.32 / 1.89 ms | 1.89 | 18 MB | 1.76 / 2.58 ms | 2.58 | 44 MB |
+> | 2 | 1.59 / 2.12 ms | 2.61 | 32 MB | 1.95 / 2.81 ms | 2.91 | 49 MB |
+> | 3 | 1.77 / 2.46 ms | 2.81 | 46 MB | 2.07 / 3.02 ms | 3.32 | 54 MB |
+> | 4 | 1.97 / 2.76 ms | 3.00 | 59 MB | 2.23 / 3.07 ms | 3.68 | 59 MB |
+> | 8 | 2.75 / 4.22 ms | 5.12 | 114 MB | 2.80 / 4.17 ms | 4.87 | 80 MB |
 >
-> So sharing costs one consumer 0.4 ms, and with four the median is 0.5 ms
-> better than converting in turn; two and three were not measured. The memory is a ring of 6 textures of 8 MB, which DXGI counts
-> twice because D3D11 and D3D12 each open it.
->
-> - **Stalled consumers, 7 rounds of 4 s:** p50 1.99 ms with and without three of
->   them. p95 2.59 against 2.88 ms (median), 2.60 against 2.74 (mean), runs
->   overlapping. **2.12's limit of 10% at p95 is neither met nor missed.**
-> - **The ring opens each texture for D3D12 once, for everyone.** The first
->   version let each converter open them, and DXGI counted 279 MB with four
->   consumers instead of 127.
+> - **The bus is not a way to lower latency.** It costs about 0.45 ms with one
+>   consumer and nothing with eight. What it buys is that consumers are
+>   independent of each other. With one, use `grab_frame()`: the bus is opt-in.
+>   (An earlier table here had it 19% faster with four. It compared one bus
+>   consumer with the last of the loop.)
+> - **That 0.45 ms is the copy.** With 8x8 pixels copied instead of the surface
+>   0.09 ms remained, for both fences together. Threads cost nothing measurable.
+> - **p95 rises with active consumers because each runs a conversion of its own**,
+>   0.2 to 0.4 ms of GPU time that has to queue. It rises as much in turn, so it is
+>   no fault of the bus, and 2.12's 10% cannot apply to it. Only consumers that
+>   want the same tensor could avoid it, by sharing one conversion.
+> - **2.12's 10% for paused consumers holds here.** p95 with three of them against
+>   none, in three separate runs: 2.38 against 2.30 ms, 2.59 against 3.13, 2.18
+>   against 2.58.
+> - **Memory:** a ring that made all its textures at once took 110 MB with four
+>   consumers, 199 with eight and 94 with three paused; it is now 59, 80 and 44.
+>   DXGI counts each texture twice, because D3D11 and D3D12 both open it.
 > - **Its memory test found a fault in the released library:** textures stayed
 >   until Python's garbage collector ran, because `ctypes.cast()` makes a pointer
 >   refer to itself. Fixed in `pointer_to_address`, for every backend.
 > - **Tests cannot see one rule:** a converter waits for its own unfinished work
 >   before it submits more or reads back. With that wait removed every test still
 >   passes, because the results come out the same on this driver.
-> - **CPU per frame was too noisy to compare** (0.6 to 1.6 ms, runs overlapping).
+> - **CPU per frame was too noisy to compare** (0.3 to 2 ms, runs overlapping).
 >
-> **Not done:** real device loss, sleep and display changes (played by a stand-in
-> camera only), 4K, HDR surfaces, WGC, NVIDIA, consumers on another adapter or
+> **Not done:** sleep and display changes (played by a stand-in camera only), a
+> loss of the capture device and the D3D12 one together, 4K, HDR surfaces, WGC, NVIDIA, consumers on another adapter or
 > in another process, and CUDA. `GpuConverter` is the only consumer so far; the
 > other GPU classes refuse these frames, since they order their reads through
 > the capture device's context, which a consumer's thread must not touch.

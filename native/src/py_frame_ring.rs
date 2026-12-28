@@ -6,14 +6,36 @@ use std::sync::{Arc, Mutex};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use windows::core::Interface;
-use windows::Win32::Graphics::Direct3D12::{ID3D12Fence, D3D12_FENCE_FLAG_NONE};
+use windows::Win32::Graphics::Direct3D12::{ID3D12Device5, ID3D12Fence, D3D12_FENCE_FLAG_NONE};
+
+use windows::Win32::Graphics::Dxgi::{
+    DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET,
+    DXGI_ERROR_DRIVER_INTERNAL_ERROR,
+};
 
 use rapidshot_core::frame_ring::{FrameRing, Lease, Nothing};
 use rapidshot_core::preprocess12::device_for_texture;
 
 use crate::with_texture;
 
+pyo3::create_exception!(
+    _rapidshot_native,
+    DeviceLost,
+    PyRuntimeError,
+    "The GPU device is gone. D3D12 has one per adapter and process, and makes no \
+     new one until everything of the old is let go."
+);
+
 fn failed(e: windows::core::Error) -> PyErr {
+    if matches!(
+        e.code(),
+        DXGI_ERROR_DEVICE_REMOVED
+            | DXGI_ERROR_DEVICE_HUNG
+            | DXGI_ERROR_DEVICE_RESET
+            | DXGI_ERROR_DRIVER_INTERNAL_ERROR
+    ) {
+        return DeviceLost::new_err(format!("frame ring: {e}"));
+    }
     PyRuntimeError::new_err(format!("frame ring: {e}"))
 }
 
@@ -32,6 +54,12 @@ impl PyFrameRing {
             })?
         };
         Ok(Self { ring })
+    }
+
+    /// Whether its GPU device is gone.
+    #[getter]
+    fn lost(&self) -> bool {
+        self.ring.lost()
     }
 
     /// Whether `publish` can take this surface.
@@ -157,6 +185,18 @@ impl TestFence {
         })
     }
 
+    /// Lose the D3D12 device, as a driver crash or an update does: for the whole
+    /// process, and for good while anything still holds it.
+    fn lose_device(&self) -> PyResult<()> {
+        let fence = self.fence.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe {
+            let mut device: Option<ID3D12Device5> = None;
+            fence.0.GetDevice(&mut device).map_err(failed)?;
+            device.expect("GetDevice reported success").RemoveDevice();
+        }
+        Ok(())
+    }
+
     fn signal(&self, value: u64) -> PyResult<()> {
         let fence = self.fence.lock().unwrap_or_else(|e| e.into_inner());
         unsafe { fence.0.Signal(value) }.map_err(failed)
@@ -167,5 +207,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyFrameRing>()?;
     m.add_class::<PyRingLease>()?;
     m.add_class::<TestFence>()?;
+    m.add("DeviceLost", m.py().get_type::<DeviceLost>())?;
     Ok(())
 }

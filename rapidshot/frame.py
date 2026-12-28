@@ -718,7 +718,7 @@ class Frame:
                         "A GPU copy may still have been reading it: %s", exc
                     )
             self._released = True
-            self._texture = None
+            self._texture = self._ring_lease = None
             on_release, self._on_release = self._on_release, None
         # Outside the lock: on_release re-enters capture, which takes locks of
         # its own, and holding this one across it would order the two.
