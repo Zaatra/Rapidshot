@@ -848,7 +848,7 @@ class GpuConverter:
         self._refuse_linear(frame, yuv=layout == "yuv420", dtype=dtype)
 
         self._impl = gpu_converter(
-            native._texture_address(frame),
+            native._texture_address(frame, leased=True),
             width,
             height,
             sampling=sampling,
@@ -1083,8 +1083,11 @@ class GpuConverter:
         scale = 1.0 if self._normalize else 255.0
         # The texture address alone is not an identity (COM addresses get
         # recycled), so the frame's source_id goes with it.
+        lease = getattr(frame, "_ring_lease", None)     # of a frame bus
+        if lease is not None:
+            native_args["lease"] = lease
         self._impl.process(
-            native._texture_address(frame),
+            native._texture_address(frame, leased=True),
             scale,
             0.0,
             self._bgr,

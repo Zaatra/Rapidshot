@@ -10,6 +10,7 @@ pub mod converter12;
 pub mod cross_adapter;
 pub mod desktop;
 pub mod duplicator;
+pub mod frame_ring;
 pub mod luma;
 pub mod preprocess;
 pub mod preprocess12;

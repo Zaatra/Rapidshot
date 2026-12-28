@@ -1195,18 +1195,25 @@ def device_address(frame) -> int:
     return int(require().get_device_pointer(_texture_address(frame)))
 
 
-def _texture_address(frame) -> int:
+def _texture_address(frame, *, leased: bool = False) -> int:
     """
     Integer address of a Frame's ID3D11Texture2D.
 
     Accessing ``frame.d3d11_texture`` raises if the frame was released, which is
     what we want — the pointer would otherwise be dangling by the time it
     reached Rust.
+
+    Only a caller that orders its reads by the frame's lease says ``leased``. The
+    others order them through the capture device's context, which the thread of a
+    frame-bus consumer must not touch.
     """
-    import ctypes
+    from rapidshot.util.ctypes_helpers import pointer_to_address
+
+    if not leased and getattr(frame, "_ring_lease", None) is not None:
+        raise TypeError("frames of a FrameBus can only be used with GpuConverter so far")
 
     texture = frame.d3d11_texture
-    address = ctypes.cast(texture, ctypes.c_void_p).value
+    address = pointer_to_address(texture)
     if not address:
         raise ValueError("Frame's texture pointer is null")
     return int(address)

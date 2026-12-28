@@ -169,7 +169,7 @@ class Frame:
         "_rects_coalesced", "_source_id", "_release_drains",
         "_release_quarantine", "_sequence", "_generation", "_cursor", "_lock",
         "_move_rects", "_dxgi_format", "_color", "_backend", "_source",
-        "_camera_id",
+        "_camera_id", "_ring_lease",
     )
 
     def __init__(
@@ -229,6 +229,7 @@ class Frame:
         self._backend = backend
         self._source = source
         self._camera_id = camera_id
+        self._ring_lease = None     # Set by _frame_bus.py for its own frames
 
     def _clip_to_region(self, rects):
         """Translate desktop-coordinate rects into this frame's coordinates.

@@ -83,8 +83,11 @@ def pointer_to_address(ptr: Union[int, ctypes.c_void_p, ctypes._Pointer]) -> Opt
     if isinstance(ptr, int):
         return ptr
 
-    if isinstance(ptr, ctypes.c_void_p):
-        return ptr.value
+    if isinstance(ptr, (ctypes.c_void_p, ctypes._Pointer)):
+        # Not ctypes.cast(): that makes the pointer refer to itself, so a COM
+        # pointer would keep its texture until the garbage collector runs. And
+        # not .value, which for a comtypes pointer is the pointer again.
+        return ctypes.c_void_p.from_buffer(ptr).value
 
     try:
         value = ctypes.cast(ptr, ctypes.c_void_p).value

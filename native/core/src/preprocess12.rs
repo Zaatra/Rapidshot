@@ -863,9 +863,7 @@ impl Drop for Preprocessor12 {
 /// rather than pick a device. Shared with `converter12` so the two paths
 /// cannot drift on which adapter they land on — if they did, the tensor one
 /// produced would be unreachable from the other.
-pub(crate) fn device_for_texture(
-    d3d11_texture: &ID3D11Texture2D,
-) -> windows::core::Result<ID3D12Device> {
+pub fn device_for_texture(d3d11_texture: &ID3D11Texture2D) -> windows::core::Result<ID3D12Device> {
     let adapter: IDXGIAdapter = unsafe {
         let d3d11_device: ID3D11Device = d3d11_texture.GetDevice()?;
         let dxgi: IDXGIDevice = d3d11_device.cast()?;

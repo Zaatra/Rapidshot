@@ -173,8 +173,10 @@ def _driver_version(adapter) -> str:
     try:
         import comtypes  # type: ignore[import-untyped]
 
+        from rapidshot.util.ctypes_helpers import pointer_to_address
+
         iid = comtypes.GUID("{54ec77fa-1377-44e6-8c32-88fd5f44c84c}")   # IDXGIDevice
-        raw = ctypes.cast(adapter, ctypes.c_void_p).value
+        raw = pointer_to_address(adapter)
         vtable = ctypes.cast(raw, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
         check = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(comtypes.GUID),
                                    ctypes.POINTER(ctypes.c_longlong))(vtable[9])

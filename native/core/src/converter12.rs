@@ -1202,10 +1202,20 @@ impl Converter12 {
     }
 
     fn wait_for_gpu(&self) -> windows::core::Result<()> {
+        let value = self.signal()?;
+        self.wait_until(value)
+    }
+
+    /// Have the fence reach a new value behind everything submitted so far.
+    fn signal(&self) -> windows::core::Result<u64> {
         let value = self.fence_value.get() + 1;
         self.fence_value.set(value);
+        unsafe { self.queue.Signal(&self.fence, value)? };
+        Ok(value)
+    }
+
+    fn wait_until(&self, value: u64) -> windows::core::Result<()> {
         unsafe {
-            self.queue.Signal(&self.fence, value)?;
             if self.fence.GetCompletedValue() < value {
                 self.fence.SetEventOnCompletion(value, self.fence_event)?;
                 WaitForSingleObject(self.fence_event, INFINITE);
@@ -1287,10 +1297,12 @@ impl Converter12 {
     /// signal -- or `None` if it already has. A fresh event per call, so two
     /// waits never share one. The caller closes it.
     fn arm_gpu_wait(&self) -> windows::core::Result<Option<HANDLE>> {
-        let value = self.fence_value.get() + 1;
-        self.fence_value.set(value);
+        let value = self.signal()?;
+        self.event_for(value)
+    }
+
+    fn event_for(&self, value: u64) -> windows::core::Result<Option<HANDLE>> {
         unsafe {
-            self.queue.Signal(&self.fence, value)?;
             if self.fence.GetCompletedValue() >= value {
                 return Ok(None);
             }
@@ -1303,11 +1315,85 @@ impl Converter12 {
         }
     }
 
+    /// `process` for a frame of a [`FrameRing`](super::frame_ring::FrameRing).
+    ///
+    /// The queue waits for the producer's fence rather than for the capture
+    /// device's stream, whose context this thread must not touch. The lease is
+    /// told how long the texture is read, so it may be given back at once.
+    ///
+    /// With `wait`, returns an event as `process_deferred` does. Nobody has to
+    /// wait: the next call waits for this one first.
+    #[allow(clippy::too_many_arguments)]
+    pub fn process_leased(
+        &self,
+        lease: &super::frame_ring::Lease,
+        scale: f32,
+        bias: f32,
+        channel_order: u32,
+        tone_map: ToneMap,
+        regions: &[Crop],
+        wait: bool,
+    ) -> windows::core::Result<Option<HANDLE>> {
+        // The command allocator and the region buffer are used once at a time.
+        self.wait_until(self.fence_value.get())?;
+        self.submit(
+            lease.texture(),
+            0,
+            Some(lease),
+            scale,
+            bias,
+            channel_order,
+            tone_map,
+            regions,
+        )?;
+        let signalled = self.signal();
+        // Also if signalling failed: the work was submitted.
+        lease.used_until(&self.fence, self.fence_value.get())?;
+        let value = signalled?;
+        if wait {
+            self.event_for(value)
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// An event for work of `process_leased` that is still running, if any. For
+    /// a binding to wait without its locks before it calls anything here.
+    pub fn unfinished(&self) -> windows::core::Result<Option<HANDLE>> {
+        self.event_for(self.fence_value.get())
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn submit_process(
         &self,
         d3d11_texture: &ID3D11Texture2D,
         source_id: u64,
+        scale: f32,
+        bias: f32,
+        channel_order: u32,
+        tone_map: ToneMap,
+        regions: &[Crop],
+    ) -> windows::core::Result<()> {
+        // Work of `process_leased` may still be running.
+        self.wait_until(self.fence_value.get())?;
+        self.submit(
+            d3d11_texture,
+            source_id,
+            None,
+            scale,
+            bias,
+            channel_order,
+            tone_map,
+            regions,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn submit(
+        &self,
+        d3d11_texture: &ID3D11Texture2D,
+        source_id: u64,
+        lease: Option<&super::frame_ring::Lease>,
         scale: f32,
         bias: f32,
         channel_order: u32,
@@ -1346,7 +1432,17 @@ impl Converter12 {
             ));
         }
         let key = (d3d11_texture.as_raw() as usize, source_id);
-        if self.cached_texture.get() != key || self.cached_shared.borrow().is_none() {
+        if let Some(lease) = lease {
+            // Opened once, by the ring. The key is none a captured surface has.
+            if lease.device() != &self.device {
+                return Err(windows::core::Error::new(
+                    windows::Win32::Foundation::E_INVALIDARG,
+                    "this frame is on another GPU device than the converter, as after a \
+                     device loss; build a new converter from it",
+                ));
+            }
+            self.show(lease.resource().clone(), (0, 0));
+        } else if self.cached_texture.get() != key || self.cached_shared.borrow().is_none() {
             self.open_texture(d3d11_texture, key)?;
         }
         let borrowed = self.cached_shared.borrow();
@@ -1433,7 +1529,10 @@ impl Converter12 {
         }
         let count = regions.len() as u32;
 
-        self.capture_order.order(&self.queue, d3d11_texture)?;
+        match lease {
+            Some(lease) => unsafe { self.queue.Wait(lease.fence(), lease.sequence())? },
+            None => self.capture_order.order(&self.queue, d3d11_texture)?,
+        }
 
         let mut constants = root_constants(
             (self.out_width, self.out_height),
@@ -1448,12 +1547,17 @@ impl Converter12 {
             self.allocator.Reset()?;
             self.list.Reset(&self.allocator, &self.pso)?;
 
-            transition(
-                &self.list,
-                shared,
-                D3D12_RESOURCE_STATE_COMMON,
-                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-            );
+            // Several queues may be reading a leased texture at once, and none may
+            // change its state under the others. For reading, it is promoted from
+            // COMMON by itself, and goes back to it.
+            if lease.is_none() {
+                transition(
+                    &self.list,
+                    shared,
+                    D3D12_RESOURCE_STATE_COMMON,
+                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                );
+            }
 
             self.list.SetComputeRootSignature(&self.root_signature);
             self.list.SetDescriptorHeaps(&[Some(self.heap.clone())]);
@@ -1528,12 +1632,14 @@ impl Converter12 {
                     .Dispatch(threads_x.div_ceil(8), self.out_height.div_ceil(8), count);
             }
 
-            transition(
-                &self.list,
-                shared,
-                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-                D3D12_RESOURCE_STATE_COMMON,
-            );
+            if lease.is_none() {
+                transition(
+                    &self.list,
+                    shared,
+                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                    D3D12_RESOURCE_STATE_COMMON,
+                );
+            }
 
             self.list.Close()?;
             self.queue
@@ -1569,32 +1675,7 @@ impl Converter12 {
                     ),
                 ));
             }
-            self.cached_src_format.set(desc.Format);
-
-            self.cached_src_size.set((desc.Width as u32, desc.Height));
-
-            let srv_handle = unsafe { self.heap.GetCPUDescriptorHandleForHeapStart() };
-            let mut srv_desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
-                // Follows the surface. Hard-coding BGRA8 here would
-                // reinterpret a 10-bit or HDR surface rather than convert it.
-                Format: desc.Format,
-                ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
-                Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-                ..Default::default()
-            };
-            srv_desc.Anonymous.Texture2D = D3D12_TEX2D_SRV {
-                MostDetailedMip: 0,
-                MipLevels: 1,
-                PlaneSlice: 0,
-                ResourceMinLODClamp: 0.0,
-            };
-            unsafe {
-                self.device
-                    .CreateShaderResourceView(&shared, Some(&srv_desc), srv_handle)
-            };
-
-            *self.cached_shared.borrow_mut() = Some(shared);
-            self.cached_texture.set(key);
+            self.show(shared, key);
             Ok(())
         })();
 
@@ -1607,6 +1688,36 @@ impl Converter12 {
             self.cached_texture.set((0, 0));
         }
         result
+    }
+
+    /// Make an opened surface the one the shader reads. No dispatch is running.
+    fn show(&self, shared: ID3D12Resource, key: (usize, u64)) {
+        let desc = unsafe { shared.GetDesc() };
+        self.cached_src_format.set(desc.Format);
+        self.cached_src_size.set((desc.Width as u32, desc.Height));
+
+        let srv_handle = unsafe { self.heap.GetCPUDescriptorHandleForHeapStart() };
+        let mut srv_desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
+            // Follows the surface. Hard-coding BGRA8 here would
+            // reinterpret a 10-bit or HDR surface rather than convert it.
+            Format: desc.Format,
+            ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+            Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+            ..Default::default()
+        };
+        srv_desc.Anonymous.Texture2D = D3D12_TEX2D_SRV {
+            MostDetailedMip: 0,
+            MipLevels: 1,
+            PlaneSlice: 0,
+            ResourceMinLODClamp: 0.0,
+        };
+        unsafe {
+            self.device
+                .CreateShaderResourceView(&shared, Some(&srv_desc), srv_handle)
+        };
+
+        *self.cached_shared.borrow_mut() = Some(shared);
+        self.cached_texture.set(key);
     }
 
     /// Raw output bytes. Verification only — the production path keeps the
@@ -1638,6 +1749,7 @@ impl Converter12 {
     }
 
     fn submit_read_back(&self) -> windows::core::Result<()> {
+        self.wait_until(self.fence_value.get())?;
         unsafe {
             self.allocator.Reset()?;
             self.list.Reset(&self.allocator, None)?;

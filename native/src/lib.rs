@@ -23,6 +23,7 @@
 //! changed the design, and would otherwise have to be rediscovered.
 
 mod py_duplicator;
+mod py_frame_ring;
 mod py_kernels;
 
 // The implementation lives in `rapidshot-core`; this crate is the binding.
@@ -831,7 +832,7 @@ impl GpuConverter12 {
     /// layer decides from `Frame.color_space`.
     #[pyo3(signature = (
         texture_ptr, scale=1.0, bias=0.0, bgr=false, *, source_id=0, crop=None, regions=None,
-        tone_map=None, sdr_white=1.0
+        tone_map=None, sdr_white=1.0, lease=None, wait=true
     ))]
     #[allow(clippy::too_many_arguments)]
     fn process(
@@ -846,7 +847,21 @@ impl GpuConverter12 {
         regions: Option<Vec<(u32, u32, u32, u32)>>,
         tone_map: Option<&str>,
         sdr_white: f32,
+        lease: Option<PyRef<'_, py_frame_ring::PyRingLease>>,
+        wait: bool,
     ) -> PyResult<()> {
+        if lease.is_none() && !wait {
+            // Nothing would keep the captured surface as it is until then.
+            return Err(PyValueError::new_err("wait=False needs a lease"));
+        }
+        // Work a call with wait=False left running, before taking the lock.
+        let unfinished = self
+            .inner
+            .lock()
+            .map_err(|_| PyRuntimeError::new_err("converter lock poisoned"))?
+            .unfinished()
+            .map_err(|e| PyRuntimeError::new_err(format!("D3D12 fence failed: {e}")))?;
+        wait_detached(py, unfinished);
         let tone_map = match tone_map {
             None => converter12::ToneMap::None,
             Some("clip") => converter12::ToneMap::Clip { sdr_white },
@@ -885,20 +900,36 @@ impl GpuConverter12 {
         // Submit under the lock, then drop it before waiting: the wait runs
         // with the interpreter released, and a thread holding the GIL while
         // blocked on this lock would otherwise deadlock against it.
-        let armed = unsafe {
-            with_texture(texture_ptr, |texture| {
-                inner
-                    .process_deferred(
-                        texture,
-                        source_id,
-                        scale,
-                        bias,
-                        if bgr { 1 } else { 0 },
-                        tone_map,
-                        &rects,
-                    )
-                    .map_err(|e| PyRuntimeError::new_err(format!("D3D12 dispatch failed: {e}")))
-            })
+        let channel_order = if bgr { 1 } else { 0 };
+        let armed = if let Some(lease) = lease {
+            // The texture is the lease's, and its ring is what identifies it.
+            inner
+                .process_leased(
+                    &lease.lease,
+                    scale,
+                    bias,
+                    channel_order,
+                    tone_map,
+                    &rects,
+                    wait,
+                )
+                .map_err(|e| PyRuntimeError::new_err(format!("D3D12 dispatch failed: {e}")))
+        } else {
+            unsafe {
+                with_texture(texture_ptr, |texture| {
+                    inner
+                        .process_deferred(
+                            texture,
+                            source_id,
+                            scale,
+                            bias,
+                            channel_order,
+                            tone_map,
+                            &rects,
+                        )
+                        .map_err(|e| PyRuntimeError::new_err(format!("D3D12 dispatch failed: {e}")))
+                })
+            }
         }?;
         drop(inner);
         wait_detached(py, armed);
@@ -2100,15 +2131,18 @@ impl TestTexture {
     ///
     /// `shared` adds the sharing flags the real duplicated desktop surface
     /// carries, which is required to exercise the D3D12 path but changes how the
-    /// resource must be used — hence being able to turn it off.
+    /// resource must be used — hence being able to turn it off. `unkeyed` (with
+    /// `keyed_mutex=False`) shares it without a mutex, so that D3D11 can copy
+    /// from it as it does from the captured surface.
     #[new]
-    #[pyo3(signature = (width, height, data, shared=false, keyed_mutex=true))]
+    #[pyo3(signature = (width, height, data, shared=false, keyed_mutex=true, unkeyed=false))]
     fn new(
         width: u32,
         height: u32,
         data: Vec<u8>,
         shared: bool,
         keyed_mutex: bool,
+        unkeyed: bool,
     ) -> PyResult<Self> {
         use windows::Win32::Graphics::Direct3D11::{
             D3D11_BIND_SHADER_RESOURCE, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
@@ -2143,8 +2177,8 @@ impl TestTexture {
             BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
             CPUAccessFlags: 0,
             MiscFlags: if shared {
-                // SHARED_NTHANDLE, optionally with SHARED_KEYEDMUTEX
-                0x800u32 | if keyed_mutex { 0x100 } else { 0 }
+                // SHARED_NTHANDLE, optionally with SHARED_KEYEDMUTEX or SHARED
+                0x800u32 | if keyed_mutex { 0x100 } else { 0 } | if unkeyed { 0x2 } else { 0 }
             } else {
                 0
             },
@@ -2176,6 +2210,22 @@ impl TestTexture {
             width,
             height,
         })
+    }
+
+    /// Replace the picture, as the next captured frame would.
+    fn update(&self, data: Vec<u8>) -> PyResult<()> {
+        if data.len() != self.width as usize * self.height as usize * 4 {
+            return Err(PyValueError::new_err("the picture must keep its size"));
+        }
+        unsafe {
+            let context = self
+                .device
+                .GetImmediateContext()
+                .map_err(|e| PyRuntimeError::new_err(format!("GetImmediateContext failed: {e}")))?;
+            let pitch = self.width * 4;
+            context.UpdateSubresource(&self.texture, 0, None, data.as_ptr() as *const _, pitch, 0);
+        }
+        Ok(())
     }
 
     /// Address of the texture, for passing to the preprocessor.
@@ -2219,6 +2269,7 @@ fn _rapidshot_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<CrossAdapterTransfer>()?;
     m.add_class::<WgcSession>()?;
     py_duplicator::register(m)?;
+    py_frame_ring::register(m)?;
     Ok(())
 }
 #[cfg(test)]

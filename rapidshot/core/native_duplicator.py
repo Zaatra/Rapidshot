@@ -32,6 +32,7 @@ from rapidshot._libs.dxgi import (
     DXGI_OUTDUPL_POINTER_SHAPE_INFO,
 )
 from rapidshot.core.duplicator import WAIT_TIMEOUT_MESSAGE, Cursor, _duplicator_ids
+from rapidshot.util.ctypes_helpers import pointer_to_address
 from rapidshot.util.errors import (
     RapidShotConfigError,
     RapidShotDeviceError,
@@ -73,7 +74,7 @@ def is_available() -> bool:
 
 
 def _address(pointer) -> int:
-    return int(ctypes.cast(pointer, ctypes.c_void_p).value or 0)
+    return int(pointer_to_address(pointer) or 0)
 
 
 def _texture_from_address(address: int):

@@ -14,6 +14,7 @@ test that now pins it:
 - ``_create_dxgi_factory1`` ignored the HRESULT it was given.
 """
 import ctypes
+import gc
 import logging
 import sys
 import types
@@ -877,6 +878,35 @@ def test_pointer_to_address_for_each_pointer_kind():
     assert pointer_to_address(types.SimpleNamespace(value=77)) == 77
     assert pointer_to_address(object()) is None
     assert pointer_to_address(ctypes.POINTER(ctypes.c_int)()) is None
+    assert pointer_to_address(ctypes.c_void_p()) is None
+
+
+@pytest.mark.parametrize("read", ["pointer_to_address", "native", "native_duplicator"])
+def test_reading_a_com_pointers_address_does_not_keep_it_alive(read):
+    """A texture is given back when its pointer goes, not when the garbage
+    collector next runs: ctypes.cast() would make the pointer refer to itself."""
+    from rapidshot import native
+    from rapidshot._libs.d3d11 import ID3D11Texture2D
+    from rapidshot.core import native_duplicator
+
+    address_of = {"pointer_to_address": pointer_to_address,
+                  "native": lambda pointer: native._texture_address(types.SimpleNamespace(d3d11_texture=pointer)),
+                  "native_duplicator": native_duplicator._address}[read]
+    released = []
+
+    class Pointer(ctypes.POINTER(ID3D11Texture2D)):
+        def __del__(self):      # instead of calling Release() on a made-up address
+            released.append(True)
+
+    pointer = Pointer()
+    ctypes.c_void_p.from_buffer(pointer).value = 0x1234
+    gc.disable()
+    try:
+        assert address_of(pointer) == 0x1234
+        del pointer
+        assert released
+    finally:
+        gc.enable()
 
 
 # --------------------------------------------------------------------------

@@ -66,6 +66,16 @@ CPU only. Measurements: `benchmarks/stream_readers.py`.
   that was no longer used, and stayed there until the last of them was released.
 - CI also runs on the oldest supported NumPy, 1.19.5, with Python 3.9.
 
+### Fixed — GPU textures were released late
+
+Reading the address of a captured texture, which `GpuConverter`, `TensorStream`
+and the native and WGC backends do for every frame, made Python's pointer to it
+refer to itself. The texture then stayed in GPU memory until the garbage
+collector next ran, instead of going when the camera let go of it. A camera
+keeps one texture for most of its life, so this showed after recoveries and when
+cameras are made and dropped: the frame-bus test's GPU memory swung between 17
+and 69 MB, and now stays at 12.
+
 ### Added — every captured image has an identity
 
 Only `grab_frame()` said which capture it returned. Pixels from `grab()`, a

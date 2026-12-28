@@ -3830,6 +3830,56 @@ viability: its D3D11 hook creates a shareable resource and passes a handle rathe
 than round-tripping through system memory, falling back to shared-memory staging
 only when it must.
 
+> **Prototype, inside one process: built 2026-12-28 on Machine A (Intel).**
+> `rapidshot/_frame_bus.py` over `native/core/src/frame_ring.rs`. Private: no
+> public API, and it needs a build of the extension newer than 0.6.0. What it
+> shows, each with a test:
+>
+> | Asked for | How |
+> | --- | --- |
+> | One capture, several GPU consumers | Each captured surface is copied once, on the GPU, into a ring of textures that `GpuConverter`s on other threads read |
+> | No CPU readback | The live test forbids mapping the staging texture |
+> | Safe reuse | A texture is written again only when every lease is back **and** every consumer's own fence was reached |
+> | Independent completion | Each consumer brings its fence; they finish in any order |
+> | Bounded GPU memory | The ring is allocated once. A consumer the ring has no textures for is refused, so the capture always finds one |
+> | A stalled consumer stalls nobody | It keeps the textures it has and gets no more |
+> | Recovery without stale textures | After a loss nothing is handed out until a new frame is captured, on a new ring if the device, size or format changed |
+>
+> `benchmarks/frame_bus.py`, 1080p, whole screen redrawn, a 640x640 float16
+> tensor per consumer, GPU result complete, medians
+> (`benchmarks/frame-bus-2026-12-28.json`):
+>
+> | | Pixel age p50 / p95 | GPU memory |
+> | --- | --- | --- |
+> | `grab_frame()` and convert, one consumer | 1.38 / 1.86 ms | 18 MB |
+> | the same, four models in turn | 2.59 / 3.43 ms | 59 MB |
+> | bus, one consumer | 1.80 / 2.30 ms | 111 MB |
+> | bus, with 3 more converting every frame | 2.10 / 3.21 ms | 127 MB |
+>
+> So sharing costs one consumer 0.4 ms, and with four the median is 0.5 ms
+> better than converting in turn; two and three were not measured. The memory is a ring of 6 textures of 8 MB, which DXGI counts
+> twice because D3D11 and D3D12 each open it.
+>
+> - **Stalled consumers, 7 rounds of 4 s:** p50 1.99 ms with and without three of
+>   them. p95 2.59 against 2.88 ms (median), 2.60 against 2.74 (mean), runs
+>   overlapping. **2.12's limit of 10% at p95 is neither met nor missed.**
+> - **The ring opens each texture for D3D12 once, for everyone.** The first
+>   version let each converter open them, and DXGI counted 279 MB with four
+>   consumers instead of 127.
+> - **Its memory test found a fault in the released library:** textures stayed
+>   until Python's garbage collector ran, because `ctypes.cast()` makes a pointer
+>   refer to itself. Fixed in `pointer_to_address`, for every backend.
+> - **Tests cannot see one rule:** a converter waits for its own unfinished work
+>   before it submits more or reads back. With that wait removed every test still
+>   passes, because the results come out the same on this driver.
+> - **CPU per frame was too noisy to compare** (0.6 to 1.6 ms, runs overlapping).
+>
+> **Not done:** real device loss, sleep and display changes (played by a stand-in
+> camera only), 4K, HDR surfaces, WGC, NVIDIA, consumers on another adapter or
+> in another process, and CUDA. `GpuConverter` is the only consumer so far; the
+> other GPU classes refuse these frames, since they order their reads through
+> the capture device's context, which a consumer's thread must not touch.
+
 **IPC is harder than it looks.** A Windows `HANDLE` cannot be put on a socket and
 used elsewhere — it needs `DuplicateHandle` or a named shared handle, plus
 cross-process fence ordering and resource lifetime management. Budget
