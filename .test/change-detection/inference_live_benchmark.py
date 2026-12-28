@@ -399,7 +399,7 @@ def main():
     parser.add_argument("--workload", default="sparse")
     parser.add_argument("--no-gate", action="store_true")
     parser.add_argument("--audit", action="store_true")
-    parser.add_argument("--monitor", default="HP 324pe")
+    parser.add_argument("--monitor", default=None, help="EDID name; default RAPIDSHOT_BENCH_MONITOR or HP 324pe")
     parser.add_argument("--out", type=Path)
     arguments = parser.parse_args()
 

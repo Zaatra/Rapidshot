@@ -230,6 +230,10 @@ class CudaYoloDetector:
         self.helper = YoloX(path)
         self.input_size = INPUT_SIZE
         self.bytes, self.sha256 = MODEL_BYTES, MODEL_SHA256
+        # Without this the CUDA provider fails to load (CUDA 13 / cuDNN 9 DLLs not on the search
+        # path) and every node lands on CPU, which the strict fallback setting below then refuses.
+        if hasattr(ort, "preload_dlls"):
+            ort.preload_dlls()
         options = ort.SessionOptions()
         options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
         options.add_session_config_entry("session.disable_cpu_ep_fallback", "1")
@@ -413,6 +417,9 @@ class Worker:
     def _read(self):
         try:
             for line in self.process.stdout:
+                # ONNX Runtime logs to stderr (merged here) in UTF-16, which leaves a NUL in
+                # front of the next line, so "READY" arrived as "\x00READY" and never matched.
+                line = line.replace("\x00", "")
                 if line.startswith("READY "):
                     self.ready_payload = json.loads(line[6:])
                     self.ready.set()
@@ -677,7 +684,7 @@ def main():
                         default="synthetic")
     parser.add_argument("--infer-ms", type=float, default=15)
     parser.add_argument("--threads", type=int, default=1)
-    parser.add_argument("--monitor", default="HP 324pe")
+    parser.add_argument("--monitor", default=None, help="EDID name; default RAPIDSHOT_BENCH_MONITOR or HP 324pe")
     parser.add_argument("--out", type=Path)
     arguments = parser.parse_args()
 

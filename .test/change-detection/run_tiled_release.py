@@ -31,6 +31,8 @@ def run(output, seconds):
     deadline = started + seconds
     report = {"rounds": 2, "cap_seconds": seconds, "phases": [], "aggregation": {
         "memory_steady_mib": 12, "memory_peak_mib": 20, "idle_points": 0.5,
+        "memory_size_rule": "The MiB limits are for 1920x1080. At another size, tiled_release_report.memory_limits "
+                            "keeps one history frame plus the same 4.09 MiB steady and 12.09 MiB peak allowance.",
         "rule": "Report median, worst and count within limits. Both fresh pairs must pass each declared gate.",
     }}
     save(timer, report)

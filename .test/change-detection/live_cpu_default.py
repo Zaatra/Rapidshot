@@ -15,7 +15,13 @@ import rapidshot
 from rapidshot.core.hdr import DXGI_FORMAT_B8G8R8A8_UNORM
 
 
-WIDTH, HEIGHT = 1920, 1080
+def bench_size():
+    """RAPIDSHOT_BENCH_SIZE as (width, height); the Intel host's 1920x1080 by default."""
+    width, height = os.environ.get("RAPIDSHOT_BENCH_SIZE", "1920x1080").lower().split("x")
+    return int(width), int(height)
+
+
+WIDTH, HEIGHT = bench_size()
 FULL = (0, 0, WIDTH, HEIGHT)
 SPARSE = (20, 30, 68, 78)
 COVER = (700, 360, 1220, 720)
@@ -88,6 +94,7 @@ class Windows:
         self.show = _bind(user, "ShowWindow", wt.BOOL, wt.HWND, ct.c_int)
         self.affinity = _bind(user, "SetWindowDisplayAffinity", wt.BOOL, wt.HWND, wt.DWORD)
         self.redraw = _bind(user, "RedrawWindow", wt.BOOL, wt.HWND, ct.POINTER(wt.RECT), wt.HANDLE, wt.UINT)
+        self.load_cursor = _bind(user, "LoadCursorW", wt.HANDLE, wt.HINSTANCE, wt.LPVOID)
         self.peek = _bind(user, "PeekMessageW", wt.BOOL, ct.POINTER(wt.MSG), wt.HWND, wt.UINT, wt.UINT, wt.UINT)
         self.translate = _bind(user, "TranslateMessage", wt.BOOL, ct.POINTER(wt.MSG))
         self.dispatch = _bind(user, "DispatchMessageW", ct.c_ssize_t, ct.POINTER(wt.MSG))
@@ -108,7 +115,10 @@ class Windows:
         self.previous_dpi = self.set_dpi(ct.c_void_p(-4))
         if not self.previous_dpi:
             raise ct.WinError(ct.get_last_error())
-        klass = WndClass(wndproc=self.callback, instance=self.instance, name=self.name)
+        # A static arrow, not a NULL class cursor: over a NULL-cursor window Windows showed the animated
+        # wait cursor, and on a single-display host its 20 fps animation was 20 desktop presents a second.
+        klass = WndClass(wndproc=self.callback, instance=self.instance, name=self.name,
+                         cursor=self.load_cursor(None, ct.c_void_p(32512)))
         if not self.register(ct.byref(klass)):
             error = ct.WinError(ct.get_last_error())
             self.set_dpi(self.previous_dpi)
@@ -207,6 +217,16 @@ class Scene:
 
 
 def _secondary_display():
+    if os.environ.get("RAPIDSHOT_BENCH_MONITOR"):
+        # Another host names its panel, which may be its only (primary) display and any vendor.
+        from monitor_target import select_monitor
+
+        target = select_monitor()
+        if (target["width"], target["height"]) != (WIDTH, HEIGHT):
+            raise RuntimeError(f"{target['monitor']} is {target['width']}x{target['height']}; "
+                               f"set RAPIDSHOT_BENCH_SIZE to match (now {WIDTH}x{HEIGHT})")
+        return (target["device_index"], target["output_index"], target["output"], target["adapter"],
+                tuple(target["bounds"]))
     factory = rapidshot.get_factory()
     options = []
     for dev, outputs in enumerate(factory.outputs):

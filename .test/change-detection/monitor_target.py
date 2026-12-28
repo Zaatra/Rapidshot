@@ -1,8 +1,20 @@
-"""Resolve the benchmark monitor by its actual EDID name."""
+"""Resolve the benchmark monitor by its actual EDID name.
+
+The name defaults to the Intel host's "HP 324pe". Set RAPIDSHOT_BENCH_MONITOR
+to use another panel; one without an EDID name descriptor reports Windows'
+label instead, such as "Generic PnP Monitor".
+
+The output is taken at its current desktop mode, which the Intel host ran at
+1920x1080. The returned target carries "width" and "height"; scripts that build
+scenes or size native buffers must use those rather than assume 1080p.
+"""
 
 import ctypes as ct
 from ctypes import wintypes as wt
+import os
 import winreg
+
+DEFAULT_MONITOR = "HP 324pe"
 
 
 class DisplayDevice(ct.Structure):
@@ -65,22 +77,33 @@ def windows_displays():
     return result
 
 
-def select_monitor(label="HP 324pe"):
+def target_size(target):
+    """(width, height) of a select_monitor() target, from its desktop bounds."""
+    left, top, right, bottom = target["bounds"]
+    return right - left, bottom - top
+
+
+def select_monitor(label=None):
     from rapidshot import get_factory
 
+    label = label or os.environ.get("RAPIDSHOT_BENCH_MONITOR") or DEFAULT_MONITOR
     displays = windows_displays()
     matches = [display for display in displays if display["monitor"].casefold() == label.casefold()]
     if len(matches) != 1:
         raise RuntimeError(f"Expected one {label!r} monitor, found {matches!r} among {displays!r}")
     selected = matches[0]
+    left, top, right, bottom = selected["bounds"]
+    size = (right - left, bottom - top)
     factory = get_factory()
+    allow_rotation = os.environ.get("RAPIDSHOT_BENCH_ALLOW_ROTATION") == "1"  # rotation runs only
     for device, outputs in enumerate(factory.outputs):
         for index, output in enumerate(outputs):
             if (output.devicename == selected["output"] and output.attached_to_desktop
-                    and output.resolution == (1920, 1080) and output.rotation_angle == 0):
-                return {**selected, "device_index": device, "output_index": index,
+                    and output.resolution == size and (allow_rotation or output.rotation_angle == 0)):
+                return {**selected, "width": size[0], "height": size[1], "device_index": device,
+                        "output_index": index, "rotation": output.rotation_angle,
                         "adapter": str(factory.devices[device].desc.Description)}
-    raise RuntimeError(f"{label} was not an attached unrotated DXGI 1080p output")
+    raise RuntimeError(f"{label} was not an attached unrotated DXGI output at its {size[0]}x{size[1]} desktop mode")
 
 
 if __name__ == "__main__":

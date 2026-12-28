@@ -80,8 +80,8 @@ def run_worker(args):
     output = args.output
     target = select_monitor()
     dimensions = target["bounds"][2] - target["bounds"][0], target["bounds"][3] - target["bounds"][1]
-    steps = scenes(visible_steps=8, passive_steps=1)["sparse"]
-    expected = {step.stamp: render(step) for step in steps}
+    steps = scenes(*dimensions, visible_steps=8, passive_steps=1)["sparse"]
+    expected = {step.stamp: render(step, *dimensions) for step in steps}
     data = {"status": "starting", "target": target, "capture_pid": os.getpid(), "elapsed_seconds": 0,
             "modes": {mode: dict.fromkeys(("offered", "delivered", "verified", "fixture_matches",
                                            "idle_polls", "resets", "retained_checks"), 0) for mode in MODE_NAMES},

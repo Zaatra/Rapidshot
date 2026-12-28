@@ -318,6 +318,8 @@ def run(out_dir, deadline, rounds=2, *, live=True, telemetry=False):
         dpi_aware()
         target = select_monitor()
         data["target"] = target
+        # idea_gpu.exe sizes its replay frames and checks the live output from this; it inherits os.environ.
+        os.environ["RAPIDSHOT_BENCH_SIZE"] = f"{target['width']}x{target['height']}"
         data["replay"] = run_replay(target, deadline, rounds, telemetry)
         if not data["replay"]["complete"]:
             data["unavailable"].append("The deadline ended the GPU texture replay before all planned repetitions.")

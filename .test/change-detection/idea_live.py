@@ -21,7 +21,7 @@ import numpy as np
 from capture_timing_followup import frequency
 from cost_telemetry import ProcessSampler
 from downstream_scene import ICON_SIZE, ScenePlayer, read_stamp, render, scenes, templates
-from monitor_target import DisplayMode, select_monitor, windows_displays
+from monitor_target import DisplayMode, select_monitor, target_size, windows_displays
 from downstream_benchmark import dpi_aware, wait_until
 
 NS_MS = 1_000_000
@@ -175,8 +175,8 @@ def worker(config):
     print(json.dumps(result, allow_nan=False), flush=True)
 
 
-def fixture(steps):
-    source = scenes(visible_steps=steps, passive_steps=4)
+def fixture(steps, size=(1920, 1080)):
+    source = scenes(*size, visible_steps=steps, passive_steps=4)
     return source, source["sparse"]
 
 
@@ -184,7 +184,8 @@ def collect_scene(camera, config, ready, stop, result):
     import cv2
     from downstream_scene import render
 
-    _, steps = fixture(config["steps"])
+    size = target_size(config["target"])
+    _, steps = fixture(config["steps"], size)
     regions = []
     for name in templates():
         positions = [step.objects[name] for step in steps if name in step.objects]
@@ -193,7 +194,7 @@ def collect_scene(camera, config, ready, stop, result):
             regions.append((min(x), min(y), max(x) + ICON_SIZE, max(y) + ICON_SIZE))
     expected = {}
     for step in steps:
-        raster = render(step, 1920, 1080)
+        raster = render(step, *size)
         expected[step.stamp] = [(r, raster[r[1]:r[3], r[0]:r[2], :3].copy()) for r in regions]
     last = None
     last_ticks = None
@@ -333,7 +334,7 @@ def quiet_tiled(output, rounds, seconds):
             "A worker must deliver no frames during its measured idle window. Exact histories must be seeded."}
     random = Random(61598)
     with ScenePlayer(tuple(target["bounds"])) as player:
-        idle = scenes(visible_steps=1, passive_steps=1)["idle"][0]
+        idle = scenes(*target_size(target), visible_steps=1, passive_steps=1)["idle"][0]
         for number in range(1, rounds + 1):
             order = ["plain", "exact", "tiled", "tight"]
             random.shuffle(order)
@@ -387,7 +388,7 @@ def classify_observations(rows, submissions):
 
 
 def active_case(target, rate, verify, evidence):
-    source, steps = fixture(64 if verify else 48)
+    source, steps = fixture(64 if verify else 48, target_size(target))
     player = ScenePlayer(tuple(target["bounds"]))
     player.prepare({"sparse": steps})
     evidence.mkdir(parents=True, exist_ok=True)

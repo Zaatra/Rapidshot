@@ -157,9 +157,12 @@ class Camera:
                                            output_idx=target["output_index"],
                                            backend="dxgi", output_color="BGRA", timeout_ms=5,
                                            nvidia_gpu=False, pool_output=True)
-            if self.camera.region != (0, 0, WIDTH, HEIGHT) or self.camera.rotation_angle:
+            # The target's own size: 1080p on the Intel host, the panel's native mode elsewhere.
+            expected = (0, 0, right - left, bottom - top)
+            if self.camera.region != expected or self.camera.rotation_angle:
+                region = self.camera.region
                 self.camera.release()
-                raise RuntimeError("RapidShot did not open the expected unrotated 1080p monitor")
+                raise RuntimeError(f"RapidShot opened region {region}, expected unrotated {expected}")
 
     def read(self):
         if self.arm == "mss":

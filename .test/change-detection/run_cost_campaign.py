@@ -49,10 +49,13 @@ def run_group(group):
 
 
 def main():
+    global OUT
     names = tuple(group[0] for group in GROUPS)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--groups", nargs="+", choices=names)
+    parser.add_argument("--output", type=Path, default=OUT)
     args = parser.parse_args()
+    OUT = args.output
     failures = [group[0] for group in GROUPS
                 if (not args.groups or group[0] in args.groups) and run_group(group)]
     if failures:

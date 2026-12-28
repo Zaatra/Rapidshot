@@ -441,7 +441,7 @@ def run(args):
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("--monitor", default="HP 324pe")
+    cli.add_argument("--monitor", default=None, help="EDID name; default RAPIDSHOT_BENCH_MONITOR or HP 324pe")
     cli.add_argument("--arms", nargs="+", choices=ARMS, default=list(ARMS))
     cli.add_argument("--rates", type=int, nargs="+", default=[10, 30, 100])
     cli.add_argument("--steps", type=int, default=24)

@@ -20,7 +20,7 @@ from downstream_scene import STAMP_ORIGIN, ScenePlayer, _read_stamp, _stamp_rect
 from idea_live import NS_MS, Worker, distribution, make_camera, save
 from capture_timing_followup import frequency
 from downstream_benchmark import dpi_aware
-from monitor_target import select_monitor
+from monitor_target import select_monitor, target_size
 
 
 SCRIPT = Path(__file__).resolve()
@@ -328,7 +328,7 @@ def quiet_batch(output, batch, seconds, resume=False):
         data["blocks"] = previous["blocks"]
         preserved = [row["block"] for row in data["blocks"]]
         data["preserved_blocks"] = preserved
-    base = scenes(visible_steps=1, passive_steps=1)["idle"][0]
+    base = scenes(*target_size(target), visible_steps=1, passive_steps=1)["idle"][0]
     with ScenePlayer(tuple(target["bounds"])) as player:
         for number in range((batch - 1) * BLOCKS_PER_BATCH + 1, batch * BLOCKS_PER_BATCH + 1):
             if number in preserved:
@@ -397,7 +397,7 @@ def adaptive_probe(output, seconds):
         raise ValueError(f"Adaptive probe already executed: {path}; preserve its raw observations")
     started = time.perf_counter()
     target = select_monitor()
-    source = scenes(visible_steps=2, passive_steps=1)["sparse"]
+    source = scenes(*target_size(target), visible_steps=2, passive_steps=1)["sparse"]
     data = dict(target=target, rounds=[], budget_seconds=seconds, planned_rounds=ADAPTIVE_REPEATS)
     choices = ("fixed_5ms", "adaptive", "fixed_50ms")
     with ScenePlayer(tuple(target["bounds"])) as player:

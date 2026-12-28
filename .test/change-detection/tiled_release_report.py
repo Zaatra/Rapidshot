@@ -8,6 +8,8 @@ from pathlib import Path
 from statistics import median
 
 MIB = 1024 ** 2
+INTEL_FRAME_MIB = 1920 * 1080 * 4 / MIB  # 7.91 MiB: the one history frame the frozen limits were set around
+FROZEN_LIMITS_MIB = {"Steady commit": 12, "OS peak commit": 20}  # at Intel 1920x1080
 ARMS = {
     "rapidshot_plain": "RapidShot plain",
     "rapidshot_exact": "RapidShot exact full frame",
@@ -39,6 +41,19 @@ def load_trials(directory):
         if "summary" in trial and "process" in trial:
             grouped.setdefault(trial["arm"], {})[trial["round"]] = trial
     return grouped
+
+
+def memory_limits(bounds):
+    """The frozen memory limits at this frame size.
+
+    Steady commit is one history frame, so the limit keeps that frame plus the same non-frame
+    allowance the 1080p limit had: +4.09 MiB steady and +12.09 MiB peak over one frame. At
+    1920x1080 this returns exactly 12 and 20. It deliberately does not scale the allowance with
+    pixels, which would loosen the gate by more than the frame grew.
+    """
+    left, top, right, bottom = bounds
+    frame = (right - left) * (bottom - top) * 4 / MIB
+    return {metric: frame + limit - INTEL_FRAME_MIB for metric, limit in FROZEN_LIMITS_MIB.items()}
 
 
 def gpu_usage(trial, segment):
@@ -153,8 +168,19 @@ def report(output):
     soak = read(output / "soak/soak.json")
     timer = read(output / "soak/soak-run.json")
     phases = {name: load_trials(root / name) for name in ("idle-30", "sparse-100", "matched-30")}
+    monitor = read(root / "idle-30" / "manifest.json")["monitor"]
+    width, height = monitor["bounds"][2] - monitor["bounds"][0], monitor["bounds"][3] - monitor["bounds"][1]
+    limits = memory_limits(monitor["bounds"])
+    native_1080 = (width, height) == (1920, 1080)
+    if native_1080:
+        limit_note = ""
+    else:
+        limit_note = (f" At {width}×{height} one history frame is {width * height * 4 / MIB:.2f} MiB, so the memory "
+                      f"limits keep the 1080p allowance over one frame: **+{limits['Steady commit']:.2f} MiB** steady "
+                      f"and **+{limits['OS peak commit']:.2f} MiB** peak. The idle CPU limit is unchanged.")
     heading = ["# RapidShot tiled capture release checks", "",
-               f"Measured on the HP 324pe at Intel 1920×1080 and 100 Hz. The live comparison took "
+               f"Measured on {monitor['monitor']} via {monitor.get('adapter', 'an unrecorded adapter')} at "
+               f"{width}×{height} and {monitor['physical_refresh_hz']} Hz. The live comparison took "
                f"**{run['elapsed_seconds']:.1f} seconds** across two shuffled rounds. The one-process soak ran within "
                f"**{timer['elapsed_seconds']:.1f} seconds** wall clock against its **{timer['cap_seconds']} second** cap.", "",
                f"The live oracle matched **{len(live['tiled']['frames'])}** tiled deliveries against a separate full "
@@ -175,11 +201,12 @@ def report(output):
                "The original thresholds are +12 MiB steady private commit, +20 MiB OS peak private commit and "
                "+0.5 points of idle CPU against matched plain RapidShot. Both fresh pairs must pass. The historical "
                "30/s idle CPU pair was +0.613 points and the historical 100/s sparse commit pair was +15.53 MiB. "
-               "Both historical failures remain in the record. [Earlier evidence](../results-cost-matrix/report.md)", "",
+               "Both historical failures remain in the record. [Earlier evidence](../results-cost-matrix/report.md)"
+               + limit_note, "",
                "| Workload | Variant | Metric | Round deltas | Median | Worst | Within threshold | Gate |",
                "| --- | --- | --- | ---: | ---: | ---: | ---: | --- |"]
     for workload in ("idle-30", "sparse-100"):
-        metrics = (("Steady commit", 12), ("OS peak commit", 20))
+        metrics = (("Steady commit", limits["Steady commit"]), ("OS peak commit", limits["OS peak commit"]))
         if workload == "idle-30":
             metrics += (("Idle CPU", .5),)
         for arm in ("rapidshot_exact", "rapidshot_tiled", "rapidshot_tight"):
@@ -210,8 +237,11 @@ def report(output):
                     "### Sparse 100/s", "", *phase_table(phases["sparse-100"]), "",
                     "[Idle trials](measurements/idle-30/report.md) · [Sparse 100/s trials](measurements/sparse-100/report.md)", "",
                     "## Scope", "",
-                    "The release report covers this Intel 1080p setup. Native 4K, NVIDIA and AMD remain "
-                    "hardware-dependent. [Campaign timing and completeness](measurements/campaign.json)", "",
+                    (f"The release report covers this Intel 1080p setup. Native 4K, NVIDIA and AMD remain "
+                     "hardware-dependent." if native_1080 and "Intel" in monitor.get("adapter", "") else
+                     f"This report covers {monitor.get('adapter', 'this adapter')} at {width}×{height} only. The "
+                     "Intel 1080p release figures are a separate run.")
+                    + " [Campaign timing and completeness](measurements/campaign.json)", "",
                     "### Ideas held or dropped after the prototype sweep", "",
                     "| Idea | Observed cost or limitation |",
                     "| --- | --- |",

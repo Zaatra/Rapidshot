@@ -188,7 +188,8 @@ def verify_live(target, steps, record):
         record["frames"] = verifier.frames
         record["counts"] = verifier.counts
         try:
-            assert camera.region == (0, 0, width, height) and camera.rotation_angle == 0
+            assert camera.region == (0, 0, width, height)
+            assert camera.rotation_angle == target.get("rotation", 0), (camera.rotation_angle, target.get("rotation"))
             for workload, updates in fixture.items():
                 with _require_frame(verifier, player, workload, updates[0], restart=True):
                     pass
@@ -420,7 +421,13 @@ def verify_tiled_live(target, steps, record):
                 with _require_frame(verifier, player, "retained_tile_pages", sparse[0], crop, restart=True) as first:
                     first_pixels = first.materialize()
                     with _require_frame(verifier, player, "retained_tile_pages", sparse[1], shifted) as second:
-                        assert second.changes.reason == "reset"
+                        # The first delivery for the new region must report the reset. It can still carry the
+                        # previous marker when Desktop Duplication hands over a frame queued before present();
+                        # sample() then skips it and returns a later "changed" delivery with the right marker.
+                        moved = [row for row in verifier.frames
+                                 if row["workload"] == "retained_tile_pages" and tuple(row["region"]) == shifted]
+                        assert moved and moved[0]["reason"] == "reset", [row["reason"] for row in moved]
+                        assert all(row["reason"] != "reset" for row in moved[1:]), [row["reason"] for row in moved]
                         player.present(sparse[2])
                         serial = camera._duplicator.frame_serial
                         try:
@@ -437,7 +444,7 @@ def verify_tiled_live(target, steps, record):
                         assert camera._duplicator.frame_serial > serial
                         np.testing.assert_array_equal(first.materialize(), first_pixels)
                 stats = camera.change_audit_stats()
-                assert stats.audited_frames > 0 and stats.miss_frames == 0
+                assert stats.audited_frames > 0 and stats.miss_frames == 0, stats
                 record["audit"] = {
                     "audited_frames": stats.audited_frames, "miss_frames": stats.miss_frames,
                     "missed_tiles": stats.missed_tiles,
@@ -449,7 +456,7 @@ def verify_tiled_live(target, steps, record):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--monitor", default="HP 324pe")
+    parser.add_argument("--monitor", default=None, help="EDID name; default RAPIDSHOT_BENCH_MONITOR or HP 324pe")
     parser.add_argument("--steps", type=int, choices=range(3, 25), default=12, metavar="3..24")
     parser.add_argument("--offline-only", action="store_true")
     parser.add_argument("--with-tiles", action="store_true", help="also verify candidate readback with a shadow full copy")

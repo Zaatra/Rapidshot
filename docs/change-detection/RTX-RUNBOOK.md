@@ -105,29 +105,99 @@ That writes `.test/change-detection/assets/yolox/` and refuses anything whose
 size or hash differs from the pin. 35,858,002 bytes, SHA-256
 `c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063`.
 
-`monitor_target.select_monitor()` defaults to `"HP 324pe"` and will raise on
-your machine. Pass `--monitor "<your monitor name>"`; the name is the one
-Windows reports, and the helper requires an attached, unrotated, 1080p DXGI
-output, so a 2560×1600 panel needs that constraint relaxed — read
-`monitor_target.py` before fighting it.
+### Native 2560×1600 — what the harness branch now does
+
+The Machine B panel has no EDID name descriptor, so Windows reports it as
+**"Generic PnP Monitor"**. Set it once per shell; every script that calls
+`select_monitor()` reads it, and the Intel host's `"HP 324pe"` default is
+unchanged:
+
+```powershell
+$env:RAPIDSHOT_BENCH_MONITOR = "Generic PnP Monitor"
+```
+
+`select_monitor()` takes the output at its **current desktop mode** and returns
+`width` and `height`; it no longer insists on 1080p. The Priority 1 scripts size
+their scenes from that, and `idea_gpu.py` passes it to `idea_gpu.exe` as
+`RAPIDSHOT_BENCH_SIZE`. Its replay was checked at 2560×1600: every tile and pixel
+matched, and full-frame readback is 16,384,000 bytes against 8,294,400 at
+1080p. `idle_path_probe.py` still refuses any rate but 100 Hz unless you set
+`RAPIDSHOT_BENCH_HZ=165`.
+
+**The memory gate was set around one 1080p history frame (7.91 MiB).** At
+2560×1600 one frame is 15.63 MiB, so a literal 12 MiB limit fails by
+arithmetic. `tiled_release_report.memory_limits()` keeps one history frame plus
+the same allowance the 1080p limit had: **+19.71 MiB steady** and **+27.71 MiB
+peak** at 2560×1600, exactly 12 and 20 at 1080p. The allowance is deliberately
+not scaled with pixels, because that would loosen the gate by more than the
+frame grew. Idle CPU (+0.5 points, ≤5% in `quiet_cycle_gate.py`) and the ≥50%
+downstream saving are ratios and are unchanged. State the size beside every
+gate result; these are not the frozen Intel numbers.
+
+### Three single-display traps, all fixed on this branch
+
+The Intel host captured a dedicated second monitor. On a laptop's only panel
+the harness met three problems that never showed there, and each produced
+plausible-looking numbers rather than an error:
+
+- **The harness's own cursor was 20 desktop presents a second.** The scene
+  windows registered a class with no cursor, so Windows showed the animated
+  wait cursor over them, and its 20 fps animation made Desktop Duplication
+  report a present every 50 ms. Every "idle" window was rejected (201 presents
+  in 10.05 s), and 81 of 88 tiled deliveries fell back on `accumulated_frames`,
+  so only one audit ran. An independent duplication probe of the same desktop
+  saw **0** updates, which is how it was isolated. The class cursor is now the
+  static arrow: 20.2 → 0.2 serial changes a second, tiled `accumulated_frames`
+  fallbacks 81/88 → 2/47, audits 1 → 9 with 0 missed tiles. **Results recorded
+  before this fix are in `results-rtx/*/superseded-wait-cursor/` and must not be
+  quoted.** The hybrid-mode live runs predate it too.
+- **150% display scaling.** `idea_gpu.exe` was not DPI-aware, so it saw a
+  1707×1067 output and refused it. It now sets per-monitor DPI awareness.
+- **Intel-host-only files.** `cpu_default.py` read `results-followup/results.json`
+  only after measuring, and crashed before saving anything. It now skips the
+  earlier-results table when the file is absent. `tiled_release_report.py`
+  needs `tiled_soak.py`'s output, not `tiled_long_soak.py`'s.
+
+One harness race was also fixed: after a region change, the first delivery can
+still carry the previous marker, so `exact_live_check.py` now asserts `reset`
+on the first delivery for the new region rather than the first one with the new
+marker.
+
+Sized from the monitor now: `downstream_benchmark.Camera` (used by every cost
+arm), `live_cpu_default.py` (`RAPIDSHOT_BENCH_SIZE` plus `RAPIDSHOT_BENCH_MONITOR`
+for a primary, non-Intel display), `cpu_default.py`, `tiled_soak.py`,
+`tiled_long_soak.py` and `idea_live.py --quiet-tiled`. Still 1080p-only and not
+needed for Priority 1: the rest of `downstream_benchmark.py`,
+`capture_timing_followup.py` (report text only), `tile_history_profile.py`,
+`whole_frame_task.py`, the 100/60 Hz study in `idea_live.py`, and `src/main.rs`.
 
 On `bench/rtx-harness`, `.test/change-detection/*.py` is tracked deliberately so
 the harness reaches this machine. Everything else under `.test/` stays ignored,
 so campaign outputs do not get committed by accident. Copy results worth keeping
 into `docs/change-detection/`, as the Intel ones were.
 
-**Two things are deliberately not in git at all**, and both will stop a script
-rather than degrade quietly:
+**The native comparator crate is on `bench/rtx-harness`** (`Cargo.toml`,
+`build.cmd`, `src/`), but its build output is not. Build it before Priority 1:
+`idea_gpu.py` runs `target/release/idea_gpu.exe`, and `cpu_default.Native`
+loads `rapidshot_cpu_default_benchmark.dll` for `inference_gate_cost.py`,
+`real_trace.py` and `live_cpu_default.py`. `build.cmd` runs offline against
+MSVC 14.44.35207 and SDK 10.0.26100 and took 25 s on Machine B, which already
+has both. It depends on `native/core`, which is tracked.
 
-- **The native tile comparator.** `cpu_default.Native` loads
-  `.test/change-detection/target/release/rapidshot_cpu_default_benchmark.dll`,
-  built from a Rust crate whose sources (17 `.rs` files and four `.hlsl`
-  shaders) were left out rather than ship a manifest with no code behind it.
-  Only `inference_gate_cost.py`, `real_trace.py` and `live_cpu_default.py` need
-  it; **none of the GPU priorities below do.** If you want it, copy
-  `.test/change-detection/{Cargo.toml,build.cmd,src}` from the Intel host and
-  `cargo build --release` — it depends on `native/core`, which *is* tracked.
-- **The vendored `windows-capture` wheel** (see Priority 3).
+```powershell
+.test\change-detection\build.cmd
+```
+
+Also refresh the installed metadata after checking out this branch. Benchmark
+manifests read `importlib.metadata.version("rapidshot")`, and on Machine B a
+stale `rapidshot.egg-info` said 2.7.0.dev0:
+
+```powershell
+python -m pip install --no-deps -e .
+```
+
+**The vendored `windows-capture` wheel is not in git at all** (see Priority 3),
+and a script that needs it stops rather than degrades quietly.
 
 ## Priority 1 — exact changed tiles on a non-Intel GPU
 

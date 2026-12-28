@@ -4,6 +4,7 @@ import argparse
 import ctypes as ct
 import json
 import math
+import os
 import random
 import statistics
 import time
@@ -17,7 +18,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent
 REVISION = "4b20e5c2230322dc68ffcec3934bd4a33286075d"
 TILE = 128
-WIDTH, HEIGHT = 1920, 1080
+WIDTH, HEIGHT = (int(v) for v in os.environ.get("RAPIDSHOT_BENCH_SIZE", "1920x1080").lower().split("x"))
 WORKLOADS = ("sparse", "full_motion", "excluded_cover", "under_cover")
 LABELS = {
     "sparse": "Sparse visible update",
@@ -307,7 +308,10 @@ def summarize(runs, metric):
 
 
 def prior_measurement():
-    previous = json.loads((ROOT / "results-followup/results.json").read_text(encoding="utf-8"))
+    path = ROOT / "results-followup/results.json"
+    if not path.is_file():
+        return None  # Intel-host results; not shipped with the harness branch
+    previous = json.loads(path.read_text(encoding="utf-8"))
     out = defaultdict(dict)
     prior_keys = {"sparse_live": "sparse", "full_motion_live": "full_motion",
                   "excluded_cover_live": "excluded_cover", "under_excluded_cover_live": "under_cover"}
@@ -332,7 +336,9 @@ def format_ms(pair):
 
 def report(data):
     lines = ["# RapidShot CPU exact default benchmark", "",
-             f"GitHub baseline `{data['commit']}`. The live test uses synchronous `grab()` on the Intel DXGI output with 1080p BGRA pixels and 128×128 tiles.", "",
+             f"GitHub baseline `{data['commit']}`. The live test uses synchronous `grab()` on "
+             f"{data.get('live_rounds', [{}])[0].get('observations', {}).get('adapter', 'the Intel')} DXGI output with "
+             f"{data['width']}×{data['height']} BGRA pixels and 128×128 tiles.", "",
              "A live sample starts when `grab()` is called after issuing a scene update and ends with a change decision on the returned CPU pixels. The prior delivered buffer remains leased until the next changed frame replaces it. No-image calls are recorded separately. Full-frame verification is outside the timers.", "",
              "The replay compares identical input pairs. All arms produce CPU BGRA pixels plus a tile decision. Both GPU arms queue comparison, history maintenance, and their small result readback before the blocking frame readback. Capture acquisition and initial replay seeding are outside the replay timers.", "",
              f"Each method ran in {data['rounds']} shuffled rounds with {data['reps']} measured decisions per replay round. Reported times are medians of the per-round p50 and p95 values in milliseconds.", "",
@@ -349,6 +355,10 @@ def report(data):
     for key in WORKLOADS:
         row = data["replay_summary"][key]
         lines.append("| " + " | ".join([LABELS[key], *(format_ms(row[name]["wall_us"]) for name in ARMS)]) + " |")
+    if data["previous"] is None:
+        lines += ["", "No earlier results file was present on this host, so no earlier rows are shown.", "",
+                  "[Raw results](results.json) include frame counts, correctness checks, trial order, fallback reasons and individual timings.", ""]
+        return "\n".join(lines)
     lines += ["", "## Earlier results", "",
               "The previous CPU row includes delivery. The previous GPU rows end at the detector decision. Use the matched replay table above to compare CPU and GPU delivery costs at a common endpoint.", "",
               "| Workload | Earlier mapped CPU + delivery p50 (ms) | Earlier GPU hybrid detector p50 (ms) | Earlier GPU full detector p50 (ms) |",

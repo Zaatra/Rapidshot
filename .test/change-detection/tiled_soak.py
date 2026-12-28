@@ -17,7 +17,7 @@ from cost_telemetry import ProcessSampler
 from downstream_benchmark import dpi_aware, wait_until
 from downstream_scene import ScenePlayer, read_stamp, render, scenes
 from idea_live import save
-from monitor_target import select_monitor
+from monitor_target import select_monitor, target_size
 from run_idea_sweep import stop_owned_processes
 
 
@@ -40,9 +40,9 @@ def pixel_oracle(previous, current):
 def run_worker(output, seconds):
     dpi_aware()
     target = select_monitor()
-    workloads = scenes(visible_steps=8, passive_steps=1)
+    workloads = scenes(*target_size(target), visible_steps=8, passive_steps=1)
     steps = workloads["sparse"]
-    expected = {step.stamp: render(step) for step in steps}
+    expected = {step.stamp: render(step, *target_size(target)) for step in steps}
     path = output / "soak.json"
     data = {"status": "running", "target": target, "offered": 0, "delivered": 0, "verified": 0,
             "matched_presentations": 0, "idle_polls": 0, "resets": 0, "retained_checks": 0,

@@ -429,7 +429,7 @@ def main():
     sys.stdout.reconfigure(errors="backslashreplace")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", choices=(*APPLICATIONS, "all"), default="all")
-    parser.add_argument("--monitor", default="HP 324pe")
+    parser.add_argument("--monitor", default=None, help="EDID name; default RAPIDSHOT_BENCH_MONITOR or HP 324pe")
     parser.add_argument("--out", type=Path, default=ROOT / "results-downstream-hp324pe" / "traces")
     parser.add_argument("--seconds", type=float, default=2.4)
     parser.add_argument("--record-hz", type=int, default=100)

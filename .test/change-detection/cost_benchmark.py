@@ -946,7 +946,7 @@ def write_report(output):
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("--monitor", default="HP 324pe")
+    cli.add_argument("--monitor", default=None, help="EDID name; default RAPIDSHOT_BENCH_MONITOR or HP 324pe")
     cli.add_argument("--arms", nargs="+", choices=ARMS, default=list(DEFAULT_ARMS))
     cli.add_argument("--rates", nargs="+", type=int, default=[10, 30, 100])
     cli.add_argument("--workloads", nargs="+", choices=WORKLOADS, default=list(WORKLOADS))

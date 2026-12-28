@@ -18,7 +18,7 @@ from cost_telemetry import ProcessSampler
 from downstream_benchmark import dpi_aware
 from downstream_scene import ScenePlayer, scenes
 from idea_live import Worker, distribution, make_camera, save
-from monitor_target import select_monitor
+from monitor_target import select_monitor, target_size
 
 
 ARMS = ("plain", "exact", "tiled")
@@ -303,9 +303,11 @@ def run(output, rounds, seconds):
     path = output / "idle-path-probe.json"
     dpi_aware()
     target = select_monitor()
-    if target["physical_refresh_hz"] != 100:
-        raise RuntimeError("Expected the HP 324pe to be at 100 Hz")
-    fixture = scenes(visible_steps=1, passive_steps=1)
+    expected_hz = int(os.environ.get("RAPIDSHOT_BENCH_HZ", "100"))
+    if target["physical_refresh_hz"] != expected_hz:
+        raise RuntimeError(f"Expected {target['monitor']} at {expected_hz} Hz (RAPIDSHOT_BENCH_HZ), "
+                           f"found {target['physical_refresh_hz']} Hz")
+    fixture = scenes(*target_size(target), visible_steps=1, passive_steps=1)
     data = {"target": target, "fixed_wait_ms": WAIT_MS, "minimum_window_seconds": WINDOW_SECONDS,
             "elapsed_seconds": None, "complete": False, "arms": [], "errors": [],
             "scope": "Counts operations during a separate instrumented run. Payload sizes are the requested BGRA copy sizes. "

@@ -22,6 +22,7 @@ use windows::Win32::Graphics::Dxgi::{
     IDXGIFactory1, IDXGIOutput1,
 };
 use windows::Win32::System::Threading::GetCurrentProcess;
+use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 
 #[link(name = "kernel32")]
 extern "system" {
@@ -29,11 +30,35 @@ extern "system" {
 }
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const WIDTH: usize = 1920;
-const HEIGHT: usize = 1080;
 const TILE: usize = 128;
-const COUNT: usize = WIDTH.div_ceil(TILE) * HEIGHT.div_ceil(TILE);
-const LOAD: usize = WIDTH * HEIGHT * 4;
+/// Frame size, read once from RAPIDSHOT_BENCH_SIZE ("WIDTHxHEIGHT"); the Intel host's 1920x1080 by default.
+static SIZE: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
+
+fn size() -> (usize, usize) {
+    *SIZE.get_or_init(|| {
+        let text = std::env::var("RAPIDSHOT_BENCH_SIZE").unwrap_or_else(|_| "1920x1080".into());
+        let parsed = text.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
+        match parsed {
+            Some((w, h)) if w >= TILE && h >= TILE && w <= 16384 && h <= 16384 => (w, h),
+            _ => panic!("RAPIDSHOT_BENCH_SIZE must look like 2560x1600, not {text:?}"),
+        }
+    })
+}
+
+fn width() -> usize { size().0 }
+fn height() -> usize { size().1 }
+fn columns() -> usize { width().div_ceil(TILE) }
+fn count() -> usize { columns() * height().div_ceil(TILE) }
+fn load() -> usize { width() * height() * 4 }
+
+/// A tile by grid position; a negative index counts from the last row or column.
+fn tile_at(row: isize, column: isize) -> u32 {
+    let rows = height().div_ceil(TILE) as isize;
+    let cols = columns() as isize;
+    let r = if row < 0 { rows + row } else { row };
+    let c = if column < 0 { cols + column } else { column };
+    (r * cols + c) as u32
+}
 
 // The exact-comparison shader's existing GPU module asks for these private query helpers.
 mod consumer {
@@ -107,14 +132,14 @@ struct Rect {
 
 impl Rect {
     fn tile(tile: u32) -> Self {
-        let columns = WIDTH.div_ceil(TILE);
+        let columns = columns();
         let left = tile as usize % columns * TILE;
         let top = tile as usize / columns * TILE;
-        Self { left, top, right: (left + TILE).min(WIDTH), bottom: (top + TILE).min(HEIGHT) }
+        Self { left, top, right: (left + TILE).min(width()), bottom: (top + TILE).min(height()) }
     }
 
     fn full() -> Self {
-        Self { left: 0, top: 0, right: WIDTH, bottom: HEIGHT }
+        Self { left: 0, top: 0, right: width(), bottom: height() }
     }
 
     fn bytes(self) -> usize {
@@ -191,11 +216,11 @@ struct History {
 
 impl History {
     fn seed(input: &[u32]) -> Self {
-        let pages = (0..COUNT as u32).map(|id| {
+        let pages = (0..count() as u32).map(|id| {
             let rect = Rect::tile(id);
             let mut page = Vec::with_capacity(rect.bytes() / 4);
             for y in rect.top..rect.bottom {
-                page.extend_from_slice(&input[y * WIDTH + rect.left..y * WIDTH + rect.right]);
+                page.extend_from_slice(&input[y * width() + rect.left..y * width() + rect.right]);
             }
             Arc::new(page)
         }).collect();
@@ -233,7 +258,7 @@ impl History {
 
     fn materialize(&self, rect: Rect, output: &mut Vec<u32>) {
         output.clear();
-        let columns = WIDTH.div_ceil(TILE);
+        let columns = columns();
         for y in rect.top..rect.bottom {
             let mut x = rect.left;
             while x < rect.right {
@@ -299,24 +324,24 @@ struct Fixture {
 
 impl Fixture {
     fn new(layout: &'static str, hints: &[u32], changes: &[u32]) -> Self {
-        let base: Vec<u32> = (0..WIDTH * HEIGHT)
+        let base: Vec<u32> = (0..width() * height())
             .map(|i| 0xff00_0000 | (i as u32).wrapping_mul(0x45d9f3b) & 0x00ff_ffff)
             .collect();
         let mut edited = base.clone();
         for &id in changes {
             let rect = Rect::tile(id);
-            let width = (rect.right - rect.left).min(48);
-            let height = (rect.bottom - rect.top).min(48);
-            for y in rect.top..rect.top + height {
-                for x in rect.left..rect.left + width {
-                    edited[y * WIDTH + x] ^= 0x0100_7f23;
+            let patch_width = (rect.right - rect.left).min(48);
+            let patch_height = (rect.bottom - rect.top).min(48);
+            for y in rect.top..rect.top + patch_height {
+                for x in rect.left..rect.left + patch_width {
+                    edited[y * width() + x] ^= 0x0100_7f23;
                 }
             }
         }
-        let expected = (0..COUNT as u32).filter(|&id| {
+        let expected = (0..count() as u32).filter(|&id| {
             let rect = Rect::tile(id);
             (rect.top..rect.bottom).any(|y| {
-                let row = y * WIDTH;
+                let row = y * width();
                 base[row + rect.left..row + rect.right] != edited[row + rect.left..row + rect.right]
             })
         }).collect();
@@ -324,7 +349,7 @@ impl Fixture {
         let margin = 35;
         let roi = Rect {
             left: tiles.left.saturating_sub(margin), top: tiles.top.saturating_sub(margin),
-            right: (tiles.right + margin).min(WIDTH), bottom: (tiles.bottom + margin).min(HEIGHT),
+            right: (tiles.right + margin).min(width()), bottom: (tiles.bottom + margin).min(height()),
         };
         Self { layout, base, edited, candidates: hints.to_vec(), expected, roi }
     }
@@ -332,7 +357,7 @@ impl Fixture {
 
 fn rect_matches(pixels: &[u32], expected: &[u32], rect: Rect) -> bool {
     pixels.chunks_exact(rect.right - rect.left).enumerate().all(|(row, actual)| {
-        let from = (row + rect.top) * WIDTH + rect.left;
+        let from = (row + rect.top) * width() + rect.left;
         actual == &expected[from..from + rect.right - rect.left]
     }) && pixels.len() * 4 == rect.bytes()
 }
@@ -341,14 +366,19 @@ fn replay(adapter_index: u32, rounds: usize, reps: usize, budget: Duration) -> R
     let started = Instant::now();
     let adapter = adapter(adapter_index)?;
     let (device, context) = device(&adapter)?;
-    let staged = stage(&device, WIDTH, HEIGHT, DXGI_FORMAT_R32_UINT)?;
-    let gpu = gpu::Gpu::new(&device, &context, WIDTH as u32, HEIGHT as u32, TILE as u32)?;
+    let staged = stage(&device, width(), height(), DXGI_FORMAT_R32_UINT)?;
+    let gpu = gpu::Gpu::new(&device, &context, width() as u32, height() as u32, TILE as u32)?;
     let gpu_history = gpu.history()?;
     let flags = gpu.staging_buffer()?;
-    let sparse = Fixture::new("sparse",
-                              &[0, 1, 16, 17, 18, 31, 32, 33, 46, 47, 48, 134],
-                              &[1, 16, 17, 31, 32, 47, 48, 134]);
-    let scattered_hints: Vec<u32> = (0..COUNT as u32).filter(|v| v % 2 == 0).collect();
+    // A cluster near the top-left plus the bottom-right edge tile, by grid position so the shape
+    // holds at any size. At 1920x1080 these are the original IDs 0, 1, 16, 17, 18, 31, 32, 33, 46,
+    // 47, 48 and 134.
+    let hints: Vec<u32> = [(0, 0), (0, 1), (1, 1), (1, 2), (1, 3), (2, 1), (2, 2), (2, 3), (3, 1), (3, 2),
+                           (3, 3), (-1, -1)].iter().map(|&(r, c)| tile_at(r, c)).collect();
+    let changes: Vec<u32> = [(0, 1), (1, 1), (1, 2), (2, 1), (2, 2), (3, 2), (3, 3), (-1, -1)]
+        .iter().map(|&(r, c)| tile_at(r, c)).collect();
+    let sparse = Fixture::new("sparse", &hints, &changes);
+    let scattered_hints: Vec<u32> = (0..count() as u32).filter(|v| v % 2 == 0).collect();
     let scattered_changes: Vec<u32> = scattered_hints.iter().copied().filter(|v| v % 6 != 2).collect();
     let scatter = Fixture::new("scattered", &scattered_hints, &scattered_changes);
     let fixtures = [sparse, scatter];
@@ -372,9 +402,9 @@ fn replay(adapter_index: u32, rounds: usize, reps: usize, budget: Duration) -> R
                 }
                 let mut history = History::seed(&fixture.base);
                 let mut prior = history.clone();
-                let mut full = vec![0; WIDTH * HEIGHT];
-                let mut materialized = Vec::with_capacity(LOAD / 4);
-                let mut gpu_changes = Vec::with_capacity(COUNT);
+                let mut full = vec![0; width() * height()];
+                let mut materialized = Vec::with_capacity(load() / 4);
+                let mut gpu_changes = Vec::with_capacity(count());
                 if matches!(arm, Arm::GpuExactTiles) {
                     gpu.seed_history(&gpu_history, &pair.0)?;
                 }
@@ -415,15 +445,15 @@ fn replay(adapter_index: u32, rounds: usize, reps: usize, budget: Duration) -> R
                     }
                     let submit_us = elapsed_us(wall);
                     let map_started = Instant::now();
-                    let mapped = Mapping::new(&context, &staged, WIDTH)?;
+                    let mapped = Mapping::new(&context, &staged, width())?;
                     let map_us = elapsed_us(map_started);
                     let patch_started = Instant::now();
                     let changed = if full_frame {
-                        for y in 0..HEIGHT {
-                            full[y * WIDTH..(y + 1) * WIDTH].copy_from_slice(mapped.row(y, 0, WIDTH));
+                        for y in 0..height() {
+                            full[y * width()..(y + 1) * width()].copy_from_slice(mapped.row(y, 0, width()));
                         }
                         history.patch(gpu_selected, false, |y, left, right, output| {
-                            output(&full[y * WIDTH + left..y * WIDTH + right]);
+                            output(&full[y * width() + left..y * width() + right]);
                         })
                     } else {
                         history.patch(gpu_selected, matches!(arm, Arm::GpuExactTiles), |y, left, right, output| {
@@ -475,21 +505,21 @@ fn replay(adapter_index: u32, rounds: usize, reps: usize, budget: Duration) -> R
                     let patch_bytes: usize = changed.iter().map(|&id| Rect::tile(id).bytes()).sum();
                     let materialized_bytes = materialization.map_or(0, Rect::bytes);
                     rows.push(Sample {
-                        round: round + 1, layout: fixture.layout, arm, iteration, frame_bytes: LOAD,
+                        round: round + 1, layout: fixture.layout, arm, iteration, frame_bytes: load(),
                         candidate_count: fixture.candidates.len(), changed_count: changed.len(),
-                        gpu_readback_payload_bytes: if full_frame { LOAD } else {
+                        gpu_readback_payload_bytes: if full_frame { load() } else {
                             gpu_selected.iter().map(|&id| Rect::tile(id).bytes()).sum()
                         },
                         gpu_history_write_bytes: gpu_history_bytes, gpu_flag_bytes,
                         gpu_copy_operations: if full_frame { 1 } else {
                             gpu_selected.len() + if gpu_flag_bytes > 0 { 1 + gpu_changes.len() } else { 0 }
                         },
-                        cpu_frame_write_bytes: if full_frame { LOAD } else { 0 },
+                        cpu_frame_write_bytes: if full_frame { load() } else { 0 },
                         cpu_history_patch_bytes: patch_bytes, cpu_materialize_write_bytes: materialized_bytes,
-                        returned_cpu_payload_bytes: if full_frame { LOAD } else if materialized_bytes > 0 {
+                        returned_cpu_payload_bytes: if full_frame { load() } else if materialized_bytes > 0 {
                             materialized_bytes
                         } else { patch_bytes },
-                        seed_history_retained_bytes: LOAD, prior_page_payload_bytes_retained: patch_bytes,
+                        seed_history_retained_bytes: load(), prior_page_payload_bytes_retained: patch_bytes,
                         lease_page_references: lease_pages, history_page_payload_allocations: changed.len(),
                         materialized_rect: materialization, submit_us, map_us, patch_us,
                         materialize_us, total_us, process_cycles,
@@ -503,13 +533,16 @@ fn replay(adapter_index: u32, rounds: usize, reps: usize, budget: Duration) -> R
     println!("{}", serde_json::json!({
         "mode": "d3d11_uploaded_bgra_bytes_as_r32_uint", "samples": rows, "rounds": rounds,
         "repetitions_per_case": reps, "elapsed_s": started.elapsed().as_secs_f64(),
-        "adapter": adapter_name, "staging_allocation_logical_bytes": LOAD,
+        "adapter": adapter_name, "frame_size": [width(), height()], "staging_allocation_logical_bytes": load(),
         "complete": rows.len() == rounds * reps * 10,
     }));
     Ok(())
 }
 
 fn main() -> Result<()> {
+    // Without this, a scaled display (150% on Machine B) reports DPI-virtualized desktop
+    // coordinates, 1707x1067 for a 2560x1600 panel, and the live output check refuses it.
+    unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)? };
     let args: Vec<_> = std::env::args().skip(1).collect();
     let telemetry = std::env::var("RAPIDSHOT_IDEA_GPU_TELEMETRY").is_ok_and(|v| v == "1");
     match args.first().map(String::as_str) {

@@ -98,7 +98,10 @@ class YoloX:
         cv2.setNumThreads(1)
         cv2.ocl.setUseOpenCL(False)
         # OpenCV 5's graph engine uses only CPU. Its target setter is unsupported.
-        self.net = cv2.dnn.readNetFromONNX(str(self.model_path), cv2.dnn.ENGINE_OPENCV)
+        # The 5.0 pre-release called that engine ENGINE_OPENCV; 5.0.0 final calls it ENGINE_NEW.
+        engine = getattr(cv2.dnn, "ENGINE_OPENCV", None)
+        engine = cv2.dnn.ENGINE_NEW if engine is None else engine
+        self.net = cv2.dnn.readNetFromONNX(str(self.model_path), engine)
         self.blob = np.empty((1, 3, INPUT_SIZE, INPUT_SIZE), dtype=np.float32)
 
         grids, strides = [], []
