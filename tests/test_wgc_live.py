@@ -303,33 +303,30 @@ def test_a_held_frame_does_not_change_while_the_source_does(painted_window, tk_r
 
 
 def test_creating_and_destroying_cameras_holds_no_gpu_memory(painted_window, tk_root):
-    """25 WGC cameras made, used and released. Measured with DXGI's own
+    """WGC cameras made, used and released. Measured with DXGI's own
     accounting: Task Manager's per-process figure charges every opening of a
-    shared surface and never takes it back (README, Known limitations)."""
-    import gc
+    shared surface and never takes it back (README, Known limitations).
 
+    Windows gives the capture buffers back late, several cameras' at once, so
+    usage is a sawtooth: here 3.75 MiB more per camera, and back to the start
+    every five or six, the same over 100 cameras. Only its lowest points say
+    whether anything stays.
+    """
     from rapidshot.util.gpu_memory import process_gpu_memory_mb
 
     window, hwnd = painted_window
 
-    def cycle():
+    def usage_after_a_camera():
         camera = rapidshot.create(source=Window(hwnd), output_color="BGRA")
         try:
             assert _grab(camera, tk_root) is not None
         finally:
             camera.release()
+        return sum(process_gpu_memory_mb().values())
 
-    cycle()                                     # first-use allocations
-    gc.collect()
-    before = process_gpu_memory_mb()
-    for _ in range(25):
-        cycle()
-    gc.collect()
-    after = process_gpu_memory_mb()
-
-    growth = (after["local"] - before["local"]) + (after["non_local"] - before["non_local"])
-    # One 484x367 window surface is under 1 MiB; 25 leaked would be ~17 MiB.
-    assert growth < 4, (before, after)
+    usage = [usage_after_a_camera() for _ in range(40)]
+    # One 484x367 window surface is 0.7 MiB; 28 leaked would be about 19 MiB.
+    assert min(usage[-12:]) - min(usage[:12]) < 4, usage
 
 
 def test_a_slow_consumer_still_gets_the_current_frame(painted_window, tk_root):

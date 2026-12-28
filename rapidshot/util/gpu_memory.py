@@ -38,12 +38,13 @@ def process_gpu_memory_mb() -> Dict[str, float]:
     shared -- and on a discrete one it is VRAM.
     """
     from rapidshot._libs.dxgi import IDXGIAdapter3
+    from rapidshot.util.ctypes_helpers import pointer_to_address
     from rapidshot.util.io import enum_dxgi_adapters
 
     totals = [0, 0]
     for adapter in enum_dxgi_adapters():
         adapter3 = adapter.QueryInterface(IDXGIAdapter3)
-        raw = ctypes.cast(adapter3, ctypes.c_void_p).value
+        raw = pointer_to_address(adapter3)
         vtable = ctypes.cast(raw, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
         query = _QueryVideoMemoryInfo(vtable[_QUERY_VIDEO_MEMORY_INFO])
         for group in (0, 1):  # DXGI_MEMORY_SEGMENT_GROUP_LOCAL, _NON_LOCAL

@@ -10,6 +10,28 @@ each release can be traced back to the plan it implements.
 
 ## [Unreleased]
 
+### Fixed — GPU textures were released late
+
+Reading the address of a captured texture made Python's pointer to it refer to
+itself. `GpuConverter` and `TensorStream` do that for every frame, and so does
+the rest of `rapidshot.native`. The texture, and what it keeps alive, then
+stayed in GPU memory until Python's garbage collector ran, and sometimes longer.
+One camera kept for the whole run was hardly affected; programs that make and
+release cameras were.
+
+20 cameras made, used with a `GpuConverter` for 0.1 s and released, 1080p, Intel:
+
+| GPU memory held by the process | 2.9.0 | Now |
+| --- | --- | --- |
+| Desktop Duplication, cameras 6 to 20 | 10 to 116 MB | 1 MB |
+| Windows.Graphics.Capture, all 20 | 60 to 119 MB | 52 to 60 MB |
+
+What is left with Windows.Graphics.Capture are its own buffers, which Windows
+gives back several cameras later. It does not grow with their number: 100
+cameras of a small window stayed under 24 MB. The live test that compared two
+moments of that, and so failed or passed by the tests before it, now compares
+the lowest points.
+
 ## [2.9.0] - 2026-12-28: Exact changed tiles, and staging only the tiles that moved (ROADMAP § 7.4b)
 
 Exact changed tiles are opt-in, reached only through two new methods. They need

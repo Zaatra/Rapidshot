@@ -29,6 +29,7 @@ from typing import Optional, Tuple
 from rapidshot._libs.d3d11 import ID3D11Texture2D
 from rapidshot.core import hdr
 from rapidshot.core.duplicator import _duplicator_ids
+from rapidshot.util.ctypes_helpers import pointer_to_address
 from rapidshot.util.errors import (
     RapidShotConfigError,
     RapidShotReinitError,
@@ -314,7 +315,7 @@ class WgcBackend:
                             else "bgra")
         target = ({"window": geometry.hwnd} if isinstance(geometry, WindowGeometry)
                   else {"monitor": geometry.hmonitor})
-        device_ptr = ctypes.cast(device.device, ctypes.c_void_p).value
+        device_ptr = pointer_to_address(device.device)
         try:
             self._session = ext.WgcSession(
                 device_ptr, pixel_format=pixel_format, cursor=cursor,

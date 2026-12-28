@@ -1203,10 +1203,10 @@ def _texture_address(frame) -> int:
     what we want — the pointer would otherwise be dangling by the time it
     reached Rust.
     """
-    import ctypes
+    from rapidshot.util.ctypes_helpers import pointer_to_address
 
     texture = frame.d3d11_texture
-    address = ctypes.cast(texture, ctypes.c_void_p).value
+    address = pointer_to_address(texture)
     if not address:
         raise ValueError("Frame's texture pointer is null")
     return int(address)
