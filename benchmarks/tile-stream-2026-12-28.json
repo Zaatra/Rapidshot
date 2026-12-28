@@ -1,0 +1,206 @@
+{
+ "python": "3.13.14",
+ "numpy": "2.5.5",
+ "processor": "Intel64 Family 6 Model 198 Stepping 2, GenuineIntel",
+ "seconds": 3.0,
+ "results": [
+  {
+   "frames": 153,
+   "tiles_per_frame": 1.6339869281045751,
+   "cpu_ms_per_frame": 5.004084967320262,
+   "cpu_share": 0.2535707564834657,
+   "held_mb": 71.1171875,
+   "age_ms_p50": 5.7038,
+   "age_ms_p95": 6.1874199999999995,
+   "way": "frames",
+   "content": "sparse"
+  },
+  {
+   "frames": 152,
+   "tiles_per_frame": 1.631578947368421,
+   "cpu_ms_per_frame": 0.5139802631578947,
+   "cpu_share": 0.025790384928569925,
+   "held_mb": 72.6875,
+   "age_ms_p50": 0.94145,
+   "age_ms_p95": 1.2519849999999997,
+   "way": "tile stream",
+   "content": "sparse"
+  },
+  {
+   "frames": 155,
+   "tiles_per_frame": 1.6387096774193548,
+   "cpu_ms_per_frame": 0.20161290322580644,
+   "cpu_share": 0.010360910119598906,
+   "held_mb": 71.71875,
+   "age_ms_p50": 0.7174,
+   "age_ms_p95": 1.1322899999999996,
+   "way": "one-shot",
+   "content": "sparse"
+  },
+  {
+   "frames": 154,
+   "tiles_per_frame": 1.6363636363636365,
+   "cpu_ms_per_frame": 0.6087662337662337,
+   "cpu_share": 0.031155239262671875,
+   "held_mb": 73.08984375,
+   "age_ms_p50": 0.94845,
+   "age_ms_p95": 1.22229,
+   "way": "tile stream",
+   "content": "sparse"
+  },
+  {
+   "frames": 151,
+   "tiles_per_frame": 1.6291390728476822,
+   "cpu_ms_per_frame": 0.5173841059602649,
+   "cpu_share": 0.025875087167986262,
+   "held_mb": 72.4453125,
+   "age_ms_p50": 0.8442000000000001,
+   "age_ms_p95": 1.1505999999999998,
+   "way": "one-shot",
+   "content": "sparse"
+  },
+  {
+   "frames": 154,
+   "tiles_per_frame": 1.6363636363636365,
+   "cpu_ms_per_frame": 4.362824675324675,
+   "cpu_share": 0.2232266410488009,
+   "held_mb": 70.98046875,
+   "age_ms_p50": 5.7047,
+   "age_ms_p95": 6.183725,
+   "way": "frames",
+   "content": "sparse"
+  },
+  {
+   "frames": 139,
+   "tiles_per_frame": 135.0,
+   "cpu_ms_per_frame": 4.496402877697841,
+   "cpu_share": 0.20777877179064316,
+   "held_mb": 72.26171875,
+   "age_ms_p50": 6.869400000000001,
+   "age_ms_p95": 7.74606,
+   "way": "frames",
+   "content": "dense"
+  },
+  {
+   "frames": 140,
+   "tiles_per_frame": 135.0,
+   "cpu_ms_per_frame": 2.0089285714285716,
+   "cpu_share": 0.09349141521112272,
+   "held_mb": 80.86328125,
+   "age_ms_p50": 3.9741,
+   "age_ms_p95": 4.695684999999999,
+   "way": "tile stream",
+   "content": "dense"
+  },
+  {
+   "frames": 133,
+   "tiles_per_frame": 135.0,
+   "cpu_ms_per_frame": 1.644736842105263,
+   "cpu_share": 0.07272701158984664,
+   "held_mb": 80.71484375,
+   "age_ms_p50": 3.6902,
+   "age_ms_p95": 4.3371200000000005,
+   "way": "one-shot",
+   "content": "dense"
+  },
+  {
+   "frames": 139,
+   "tiles_per_frame": 135.0,
+   "cpu_ms_per_frame": 1.4613309352517985,
+   "cpu_share": 0.06752533741802412,
+   "held_mb": 80.875,
+   "age_ms_p50": 3.8598,
+   "age_ms_p95": 4.9655499999999995,
+   "way": "tile stream",
+   "content": "dense"
+  },
+  {
+   "frames": 136,
+   "tiles_per_frame": 135.0,
+   "cpu_ms_per_frame": 1.0340073529411764,
+   "cpu_share": 0.04683425263911416,
+   "held_mb": 80.41015625,
+   "age_ms_p50": 3.85375,
+   "age_ms_p95": 4.707599999999999,
+   "way": "one-shot",
+   "content": "dense"
+  },
+  {
+   "frames": 133,
+   "tiles_per_frame": 135.0,
+   "cpu_ms_per_frame": 3.8768796992481205,
+   "cpu_share": 0.17132324776931243,
+   "held_mb": 71.37109375,
+   "age_ms_p50": 7.1033,
+   "age_ms_p95": 7.886819999999999,
+   "way": "frames",
+   "content": "dense"
+  },
+  {
+   "frames": 0,
+   "tiles_per_frame": 0.0,
+   "cpu_ms_per_frame": 0.0,
+   "cpu_share": 0.0,
+   "held_mb": 70.625,
+   "age_ms_p50": null,
+   "age_ms_p95": null,
+   "way": "frames",
+   "content": "still"
+  },
+  {
+   "frames": 0,
+   "tiles_per_frame": 0.0,
+   "cpu_ms_per_frame": 31.25,
+   "cpu_share": 0.010351529666246024,
+   "held_mb": 71.4140625,
+   "age_ms_p50": null,
+   "age_ms_p95": null,
+   "way": "tile stream",
+   "content": "still"
+  },
+  {
+   "frames": 0,
+   "tiles_per_frame": 0.0,
+   "cpu_ms_per_frame": 31.25,
+   "cpu_share": 0.01037109159603657,
+   "held_mb": 71.23046875,
+   "age_ms_p50": null,
+   "age_ms_p95": null,
+   "way": "one-shot",
+   "content": "still"
+  },
+  {
+   "frames": 0,
+   "tiles_per_frame": 0.0,
+   "cpu_ms_per_frame": 15.625,
+   "cpu_share": 0.005174465764985337,
+   "held_mb": 70.94921875,
+   "age_ms_p50": null,
+   "age_ms_p95": null,
+   "way": "tile stream",
+   "content": "still"
+  },
+  {
+   "frames": 0,
+   "tiles_per_frame": 0.0,
+   "cpu_ms_per_frame": 15.625,
+   "cpu_share": 0.00519688805353825,
+   "held_mb": 71.01171875,
+   "age_ms_p50": null,
+   "age_ms_p95": null,
+   "way": "one-shot",
+   "content": "still"
+  },
+  {
+   "frames": 0,
+   "tiles_per_frame": 0.0,
+   "cpu_ms_per_frame": 15.625,
+   "cpu_share": 0.005171896974348658,
+   "held_mb": 70.96484375,
+   "age_ms_p50": null,
+   "age_ms_p95": null,
+   "way": "frames",
+   "content": "still"
+  }
+ ]
+}

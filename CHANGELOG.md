@@ -10,12 +10,25 @@ each release can be traced back to the plan it implements.
 
 ## [Unreleased]
 
-### Internal — a prototype of change maps per consumer
+### Added — exact changed tiles from a running stream
 
-`rapidshot/_consumers.py` lets several readers of one capture each get the exact
-tiles that differ from the last frame they finished with. It is private and the
-camera does not use it yet: it settles how 2.10 will work and what it costs.
-Measurements are in ROADMAP § 7.5 and `benchmarks/consumer_history.py`.
+`start()` and the exact-change calls refused each other. `start(tiles=True)` now
+streams tile snapshots under any policy, and `get_latest_tiles()` and
+`get_next_tiles()` read them. Provisional, like the rest of the feature.
+
+- **Each change map is relative to the last frame the consumer finished**, so
+  frames it skipped lose no change, and a tile that changed and changed back is
+  not reported.
+- **`TiledFrame.finish()`** marks a frame as handled, and so does leaving its
+  `with` block normally. After an exception the frame is offered again, on a
+  still screen too. `release()` alone does not finish it.
+- `tight_rectangles=True` is an option of the two readers, and is exact across
+  skipped frames as well.
+- The error from `grab_tiles()` during a stream now names `start(tiles=True)`.
+
+`rapidshot/_consumers.py` already serves several readers of one capture, each
+relative to its own last finished frame. That part has no public API yet.
+Measurements: `benchmarks/tile_stream.py`, `benchmarks/consumer_history.py`.
 
 ### Added — every captured image has an identity
 

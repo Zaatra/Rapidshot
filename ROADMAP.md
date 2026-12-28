@@ -3707,8 +3707,28 @@ bundle = group.capture(target_time=qpc, tolerance_us=1500)
 >
 > Exact in 120 random sequences against a full pixel scan, through the replayed
 > camera, and with four reader threads on a real 800x600 window on both
-> duplicators. **Not done:** tight rectangles for a reader that skipped frames,
-> full-screen 4K on real hardware, wiring to `start()`, and any public API.
+> duplicators. **Not done:** full-screen 4K on real hardware, and a public API for
+> more than one reader.
+>
+> **Exact tiles from a running stream: built 2026-12-28.** `start(tiles=True)`,
+> `get_latest_tiles()`, `get_next_tiles()` and `TiledFrame.finish()`, on the
+> history above with one reader. Settled on the way:
+>
+> - **Each snapshot carries its own last two changes per tile**, not one shared
+>   table. A queue holds older frames, and `drop_oldest` can hand them out in
+>   reverse; the same rule then answers for any two frames, either way round.
+> - **Finishing is separate from releasing.** `release()` in a `finally:` would
+>   otherwise mark a failed frame as handled and lose its changes for good.
+> - **An unfinished frame is offered again.** Windows sends nothing while the
+>   screen is still, so a dialog whose OCR failed would never be retried.
+>
+> Live on Machine A, both duplicators, each policy, sparse and dense, a failure
+> in every sixth frame: over 1,400 maps checked against a full comparison, none wrong.
+> `benchmarks/tile_stream.py`, 1080p, one consumer, process CPU per frame (two
+> runs): 0.51 and 0.61 ms sparse, 2.01 and 1.46 ms dense, against 5.00 and 4.36,
+> 4.50 and 3.88 ms for streaming frames and comparing them. Pixel age once the
+> answer is known: 0.9 against 5.7 ms sparse, 4 against 7 ms dense. Idle CPU was
+> at most 1% of a core for all; the clock is too coarse to rank them.
 
 > **This was numbered 2.9 until 2026-11-26.** 2.9 went to § 7.4b's exact change
 > detection instead, which was ready and measured first. Nothing in this

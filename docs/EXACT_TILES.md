@@ -56,6 +56,22 @@ RapidShot stages only candidate tiles when the dirty hints can be used. It keeps
 
 When most of the screen changes, `grab_tiles()` switches by itself to one whole-frame copy. It needs at least half of the tiles to be read, and at least half of the last such read to have really changed. A few sampled rows prove most tiles changed, and every undecided tile is still compared in full, so the change map stays exact. It returns to tile-by-tile work when the screen calms down. A busy spell can hold one more frame of memory, which is given back over the next calm frames.
 
+## A running stream
+
+`camera.start(tiles=True)` captures tile snapshots continuously. `get_latest_tiles(*, tight_rectangles=False)` and `get_next_tiles(*, tight_rectangles=False)` return a `TiledFrame`, or `None` if none arrives within a second. `policy`, `max_age_ms`, `target_fps` and `region` work as for frames. The source restrictions are those of `grab_tiles()`, and `video_mode` is refused. The frame readers raise `RuntimeError` on a tile stream, and the tile readers on any other.
+
+**What a map is relative to.** `ChangeSet.since` is the last frame the consumer *finished*. A frame is finished by a `with` block that ends without an exception, or by `TiledFrame.finish()`. `release()` returns the pixels and the lease and decides nothing. Frames that were replaced, dropped, expired or not finished are covered by the next map: it lists exactly the tiles whose pixels differ from the finished frame. `accumulated_frames` counts the screen updates between the two. `since` is `None`, and every tile is listed, for the first frame and after a rebuild.
+
+**A frame that was not finished is offered again**, by `get_latest_tiles()` unless a newer one waits, and by `get_next_tiles()` before any later one. It expires under `max_age_ms` like a waiting frame, and an outage withdraws it. It is counted once in `frames_consumed`.
+
+**One consumer.** Taking another frame gives up on an unfinished one, whose `finish()` then raises `RuntimeError`, because the later map was not relative to it. `pool_size_frames` limits the frames held at once (`PoolExhaustedError`), and the `drop_oldest` and `block` queues to one less, as for BGRA frames.
+
+**HDR switched on during a stream** makes the tile readers raise `ValueError` while no frame can be delivered. The stream goes on, and starts again with every tile when HDR goes off.
+
+A stream keeps its own history, so `grab_tiles()` afterwards is still relative to the last frame `grab_tiles()` returned. Audits (`audit_every`) are for `grab_tiles()` only. On a busy screen a stream holds the frame the changes are relative to and up to `pool_size_frames + 1` images for reuse, each one whole frame.
+
+## Tight rectangles
+
 Both exact methods accept `tight_rectangles=True`. The resulting `ChangeSet.tight_rectangles` contains one frame-local bounding rectangle per changed tile, including alpha-only changes. It is `None` when disabled and `()` for an identical image when enabled. Initial and reset frames use the full clipped tile bounds. A tight rectangle encloses all byte changes within a tile and can contain unchanged pixels between them.
 
 `audit_every=N` schedules a full pixel comparison on every Nth eligible guided tile capture. An audit that discovers a changed tile outside the hints reports the corrected pixels and change map and disables hint-guided copies for that capture generation. `camera.change_audit_stats()` reports cumulative audited frames, frames with omissions, and omitted tile counts. Audits sample the stream, so they can miss changes that appear and revert between samples. `audit_every=0` disables sampling.

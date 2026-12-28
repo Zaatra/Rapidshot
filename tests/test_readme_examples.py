@@ -459,6 +459,28 @@ def test_exact_tiles_block_runs_as_printed():
         camera.release()
 
 
+def test_tile_stream_block():
+    """`start(tiles=True)`, `get_latest_tiles()` and a `with` block, as printed."""
+    camera = _exact_camera()
+    try:
+        camera.start(tiles=True)
+        finished = []
+        for _ in range(3):
+            frame = camera.get_latest_tiles()
+            if frame is None:
+                continue
+            with frame:
+                for rect, tile in zip(frame.changes.rectangles, frame.tiles):
+                    left, top, right, bottom = rect
+                    assert tile.shape == (bottom - top, right - left, 4)
+            assert frame.changes.since == (finished[-1] if finished else None)
+            finished.append(frame.frame_id)
+        if not finished:
+            pytest.skip("no frame captured — the screen must be changing")
+    finally:
+        camera.release()
+
+
 def test_exact_tiles_lease_raises_after_release():
     """The README promises `BufferReleasedError`, and the map staying readable."""
     camera = _exact_camera()
@@ -521,7 +543,7 @@ def test_change_audit_stats_block():
 
 
 def test_the_exact_paths_refuse_what_the_readme_says_they_refuse():
-    """Known limitations: DXGI, CPU, BGRA8, SDR, one-shot — and no live stream."""
+    """Known limitations: DXGI, CPU, BGRA8, SDR — and the one-shot calls refuse a live stream."""
     camera = _exact_camera()
     try:
         camera.start(video_mode=False)

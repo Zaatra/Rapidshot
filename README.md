@@ -180,6 +180,7 @@ Clone if you need one to outlive the next frame.
 | NumPy screenshot | `camera.grab()` | Yes | No |
 | Which tiles changed, exactly | `camera.grab_with_changes()` | Yes | No |
 | Only the changed tiles' pixels | `camera.grab_tiles()` | Yes | No |
+| The same, from a running stream | `camera.start(tiles=True)` | Yes | No |
 | Remote desktop, screen sharing | `camera.grab_tiles()`; for long video, `grab_frame()` and a GPU encoder | Either | For the encoder path |
 | One window | `create(source=Window.find(...))` | Either | **Yes** (WGC) |
 | Which backend, measured | `rapidshot.plan(calibrate=True)` | -- | No |
@@ -453,6 +454,43 @@ case in `changes.fallback_reason`.
 changes inside each tile, when `tight_rectangles=True`), `size`,
 `present_time_qpc` (DXGI's own `LastPresentTime`) and `accumulated_frames`.
 The change map stays readable after the frame is released.
+
+#### From a running stream
+
+`start(tiles=True)` delivers the same from a capture thread, under any
+[queue policy](#capturing-to-numpy) and `max_age_ms`:
+
+```python
+import rapidshot
+
+camera = rapidshot.create(output_color="BGRA")
+camera.start(tiles=True)
+try:
+    for _ in range(600):
+        frame = camera.get_latest_tiles()
+        if frame is None:                            # nothing changed for a second
+            continue
+        with frame:
+            for rect, tile in zip(frame.changes.rectangles, frame.tiles):
+                update(rect, tile)
+finally:
+    camera.release()
+```
+
+**Each map is relative to the last frame you finished**, not the last one
+captured. Frames replaced or dropped while your code was busy lose nothing: the
+next map lists every tile that differs, and none that changed and changed back.
+
+**Leaving the `with` block normally finishes the frame. An exception does not**,
+so what you failed to handle is offered again, even if the screen stays still.
+Without `with`, call `frame.finish()`; `frame.release()` alone only gives the
+pixels back. Finish each frame before taking the next. `get_next_tiles()` reads
+in order, as with `policy="block"`, and both take `tight_rectangles=True`.
+
+On a 1080p Intel desktop, finding the changed tiles took 0.5-0.6 ms of CPU a
+frame when little changed and 1.5-2.0 ms when everything did, against 3.9-5.0 ms
+for streaming whole frames and comparing them
+(`benchmarks/tile-stream-2026-12-28.json`).
 
 **It adapts to the screen.** While little changes, `grab_tiles()` works tile by
 tile. When most of the screen changes, as in a game or full-screen video, it
@@ -1176,10 +1214,10 @@ the API may still change before it is considered settled.
   half-drawn screen, it must settle frames itself; a two-acquisition
   confirmation rule was measured and delivered 0 of 128 states at 100/s, which
   is why none ships.
-- **DXGI only, CPU BGRA8, SDR, one-shot.** A GPU output, another colour mode,
-  the WGC backend, an HDR surface or an active `start()` stream raises
-  `ValueError`. Each camera keeps its own history, and the two methods keep
-  separate histories from each other.
+- **DXGI only, CPU BGRA8, SDR.** A GPU output, another colour mode, the WGC
+  backend or an HDR surface raises `ValueError`. So do the two one-shot methods
+  while a stream runs. The two methods and a `start(tiles=True)` stream each
+  keep their own history. A stream has one consumer.
 - **It costs a frame of memory** — 7.91 MiB of private history at 1080p,
   31.64 MiB at 4K — and `tight_rectangles=True` spends extra CPU finding which
   pixels differ inside a tile. In a capture-only run with no search afterwards
@@ -1298,7 +1336,8 @@ From a shell, `rapidshot diagnose` prints the same report.
 | `None` forever in `BGRA` | Pool exhausted: release your frames, or raise `pool_size_frames`. |
 | `PoolExhaustedError` from `grab_tiles()` | Tiled snapshot slots are all leased: release a `TiledFrame`, or raise `pool_size_frames`. |
 | `BufferReleasedError` | A lease was read after `release()`. Copy with `pixels.copy()` or `materialize(rect)` before releasing. |
-| `ValueError` from `grab_with_changes()` / `grab_tiles()` | They are DXGI, CPU, BGRA8, SDR, one-shot only, and refuse an active `start()` stream. |
+| `ValueError` from `grab_with_changes()` / `grab_tiles()` | They are DXGI, CPU, BGRA8, SDR, one-shot only, and refuse an active `start()` stream. For a stream use `start(tiles=True)`. |
+| The same tiles come back from `get_latest_tiles()` | The frame was released but not finished. Use `with`, or call `frame.finish()`. |
 | `AttributeError` on `GpuConverter` | Native extension older than 0.2.0. Upgrade it. |
 | `CrossAdapterRequired` | Capture is on the iGPU and CUDA is on the dGPU: the hybrid case. |
 | `DXGI_ERROR_UNSUPPORTED` on every adapter of a laptop | Python is running on the discrete GPU of a muxless laptop; the error names the setting. See [Hybrid GPU laptops](#hybrid-gpu-laptops). |

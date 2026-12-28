@@ -39,8 +39,9 @@ class ChangeSet:
     tight_rectangles: Optional[Tuple[Rectangle, ...]] = None
     #: The frame this map describes.
     frame_id: Optional[FrameId] = None
-    #: The frame it is relative to: the one this method returned before. None for
-    #: a baseline, which reports every tile because there is nothing to compare.
+    #: The frame it is relative to: the one this method returned before, or on a
+    #: stream the last one finished. None for a baseline, which reports every
+    #: tile because there is nothing to compare.
     since: Optional[FrameId] = None
 
 
@@ -136,12 +137,13 @@ class _LeaseSlots:
 class TiledFrame:
     """A snapshot of BGRA tile pages and its exact change map."""
 
-    __slots__ = ("_pages", "_changes", "_release_token")
+    __slots__ = ("_pages", "_changes", "_release_token", "_on_finish")
 
-    def __init__(self, pages, changes, *, release_token=None):
+    def __init__(self, pages, changes, *, release_token=None, on_finish=None):
         self._pages = pages
         self._changes = changes
         self._release_token = release_token
+        self._on_finish = on_finish
 
     @property
     def changes(self) -> ChangeSet:
@@ -201,8 +203,28 @@ class TiledFrame:
                 ]
         return image
 
+    def finish(self) -> None:
+        """This frame was handled. Releases it if that has not happened yet.
+
+        On a stream the next change map is then relative to this frame. A clean
+        end of a ``with`` block calls this. Finishing it twice has no effect, and
+        a frame from :meth:`~rapidshot.ScreenCapture.grab_tiles` has nothing
+        more to do than release.
+
+        Raises:
+            RuntimeError: If another frame was taken from the stream since. Its
+                map was not relative to this one.
+        """
+        on_finish, self._on_finish = self._on_finish, None
+        self.release()
+        if on_finish is not None:
+            on_finish()
+
     def release(self) -> None:
-        """End the lease and return its slot. Releasing it twice has no effect."""
+        """End the lease and return its slot. Releasing it twice has no effect.
+
+        This does not count as handling a stream's frame: see :meth:`finish`.
+        """
         token = self._release_token
         self._release_token = None
         self._pages = None
@@ -214,7 +236,10 @@ class TiledFrame:
         return self
 
     def __exit__(self, exc_type, exc_value, traceback):
-        self.release()
+        if exc_type is None:
+            self.finish()
+        else:
+            self.release()
 
 
 def _page_array(page, rect):

@@ -45,8 +45,8 @@ class Consumer:
     def __init__(self, history):
         self.reader, self.image, self.id = history.reader(), None, None
 
-    def take(self, now, *, comparable=True):
-        frame = self.reader.take()
+    def take(self, now, *, comparable=True, snapshot=None, tight=False):
+        frame = self.reader.take(snapshot, tight_rectangles=tight)
         if frame is None:
             return None
         changes = frame.changes
@@ -55,7 +55,7 @@ class Consumer:
         if self.image is None or not comparable:
             assert changes.fallback_reason == "baseline" and changes.since is None
             assert changes.reason == ("initial" if self.image is None else "reset")
-            expected = range(len(tile_grid(*changes.size)))
+            expected = dict(enumerate(tile_grid(*changes.size)))
         else:
             assert changes.since == self.id
             expected = scan(self.image, now)
@@ -63,12 +63,14 @@ class Consumer:
         assert changes.indices == tuple(expected)
         grid = tile_grid(*changes.size)
         assert changes.rectangles == tuple(grid[index] for index in expected)
+        if tight:
+            assert changes.tight_rectangles == tuple(expected.values())
         return frame
 
     def finish(self, frame, now):
-        self.reader.finish(frame)
+        frame.finish()
+        assert frame.released
         self.image, self.id = now, frame.frame_id
-        frame.release()
 
 
 def noise(rng, width=320, height=312):
@@ -93,6 +95,7 @@ def run_sequence(number, seen):
     chances = [1.0, 0.6, 0.25, 0.08]
     where, epoch, busy, published = 1, 0, False, False
     epochs = [None] * 4
+    recent = []                                 # frames a queue could still hold
     for _ in range(50):
         busy ^= rng.random() < 0.15
         if rng.random() < 0.15:
@@ -110,17 +113,26 @@ def run_sequence(number, seen):
             continue
         epoch += not published
         published = True
-        history.publish(frame)
+        recent = recent[-4:] + [(history.publish(frame), now, epoch)]
         frame.release()
         for i, reader in enumerate(readers):
             if rng.random() > chances[i]:
                 continue
-            taken = reader.take(now, comparable=epochs[i] == epoch)
+            snapshot, image, its_epoch = None, now, epoch
+            if rng.random() < 0.3:
+                snapshot, image, its_epoch = recent[rng.integers(len(recent))]
+                if snapshot is reader.reader._base:
+                    continue
+                if reader.image is not None and snapshot.step < reader.reader._base.step:
+                    seen["backwards"] += its_epoch == epochs[i]
+            tight = rng.random() < 0.3
+            taken = reader.take(image, comparable=epochs[i] == its_epoch, snapshot=snapshot, tight=tight)
             seen[taken.changes.reason] += 1
+            seen["tight"] += tight and taken.changes.since is not None
             if rng.random() < 0.8:
-                reader.finish(taken, now)
-                epochs[i] = epoch
-                assert reader.reader.take() is None
+                reader.finish(taken, image)
+                epochs[i] = its_epoch
+                assert snapshot is not None or reader.reader.take() is None
             else:
                 seen["failed"] += 1
 
@@ -137,7 +149,7 @@ def test_random_readers_match_a_full_pixel_scan(part, monkeypatch):
             run_sequence(number, seen)
         except Exception as problem:
             raise AssertionError(f"RAPIDSHOT_FUZZ_SEED={SEED}, sequence {number}") from problem
-    assert min(seen[kind] for kind in ("changed", "identical", "reset", "initial", "failed", "never published", "whole")) > 10, seen
+    assert min(seen[kind] for kind in ("changed", "identical", "reset", "initial", "failed", "never published", "whole", "backwards", "tight")) > 10, seen
 
 
 @pytest.mark.parametrize("whole", [False, True])
@@ -222,7 +234,7 @@ def test_a_gap_in_the_numbers_is_not_a_gap_in_the_changes(replay):  # noqa: F811
             frame = camera.grab_tiles()
         history.publish(frame)
         taken = reader.take()
-        reader.finish(taken)
+        taken.finish()
         frames.append(taken)
 
     step()
@@ -263,7 +275,7 @@ def test_reader_threads_can_rebuild_every_image_from_their_changes():
                 for tile, (left, top, right, bottom) in zip(frame.tiles, frame.changes.rectangles):
                     own[top:bottom, left:right] = tile
                 assert np.array_equal(own, images[frame.frame_id])
-                reader.finish(frame)
+                frame.finish()
                 taken[number] += 1
                 threading.Event().wait(number * 0.002)
         except BaseException as error:
@@ -297,7 +309,7 @@ def test_a_stopped_reader_costs_two_snapshots_at_most():
         return sum(isinstance(o, consumers._Snapshot) for o in gc.get_objects())
 
     history.publish(source.capture(noise(rng), everything))
-    reader.finish(reader.take())
+    reader.take().finish()
     for _ in range(5):
         history.publish(source.capture(noise(rng), everything))
     reader.take()
@@ -331,6 +343,8 @@ def test_only_a_tile_that_changed_twice_is_compared(monkeypatch):
     assert compared == [(0, 0, TILE_SIZE, TILE_SIZE)]
     assert twin.take(image).changes is slow.take(image).changes, "worked out once for both"
     assert len(compared) == 1
+    history.publish(source.capture(image, []))
+    assert not history._known, "answers about an older frame are not kept"
 
 
 @pytest.mark.parametrize("pixel", [(0, 0), (127, 127), (7, 50), (8, 50), (60, 3)])
@@ -360,12 +374,13 @@ def test_only_the_frame_taken_last_can_be_finished():
     old = reader.take()
     history.publish(source.capture(noise(rng), [(0, 0, 320, 312)]))
     new = reader.take()
-    with pytest.raises(ValueError):
-        reader.finish(old)
-    reader.finish(new)
+    with pytest.raises(RuntimeError, match="Another frame was taken"):
+        old.finish()
+    assert old.released and reader.last_finished is None
+    new.finish()
     assert reader.last_finished == new.frame_id
-    with pytest.raises(ValueError):
-        reader.finish(new)
+    new.finish()                                # once is enough, twice is harmless
+    assert reader.last_finished == new.frame_id
 
 
 def test_a_frame_without_an_id_cannot_be_published():
