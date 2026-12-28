@@ -143,7 +143,7 @@ Both of the related settings were checked the same way on 2026-09-13:
 
 **Region cameras: fixed on every GPU path.** `GpuConverter`, `GpuPreprocessor12` and the D3D11 `GpuPreprocessor` all converted the whole monitor on a region camera; all three now convert the region, with whole-frame output unchanged bit for bit (§ 10). This changes output for anyone using the two shipped preprocessors on a region camera — which is the fix.
 
-**Next: users, and § 7.3a measured on more than one vendor.** 2.8 has shipped (§ 1). The next step is putting it in front of people and collecting the hardware reports § 1 lists as not run, AMD above all. The feature work continues in § 7.3a, whose encoder measurements so far are one hybrid NVIDIA + Intel laptop -- an `Encoder` that picks each vendor's encoder (NVENC, Quick Sync, AMF) with Media Foundation as the fallback has to be measured on Intel-only and AMD machines before it is built on. After it, the priority order at the end of § 7 (re-ranked on 2026-09-20 to put userbase growth ahead of further capture optimisation) puts an inference path for GPUs that are not NVIDIA; let the first users' reports decide which comes first.
+**Next: § 7.7, the road to 3.0.** It sets the order of work from 2.9.x to 3.0, Windows only. 2.9.x comes first: an internal replay source so CI can test without a desktop, fuzzing of the change map, and an explanation for the soak's memory drift. Hardware reports are still wanted (§ 1 lists what has not run), but AMD-specific work waits until after 3.0. The encoder moves to 2.12, behind a gate: its measurements so far are one hybrid NVIDIA + Intel laptop, so it has to be measured on single-GPU configurations before an `Encoder` is built.
 
 **Do not start another round of D3D12 synchronisation work without a measurement or a user report asking for it.** That seam has been through feature work, hardware validation, adversarial review, four rounds of fixes, targeted regression tests and a clean final pass. The next thing to do here is nothing; the returns are elsewhere.
 
@@ -3207,6 +3207,10 @@ enumerated instead of discovered.
 
 ### 7.3a — 2.7.x: consumers that are not NVIDIA, and media out
 
+> **Rescheduled 2026-12-28 (§ 7.7).** The ONNX Runtime bridge is 2.11 work and
+> has to be rebuilt. The encoder is 2.12 work, built only if direct encoding
+> beats the read-back path measured in step 3 below.
+
 **RapidShot's inference story is CUDA-shaped, and that is a userbase problem
 rather than a technical one.** The internal pipeline is D3D12 and vendor-neutral;
 the polished export path is `to_cupy()` / `to_torch()`, which is CUDA. An AMD or
@@ -3512,7 +3516,10 @@ probabilistic rather than buried, and probably opt-in.
 >   ascending tile indices plus their rectangles, because every measured
 >   consumer wanted rectangles to feed a search, not a set to union. The
 >   bitmask's bounded-state argument applies to a *consumer* accumulating change
->   across frames, which is downstream work and stays there.
+>   across frames, which is downstream work and stays there. **Reversed
+>   2026-12-28 for the history, not the search:** once a stream has several
+>   consumers, only the library knows which frames each one skipped, so 2.10
+>   keeps that history per consumer (§ 7.7).
 > - **`stream.watch(...)` was not built.** It presumes a scheduler inside the
 >   capture library. The measurements said the opposite: an adaptive search
 >   planner, prototyped, was better than any fixed strategy (+8% against a full
@@ -3659,6 +3666,8 @@ a branch**, not a 2.8 deliverable.
 
 #### 7.4e — Multi-monitor temporal alignment
 
+> Not built. Scheduled for 2.13, and first in line to be cut (§ 7.7).
+
 Keep each frame's zero-copy texture and expose
 `FrameBundle(frames, target_qpc, max_skew_us, missing_sources)`, composing only
 when `.compose()` is called. **Do not call it synchronisation.** Monitors present
@@ -3669,7 +3678,13 @@ independently, so this is *alignment within a tolerance* using each frame's
 bundle = group.capture(target_time=qpc, tolerance_us=1500)
 ```
 
-### 7.5 — 2.10: many consumers, and earned trust
+### 7.5 — Many consumers, and earned trust
+
+> **Split across releases 2026-12-28 (§ 7.7).** `SharedFrameBus` is 2.12, inside
+> one process first; sharing between processes follows 3.0. The public API
+> freeze is 2.13. The hardware matrix keeps collecting reports throughout. The
+> OBS bridge waits until after 3.0. "The next release's content" below was
+> written before that split.
 
 > **Per-consumer change history: prototyped 2026-12-28, and it is cheap enough.**
 > `rapidshot/_consumers.py` (private, not wired to the camera). Several readers
@@ -3938,9 +3953,16 @@ changes, and § 3's rule still applies to every row of it.
 > 0.2.1, so none of it needs a toolchain. The matrix itself is the work that
 > remains, and it is not code.
 
-**Freeze the public API here**, before 3.0 moves the boundary underneath it.
+**Freeze the public API in 2.13**, before 3.0 removes what it deprecates (§ 7.7).
 
-### 7.6 — 3.0: the portable boundary
+### 7.6 — The portable boundary (with the Linux release, not 3.0)
+
+> **Moved out of 3.0, 2026-12-28.** This section used to define 3.0. With other
+> operating systems parked, the boundary has no second platform to serve and no
+> known user asking to embed it, so it moves to the release that starts Linux
+> (§ 9). 3.0 is now § 7.7. The argument below is unchanged; read its "3.0" as
+> that later release. **`.rsrec` does not wait for it:** an internal replay
+> source is 2.9.x work, and the public format is 2.13.
 
 **Not "rewrite it in Rust".** § 4 settled that a native capture core is not worth
 building for performance — 0.003 ms/frame — and that measurement stands. The
@@ -3970,7 +3992,226 @@ multiplying across platforms, it stops being a nice-to-have.
 **Do not start the ABI before § 7.3's sources and § 7.4's `ChangeSet` have
 shipped.** An ABI frozen around an unproven design is worse than no ABI.
 
+### 7.7 — The road to 3.0
+
+> **Set 2026-12-28, after 2.9.0.** Five outside proposals for 3.0 were checked
+> against the released code and this document's measurements, and this section
+> is what survived. **It decides the order of work from 2.9.x to 3.0**; the
+> sections above still hold the design arguments and the evidence.
+>
+> **Scope until 3.0 ships: Windows only.** Other operating systems, AMD-specific
+> work and further HDR work wait. AMD hardware reports are still welcome.
+
+**What 3.0 is:**
+
+> Capture the screen once, and give every consumer exactly the pixels it needs:
+> whole, changed-only, as a model tensor, or as encoded video. No consumer slows
+> another down, and every result can be checked.
+
+Most of what the proposals asked for already exists. Six gaps remain:
+
+1. Exact changed tiles work for one-shot capture only, not for a running stream.
+2. One capture cannot feed several consumers.
+3. There is no async or event-driven API.
+4. Tensors lack letterboxing, per-channel mean/std, and mapping boxes back to
+   the screen.
+5. There is no encoder, only the NV12 texture an encoder needs.
+6. The public API has inconsistencies that only a major version can fix.
+
+| Release | Theme | Why here |
+| --- | --- | --- |
+| **2.9.x** | Settle and prove | Closes open evidence, and gives later releases a way to test without a live desktop |
+| **2.10** | Changes as a stream | Extends the feature nobody else has, on the CPU, where it is already proven |
+| **2.11** | Model-ready tensors | Small, independent, and what ML users otherwise write by hand |
+| **2.12** | Capture once, on the GPU | § 7.5's shared bus, with the encoder as its first demanding consumer |
+| **2.13** | Windows edges and API freeze | Finishes sources and recovery, and warns about everything 3.0 removes |
+| **3.0** | The contract | Removes what 2.13 deprecated. No new features |
+
+**Every feature ships in a 2.x release first**, so 3.0 carries only the breaking
+changes. Limits marked † below are targets proposed here, not measurements.
+
+#### 2.9.x — settle and prove
+
+| Work | Done when |
+| --- | --- |
+| **Replay source (internal).** Feeds recorded or synthetic frames, with timestamps, dirty rects, gaps and resets, through the normal capture path | Exact tiles, stream policies and recovery run in CI with no desktop |
+| **Fuzz the change map**: scattered, alpha-only, edge-clipped and sub-tile edits, with frame gaps | 10,000† cases per CI run agree with a full pixel scan |
+| **Explain the memory drift.** The one-hour soak's private commit drifted +8.48 MiB/hour with no known source | A 24-hour run is flat, or the growth has a named cause |
+| **Add `wc-cuda` to `rapidshot benchmark`.** It wraps `windows-capture` and delivers PyTorch CUDA tensors, which makes it the nearest rival to the GPU path | It appears in the published tables, verified like every other path |
+| **Correct `SECURITY.md`**, which still lists 2.8.x as the supported line | 2.9.x is listed |
+| **Recover the RTX harness fixes** (loose ends, below) | The fixed scripts are pushed, or known to be gone |
+
+The replay source comes first because CI has no desktop, and everything in 2.10
+and 2.12 is about ordering and dropped frames, which live capture cannot
+reproduce. It was ranked 12th, inside § 7.6.
+
+#### 2.10 — changes as a stream
+
+| Work | Done when |
+| --- | --- |
+| **Exact changes from a running stream.** Today `start()` and the exact paths refuse each other | Every change map matches an independent comparison, under every policy |
+| **Change history per consumer.** Each map is relative to the last frame *that consumer* took, not the last one captured | A slow consumer misses no change on frames it skipped |
+| **Subscriptions.** Several regions on one camera, each with its own `max_rate`, `policy` and `max_age_ms` | Four consumers cause one acquisition per frame, not four |
+| **`wait_for_change(region, after, timeout)`** | It replaces `sleep()` in an automation script, and never misses a change made before the call |
+| **`async for` and `on_change(callback)`** | Cancelling leaves no thread or lease behind; a slow callback never blocks capture |
+| **Exact changes for single windows** | Works on WGC, using its dirty regions where Windows offers them and a full comparison otherwise |
+| Recipes: change-gated OCR, "wait until the dialog appears" | They run in CI against the replay source |
+
+**Prototype the per-consumer history first; the rest of 2.10 stands on it.**
+When a consumer skips frames, merging the skipped change lists is cheap but
+reports a tile that changed and changed back. `grab_tiles()` already shares
+unchanged tile pages between snapshots, so a consumer can hold its own page
+list, skip every page that is the same object, and compare only the rest. That
+keeps the word "exact" true. If it proves too slow, ship the merged list and
+document the difference.
+
+**This does not reopen § 4's search-strategy decision.** A subscription delivers
+a region's frames and its change map. What to search, and whether to run a
+model, stays with the consumer.
+
+#### 2.11 — model-ready tensors
+
+| Work | Done when |
+| --- | --- |
+| **Letterbox**, with scale and padding recorded on the tensor | Same single dispatch as today; matches a CPU reference within 1/255† |
+| **`tensor.to_screen(boxes)`**, covering crop, letterbox, region, window and rotation | Round trip within 1 physical pixel† |
+| **Per-channel mean and std** | Matches the usual ImageNet and CLIP preprocessing |
+| **Rotated displays in `GpuConverter`** (§ 10) | 90, 180 and 270° match `grab()`, checked on a display that is really rotated |
+| **Remove the "drop on the creating thread" rule** from the five public GPU classes | Build on one thread, release on another, nothing leaks |
+| **`rapidshot-ort`**, § 7.3a's separate ONNX Runtime + DirectML package | Rebuilt, published, and checked numerically |
+| *Experiment:* **same-adapter overlap with CUDA** through a shared fence, where `GpuTensor.sync()` blocks the whole stream today | Ships only if pixel age improves, with 0 wrong frames in 10,000† |
+
+**The overlap item is an experiment because the nearest measurement went the
+other way.** On the hybrid laptop § 7.0's GPU-side semaphore wait bought no
+latency (35.96 ms p50 against 35.13 ms blocking) and cost more CPU. That was the
+cross-adapter path, limited by a 16 MB copy that a same-adapter tensor does not
+make, so the question is open, but the default answer is no.
+
+#### 2.12 — capture once, on the GPU
+
+| Work | Done when |
+| --- | --- |
+| **`SharedFrameBus`, inside one process** (§ 7.5). A fixed ring of GPU frames; each consumer signals its own fence | One paused consumer adds at most 10%† to the others' p95 pixel age, and memory does not grow |
+| *Experiment:* **NV12 texture straight into NVENC and Intel's oneVPL**, no CPU copy (§ 7.3a, "not yet measured") | Measured on hybrid, NVIDIA-only and Intel-only configurations |
+| **`rapidshot.Encoder`**, H.264 and HEVC: bitrate and keyframe control, packets out | Beats the read-back path re-run on the same machine; its best so far is 25.7 ms screen to packet, 80 fps, 5.0 ms CPU a frame |
+| *Experiment:* **GPU-only change gate**: decide on the GPU, never read back | Ships only if it beats the CPU gate on both CPU use and detection latency |
+| Example: detector, OCR and recorder from one capture | Runs on every test machine |
+
+**The encoder gate is real.** If direct encoding does not beat the read-back
+path, ship a documented PyAV recipe rather than an `Encoder` class. Muxing stays
+with FFmpeg or PyAV either way (§ 8), and any encoder header needs a licence
+check before it is included.
+
+**The GPU-only gate is not the comparison § 4 rejected.** That one read the
+frame back, and the readback dominated every arm. Never reading back is
+untested. It has to report latency as well as work saved: on the RTX 4060 laptop
+gating removed 75% of inference calls, but first detection rose from about 21 ms
+to 37-41 ms because the GPU clocks down between calls
+(`docs/change-detection/rtx-4060-2.9.0.md`).
+
+#### 2.13 — Windows edges and API freeze
+
+| Work | Done when |
+| --- | --- |
+| **Window options**: client area only, cursor, border. The native code already has cursor and border; `create()` does not expose them | Correct on scaled and mixed-DPI displays |
+| **Cursor drawn into the image**, as an option on Desktop Duplication | All three cursor types match a reference |
+| **Leased read-only view** of the captured frame, for consumers that read a few pixels. `windows-capture` costs about 500 µs a frame there against 1,770 µs here, because it hands out a view instead of a copy | Within 20%† of 500 µs |
+| **Several monitors** (§ 7.4e), and regions that cross displays | Time skew is always reported, never hidden |
+| **Live recovery table**: unplug, adapter change, fullscreen, lock, UAC, sleep, remote desktop | Every row run on real hardware, for both backends |
+| **Public record and replay** (`.rsrec`) | A bug recorded on one PC replays on another |
+| **Deprecation warnings** for everything in the 3.0 table | Each names its replacement |
+| **Hosted docs and a migration guide** | Every 2.x call that changes has a before and after |
+
+#### 3.0 — the contract
+
+Remove what 2.13 deprecated, mark the exact-change and bus APIs stable, and pass
+the exit criteria below. **No new features.** Leave time between 2.13 and 3.0 for
+users to meet the warnings.
+
+| Today | In 3.0 |
+| --- | --- |
+| Two unrelated base errors, `RapidshotError` and `RapidShotError`, while released-buffer errors are plain `RuntimeError` | One exported base class, with separate errors for "try again", "source is gone" and "misuse" |
+| `grab_frame()` returns `None` both for "nothing changed" and for "capture has permanently failed" | `None` means nothing new. A permanent failure raises |
+| `device_idx`, `output_idx` and `source` all choose what to capture | `source=` only |
+| `nvidia_gpu=True` | An output choice that does not name a vendor |
+| `grab_with_changes()` and `grab_tiles()` keep separate histories, so mixing them costs a second baseline | One history per consumer |
+| `GpuPreprocessor` and `GpuPreprocessor12`, which skip pixels when shrinking | `GpuConverter` only |
+| Creating a camera changes DPI awareness for the whole host program | Explicit and documented |
+
+`dxcam_compat` and Python 3.9 both stay; nothing here needs them gone. Pixel
+format, colour space, backend and source are already separate in the API, so
+AMD, HDR output and other systems can arrive in 3.x without another break.
+
+**What it should look like.** Proposed API; none of it exists yet:
+
+```python
+camera = rapidshot.create(source=rapidshot.Monitor(0))
+
+with camera.share() as bus:
+    detector = bus.tensors(size=(640, 640), fit="letterbox",
+                           dtype="float16", max_age_ms=12)
+    chat     = bus.changes(region=(0, 800, 600, 1080), max_rate=5)
+    video    = bus.encode("hevc", bitrate=8_000_000, max_rate=60)
+
+    for tensor in detector:
+        boxes = tensor.to_screen(model(tensor.to_torch()))
+```
+
+**Exit criteria.** Freeze these limits before the runs that score them, as 2.9
+did.
+
+| Area | Requirement | Where 2.9.0 stands |
+| --- | --- | --- |
+| Exactness | 0 missed tiles in fuzzing, the soak, and every consumer | 0 in 187 audits, one-shot only |
+| GPU frames | 0 wrong frames with a slow consumer | 28 of 60 wrong without the handshake, 0 with it |
+| Isolation | A paused consumer adds ≤10%† to the others' p95 | No bus yet |
+| Endurance | 24 hours, 1,000† camera create/destroy cycles, no unexplained growth | 1 hour, with unexplained drift |
+| Idle cost | Exact paths ≤5% above plain `grab()` | Passes on Intel and on NVIDIA capture; the hybrid-mode run was inconclusive for tiles |
+| Coordinates | Boxes map back within 1 pixel† | Not built |
+| Encoding | Beats the read-back path, or ships as a recipe | Read-back path: 25.7 ms, 80 fps, 5.0 ms CPU |
+| Recovery | Every row of the live table passes | Partly run |
+| Regressions | Nothing over 5%† slower than 2.9 | Harness exists |
+| Rivals | Fresher pixels than DXcam, `windows-capture` and `wc-cuda` at equal correctness | Measured against the first two |
+
+**What 3.0 will still not do**, and should say so: capture games before Windows
+composes them, or show protected video; prevent a frame from mixing two desktop
+updates (§ 4); claim AMD support before an AMD GPU has captured with it; return
+HDR as HDR; or share frames between processes, which is the first 3.x candidate.
+
+**If time runs short, cut in this order:** several monitors, the drawn cursor,
+the GPU-only gate, the encoder, the leased view. **Do not cut** the replay
+source, per-consumer history, the shared bus, letterboxing with `to_screen()`,
+or the API cleanup.
+
+**Proposed again, and still closed.** NVFBC (§ 8), a native core for speed, GPU
+comparison with readback, the adaptive idle wait and scroll tracking (§ 4), and
+Media Foundation as the encoder (§ 7.3a) were all in the proposals. None came
+with a measurement that contradicts the ones here.
+
+**Two loose ends that could lose work:**
+
+- **The RTX harness fixes are not in the pushed branch.**
+  `docs/change-detection/rtx-4060-2.9.0.md` says the harness defects are fixed
+  on `bench/rtx-harness`. As of 2026-12-28 that branch ends at `a7d9d88`, which
+  has no `capture_cost_probe.py` and no `preload_dlls()` call. **Push the fixes
+  from the RTX laptop before deleting the branch or cleaning that machine**;
+  2.12's measurements need them.
+- **The `rapidshot-ort` source was never committed, and has not been found.** A
+  0.1.0 existed on 2026-11-05. Development notes from that day record the
+  approach, and 1.47 ms p50 against 3.6-3.8 ms for reading back and uploading
+  again (640x640 FP16, a small convolutional model, Intel iGPU). No artifact
+  backs those figures here, so re-measure them with the rebuilt package. One
+  trap to keep: the `onnxruntime` Python package links ORT statically into its
+  extension module, so an allocation made through the `onnxruntime.dll` beside
+  it means nothing to a user's `InferenceSession`. The bridge has to own its
+  session, and § 7.3a's `run_ort(session)` sketch cannot work as drawn.
+
 ### Priority order
+
+> **Superseded through 3.0 by § 7.7, 2026-12-28.** Kept because other entries
+> cite these numbers. Items 1, 2, 5 and 6 have shipped. Item 3 is 2.11; 4 and 7
+> are 2.12; 13 is 2.13; 12 is split between 2.9.x, 2.13 and the Linux release. 8
+> has its tool and is collecting reports. 9, 10, 11 and 14 wait until after 3.0.
 
 Reordered 2026-09-20, after 2.6 shipped and after the 7.4a measurements. The
 change is that capture features are no longer treated as equally important:
@@ -4109,6 +4350,8 @@ the design.
 
 **Game Capture-style API injection: not ours.** OBS hooks D3D/Vulkan/OpenGL inside the application and captures before composition, which is why it beats every compositor-based approach on games. Matching it means process injection, hook maintenance across graphics APIs, and anti-cheat compatibility — a separate project with a separate risk profile. § 7 states the boundary; this is the entry that says do not cross it.
 
+**NVFBC: do not build.** NVIDIA lists it as deprecated on Windows 10 and later, with version 1803 the last it supports. It would also tie capture to one vendor for a frame that Desktop Duplication already leaves on the GPU.
+
 **There are now two sanctioned ways to reach the same frames without crossing it**, and both are better first moves than a hook. § 7.5's **OBS bridge** consumes what OBS Game Capture already captured, through an optional, separately licensed plugin — OBS keeps the injection and the maintenance, RapidShot gets the texture. § 9's **producer SDK** lets an application publish its own surface deliberately, which is lower latency than desktop capture and carries no anti-cheat exposure at all. Build the consenting paths, then ask whether anyone still wants the other one. If a hook is ever reconsidered it belongs in a separate distribution with its own risk profile, never in the core.
 
 **`policy="adaptive"` backpressure: postponed, not rejected.** Automatic resolution and frame-rate adjustment sounds attractive and produces systems whose behaviour cannot be reasoned about. Ship the deterministic policies in § 7.4c, collect usage data, then revisit. The freshness contract there — `max_age_ms` with an explicit `policy` — is the deterministic way to express most of what `adaptive` was reaching for.
@@ -4135,7 +4378,9 @@ If demand appears: a separate `rapidshot-directml` package, or a Python-side `ct
 macOS ScreenCaptureKit and Linux PipeWire + XDG Portal. This is the one stage
 that genuinely justifies a native core, and that decision drives § 7.6 rather
 than the reverse — **§ 7.6's boundary lands first, or every platform grows its
-own private notion of a frame.**
+own private notion of a frame.** Since 2026-12-28 that boundary ships with the
+Linux release rather than in 3.0, and none of this starts before 3.0 is out
+(§ 7.7).
 
 Realistic cost is roughly six months with a native-graphics-fluent co-maintainer
 — **that estimate belongs here, not to a Windows-only core**, which is a few
@@ -4268,7 +4513,7 @@ through the § 7.6 ABI.
 
 - **`test_nearest_output_matches_a_cpu_reference` never runs.** It skips unless a frame exposes `frame_buffer`, and no `Frame` does. Its intent — converter output against numbers computed on the CPU — is now covered by the identity-size slice checks in `test_gpu_converter_crop.py` and `test_gpu_converter_batch.py`. Delete it or rewrite it on those; it should not stay as a skip that reads like coverage.
 
-- **`GpuConverter` does not handle rotated displays.** The captured surface is unrotated and frame coordinates are not translated onto it, so `crop` and `regions` are refused when `Frame.rotation_angle` is non-zero, and a rotated frame without a crop converts the unrotated surface — as `GpuPreprocessor12` always has. Not testable on either development machine.
+- **`GpuConverter` does not handle rotated displays.** The captured surface is unrotated and frame coordinates are not translated onto it, so `crop` and `regions` are refused when `Frame.rotation_angle` is non-zero, and a rotated frame without a crop converts the unrotated surface — as `GpuPreprocessor12` always has. Not testable on either development machine. Scheduled for 2.11 (§ 7.7).
 
 - **`GpuConverter` input formats other than `B8G8R8A8_UNORM` have never been exercised.** `R8G8B8A8`, `R10G10B10A2` and `R16G16B16A16_FLOAT` are accepted by reasoning about how `Texture2D<float4>` reads each format, not by measurement; a D3D12 converter cannot be built over a synthetic texture (§ 2), so this needs a real HDR or 10-bit desktop.
 
@@ -4585,7 +4830,7 @@ through the § 7.6 ABI.
   The map collapses **24×** given 2 ms of slack, so it is pure GPU wait on NVIDIA exactly as on Intel — the finding reproduces on entirely different hardware. And **fps still does not move**: 165.2 → 165.0 across the range where the map goes from 1.5 ms to 0.06 ms. The 5 ms row is the sleep exceeding the frame period, not a property of the map.
 
   So the conclusion holds at 165 fps and is no longer conditional on a slow panel: pipelining the map away buys **no throughput**, only ~1.5 ms of calling-thread time per frame (24% of a 6.1 ms `grab()`). Worth having for a consumer that needs the CPU, still not worth the semantic change on its own. Treat the ">144 Hz" trigger above as **discharged**.
-- **No hosted docs.** Release automation exists as of 2.0.0 (§ 5); `GOVERNANCE.md` and OpenSSF Scorecard remain outstanding (§ 7).
+- **No hosted docs.** Scheduled for 2.13 (§ 7.7). Release automation exists as of 2.0.0 (§ 5); `GOVERNANCE.md` and OpenSSF Scorecard remain outstanding (§ 7).
 
 ---
 
