@@ -7,8 +7,9 @@
 
 **The Windows desktop, in Python, fresher than DXcam and mss on every PC we
 measured: a NumPy array when you want one, a model-ready GPU tensor when you
-don't, and only the tiles that actually changed, verified byte for byte and, new
-in 2.10, delivered as a stream, a callback or an `async for`. Python 3.9 to 3.15.**
+don't (letterboxed and normalized, with the model's boxes mapped back to the screen,
+new in 2.11), and only the tiles that actually changed, verified byte for byte and
+delivered as a stream, a callback or an `async for`. Python 3.9 to 3.15.**
 
 ```text
 Windows desktop ─┬─ native GPU frame → fused preprocessing → Torch / CuPy / DLPack
@@ -222,8 +223,10 @@ chroma left-sited, as H.264 and HEVC expect, 0.4.0 tone-maps HDR into NV12,
 0.5.0 adds NV12 written straight into a texture for a hardware encoder and
 stops `GpuConverter` blocking other Python threads while the GPU works,
 0.6.0 makes an idle poll of the optional native duplicator
-(`RAPIDSHOT_DUPLICATOR=native`) cheaper, and 0.7.0 has it name a locked PC or a
-sleeping display when capture is refused. With
+(`RAPIDSHOT_DUPLICATOR=native`) cheaper, 0.7.0 has it name a locked PC or a
+sleeping display when capture is refused, and 0.8.0 adds letterboxing, a mean and
+std per colour, upright tensors from rotated displays, and GPU objects that any
+thread may release. With
 an older extension, RapidShot names the version a feature needs instead of
 failing obscurely:
 
@@ -401,6 +404,9 @@ if frame is not None:
 next capture. Reading it after release raises `BufferReleasedError` rather than
 returning stale pixels. To keep the data, use `frame.copy()` or
 `np.array(frame, copy=True)`.
+
+On a rotated display, and for a `BGRA` region, no reused buffer fits: you get an
+array of your own, whose `release()` does nothing. The same code handles both.
 
 Forgetting to release is never *corrupting*: the pool will not hand out a
 buffer someone is still reading. With a conversion (`RGB`, `BGR`, `RGBA`,
@@ -766,9 +772,13 @@ time a frame waited for you.
 | `dtype` | `"float32"`, `"float16"`, `"uint8"` |
 | `layout` | `"nchw"` (default), `"nhwc"` |
 | `sampling` | `"bilinear"` (default), `"nearest"` |
-| `normalize` | `True` → 0..1, `False` → 0..255 |
+| `normalize` | `True` → 0..1, `False` → 0..255, `"imagenet"` / `"clip"` → 0..1 with that mean and std (2.11) |
+| `mean`, `std` | any others: one number, or `(red, green, blue)` whatever `bgr` is (2.11) |
 | `bgr` | channel order |
 | `crop` | `(left, top, right, bottom)`, frame coordinates, applied before resize |
+| rotated displays | upright, as from `grab()`, in the same dispatch; `crop` and `regions` too (2.11, `rapidshot-native` 0.8.0) |
+| `fit` | `"stretch"` (default), `"letterbox"`: keeps the shape and pads (2.11) |
+| `pad_color` | the padding, 0 to 255; 114 by default, black for encoder input |
 | `batch` / `regions=` | multi-ROI, **one dispatch**, returns `(N, …)` |
 | `pixel_format` | `"nv12"` / `"p010"` for encoder input |
 | `output` | `"buffer"` (default) or `"texture"`: NV12 written into a texture a hardware encoder reads |
@@ -781,6 +791,45 @@ tensor = converter.process(frame, regions=[
     (0, 0, 400, 300), (800, 40, 1000, 240),
 ])                                          # (2, 3, 224, 224)
 ```
+
+**Letterbox, and boxes back to the screen** (2.11; the letterbox needs
+`rapidshot-native` 0.8.0). `fit="letterbox"` resizes and pads as Ultralytics' YOLO
+does, in the same dispatch; on the Intel GPU it was measured on, at no extra cost. `to_screen()` maps what the model
+found back to desktop pixels, whichever way the tensor was made:
+
+```python
+converter = rapidshot.GpuConverter(frame, (640, 640), fit="letterbox")
+tensor = converter.process(frame)
+boxes = model(tensor.to_torch())            # (left, top, right, bottom, ...) in tensor pixels
+on_screen = tensor.to_screen(boxes)         # the same, in desktop pixels
+```
+
+It adds no error of its own: at 1080p and 4K it names the exact pixel that was sampled.
+It undoes the letterbox or stretch, the crop, the camera's region, the rotation of
+the display, and the position of the display or window. It takes lists, NumPy and
+CuPy arrays and Torch tensors, and leaves further columns such as the confidence
+alone. With a batch, say which region: `to_screen(boxes, 1)`. If the answer comes
+after the next frame was converted, keep `tensor.geometry` from before: it does not
+change, and has the scale, the padding and a `to_screen()` of its own.
+
+**Mean and std** (2.11) are applied in the same dispatch, and to the padding too:
+
+```python
+converter = rapidshot.GpuConverter(frame, (224, 224), normalize="imagenet")
+converter = rapidshot.GpuConverter(frame, (224, 224), mean=0.5, std=0.5)    # -1..1
+```
+
+They are in the range `normalize` gives, so 0..1, or 0..255 with `normalize=False`; a
+mean that is plainly for the other range is refused. Values that differ between the
+colours need `rapidshot-native` 0.8.0. The resize stays bilinear, where CLIP's own
+preprocessing is bicubic and crops the middle: `crop=` does the second.
+
+**Threads.** Any thread may use and release a converter or a `TensorTransfer`, one
+at a time: converting with, reading or transferring from a converter that another
+thread is using raises. It has one output buffer, so give threads that work side by
+side a converter each. Before
+`rapidshot-native` 0.8.0, only the thread that created one may use or release it:
+released anywhere else, its GPU memory leaks.
 
 Payload sizes at 640², which is what crosses a bus if anything has to:
 
@@ -1340,7 +1389,7 @@ instead, so it can be tracked as a bug.
 ## Known limitations
 
 **Exact changed tiles: what the contract does and does not promise.** The
-feature is opt-in and still marked provisional in 2.10 — its evidence comes from one
+feature is opt-in and still marked provisional — its evidence comes from one
 Intel integrated GPU and one RTX 4060 laptop, and AMD capture is untested, so
 the API may still change before it is considered settled.
 
@@ -1493,6 +1542,9 @@ From a shell, `rapidshot diagnose` prints the same report.
 For consumers that bind GPU resources directly, such as DirectML, ONNX Runtime
 or a custom CUDA kernel, the underlying handles are reachable:
 
+- [`rapidshot-ort`](ort/README.md), a package of its own, runs an ONNX model on a
+  converter's tensor through DirectML, on an Intel, AMD or NVIDIA GPU, without a copy
+  through the CPU.
 - `converter.output_resource_address`: the `ID3D12Resource` address, the
   vendor-neutral route for DirectML and ONNX Runtime. It is on the converter,
   not the tensor, and covers the whole buffer including every batch slot;
@@ -1510,6 +1562,15 @@ worked, commented versions. You should not need any of this to use
 
 ## What's new
 
+- **2.11** (with rapidshot-native 0.8.0): **model-ready tensors.**
+  `GpuConverter(fit="letterbox")` keeps the shape and pads as Ultralytics does, and
+  `tensor.to_screen(boxes)` puts a model's boxes back on the desktop.
+  `normalize="imagenet"`, `"clip"` or your own `mean=` and `std=` are applied in the
+  same dispatch. Tensors from rotated displays are upright, any thread may use and
+  release a converter, and every `grab()` frame has a `release()`.
+  [`rapidshot-ort`](ort/README.md), a package of its own, runs ONNX models on the
+  tensor through DirectML. **Fixed:** a converter read with `to_cupy()` or
+  `to_torch()` never gave its CUDA memory back, in every release since 2.6.0.
 - **2.10** (with rapidshot-native 0.7.0): **screen changes as a stream.**
   `start(tiles=True)` streams exact changed tiles, and `camera.add_reader()`
   gives each consumer its own region, rate and change map from one capture.
@@ -1561,6 +1622,11 @@ worked, commented versions. You should not need any of this to use
 
 Every change, with the measurement behind it, is in
 [`CHANGELOG.md`](https://github.com/Zaatra/Rapidshot/blob/main/CHANGELOG.md).
+
+**Upgrading from 2.10:** no code needs to change unless you turned the tensors of a
+rotated display yourself: with `rapidshot-native` 0.8.0 they are upright already. The
+native floor is still `rapidshot-native >= 0.5.0`, so an installed older one stays
+until you run `pip install --upgrade rapidshot-native`.
 
 **Upgrading from 2.9:** no code needs to change, and the native floor is still
 `rapidshot-native >= 0.5.0`. While the display is asleep, the PC locked or the

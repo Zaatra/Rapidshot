@@ -756,6 +756,9 @@ impl Submitter {
     }
 }
 
+// SAFETY: as for `Converter12`.
+unsafe impl Send for CrossAdapterTransfer {}
+
 impl Drop for CrossAdapterTransfer {
     fn drop(&mut self) {
         if self.submission_health.get() == SubmissionHealth::Quarantined {
@@ -1246,20 +1249,6 @@ impl CrossAdapterTransfer {
         self.submission_health.get() == SubmissionHealth::Quarantined
     }
 
-    /// Copy one captured frame into the shared heap.
-    ///
-    /// Blocks until the source GPU has finished, so the frame is readable from
-    /// the destination adapter by the time this returns.
-    pub fn transfer(&self, texture: &ID3D11Texture2D, source_id: u64) -> windows::core::Result<()> {
-        self.copy_from(texture, false, source_id)
-    }
-
-    /// Copy the texture into the shared heap, optionally mirroring the same
-    /// copy into the source-side readback buffer.
-    ///
-    /// Both copies go into one command list on purpose: submitted separately
-    /// they would see different content, because the duplicated surface is
-    /// live.
     /// Open the capture texture on the source device, reusing the last one.
     ///
     /// Keyed on the raw pointer rather than assumed stable: a changed surface
@@ -1302,141 +1291,6 @@ impl CrossAdapterTransfer {
         *self.cached_shared.borrow_mut() = Some((shared.clone(), handle));
         self.cached_texture.set(key);
         Ok(shared)
-    }
-
-    fn copy_from(
-        &self,
-        texture: &ID3D11Texture2D,
-        with_reference: bool,
-        source_id: u64,
-    ) -> windows::core::Result<()> {
-        self.ensure_submission_usable()?;
-        let mut desc = Default::default();
-        unsafe { texture.GetDesc(&mut desc) };
-        self.validate_texture_desc(&desc)?;
-
-        // Drain any outstanding async submission before touching the source
-        // allocator. `transfer_async()` waits for the *previous* one at its own
-        // entry, but a caller who submits asynchronously and then synchronises
-        // GPU-side -- the whole point of `shared_fence_handle` -- never returns
-        // through that path. `begin()` below resets the allocator the GPU may
-        // still be reading, which is device removal or corruption.
-        self.wait_shared_fence(self.shared_fence_value.get())?;
-
-        let shared = self.open_capture_texture(texture, source_id)?;
-        self.capture_order.order(&self.src.queue, texture)?;
-
-        if with_reference {
-            return self.copy_via_snapshot(&shared);
-        }
-
-        let mut src_location = D3D12_TEXTURE_COPY_LOCATION {
-            pResource: core::mem::ManuallyDrop::new(Some(shared)),
-            Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
-                SubresourceIndex: 0,
-            },
-        };
-        let mut destination = placed_location(&self.src_buffer, self.footprint);
-
-        let list = self.src.begin()?;
-        unsafe { list.CopyTextureRegion(&destination, 0, 0, 0, &src_location, None) };
-        let submitted = self.src.end_and_wait();
-
-        // pResource is a ManuallyDrop, so every reference is released by hand
-        // rather than at end of scope.
-        unsafe {
-            core::mem::ManuallyDrop::drop(&mut destination.pResource);
-            core::mem::ManuallyDrop::drop(&mut src_location.pResource);
-        }
-        submitted
-    }
-
-    /// Transfer a frame *and* return a source-side copy of the same bytes.
-    ///
-    /// Verification only. Both copies come from one snapshot in one command
-    /// list, so they are guaranteed identical to each other.
-    ///
-    /// **That guarantee is also why this never caught the stale-read bug.**
-    /// ~2000 differing bytes between two separately submitted copies were
-    /// attributed to a "live" surface. Measured 2026-09-14, a held frame does
-    /// not change once its capture copy has run: what differed was a first
-    /// copy overtaking that capture copy and reading the previous frame. A
-    /// shared snapshot makes both sides equally stale, so the comparison
-    /// passed while production transfers were wrong. `capture_order` fixes
-    /// the cause; `tests/test_capture_order_shipped_paths.py` checks it against
-    /// a settled re-read rather than against a copy of the same read.
-    ///
-    /// Comparing against a CPU capture instead does not work at all: Desktop
-    /// Duplication reports only *changed* content, so two consecutive frames
-    /// differ by construction and there is no stable screen to compare with.
-    ///
-    /// The layout matches `read_back_destination` exactly, including the
-    /// 256-byte row padding, so the two are comparable byte for byte.
-    pub fn transfer_with_reference(
-        &self,
-        texture: &ID3D11Texture2D,
-        source_id: u64,
-    ) -> windows::core::Result<Vec<u8>> {
-        self.copy_from(texture, true, source_id)?;
-        map_to_vec(&self.src_readback, self.total_bytes)
-    }
-
-    /// Freeze the surface, then feed both the shared heap and the reference
-    /// from the frozen copy.
-    ///
-    /// Originally justified as "the duplicated surface is not stable: DXGI
-    /// keeps writing to it", from ~2100 bytes differing between two copies in
-    /// one list. That diagnosis was wrong (2026-09-14): a held frame is stable
-    /// once the capture device's copy into it has *run*, and the differences
-    /// were copies racing that copy. The caller now orders behind it
-    /// (`capture_order`). The snapshot is kept because it still guarantees
-    /// the two outputs are identical — but it cannot show they are *current*.
-    fn copy_via_snapshot(&self, shared: &ID3D12Resource) -> windows::core::Result<()> {
-        let list = self.src.begin()?;
-        unsafe {
-            transition(
-                list,
-                &self.snapshot,
-                D3D12_RESOURCE_STATE_COMMON,
-                D3D12_RESOURCE_STATE_COPY_DEST,
-            );
-            list.CopyResource(&self.snapshot, shared);
-            transition(
-                list,
-                &self.snapshot,
-                D3D12_RESOURCE_STATE_COPY_DEST,
-                D3D12_RESOURCE_STATE_COPY_SOURCE,
-            );
-
-            let mut source = D3D12_TEXTURE_COPY_LOCATION {
-                pResource: core::mem::ManuallyDrop::new(Some(self.snapshot.clone())),
-                Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
-                    SubresourceIndex: 0,
-                },
-            };
-            let mut destinations = [
-                placed_location(&self.src_buffer, self.footprint),
-                placed_location(&self.src_readback, self.footprint),
-            ];
-            for destination in destinations.iter() {
-                list.CopyTextureRegion(destination, 0, 0, 0, &source, None);
-            }
-            transition(
-                list,
-                &self.snapshot,
-                D3D12_RESOURCE_STATE_COPY_SOURCE,
-                D3D12_RESOURCE_STATE_COMMON,
-            );
-
-            let submitted = self.src.end_and_wait();
-            for destination in destinations.iter_mut() {
-                core::mem::ManuallyDrop::drop(&mut destination.pResource);
-            }
-            core::mem::ManuallyDrop::drop(&mut source.pResource);
-            submitted
-        }
     }
 
     /// Read the frame back through the *destination* device.
@@ -1526,6 +1380,15 @@ impl CrossAdapterTransfer {
     /// correctness without comparing two reads of a surface that changes under
     /// us. Call `wait_shared_fence(value)`, then compare `read_back_source()`
     /// with `read_back_destination()`.
+    ///
+    /// **The two always agree, so this cannot show that they are current.** A
+    /// copy that overtook the capture's own copy read the previous frame, and
+    /// both sides were equally stale (measured 2026-09-14). `capture_order`
+    /// fixes the cause; `tests/test_capture_order_shipped_paths.py` checks it
+    /// against a settled re-read. A CPU capture is no reference either:
+    /// Desktop Duplication reports only changed content, so two frames differ.
+    ///
+    /// The layout is that of `read_back_destination`, with its 256-byte rows.
     pub fn transfer_async_with_reference(
         &self,
         texture: &ID3D11Texture2D,
@@ -1778,7 +1641,7 @@ impl CrossAdapterTransfer {
     /// throughput, so the share is not the same number and the argument has to
     /// be re-derived rather than carried over.
     ///
-    /// Phases, in the order `copy_from` performs them:
+    /// Phases, in the order a transfer performs them:
     ///
     /// - `open`: CreateSharedHandle + OpenSharedHandle on the capture texture.
     ///   Cached per texture now; it cost 268 us a frame before that.
@@ -2491,6 +2354,9 @@ impl TensorTransfer {
         out
     }
 }
+
+// SAFETY: as for `Converter12`.
+unsafe impl Send for TensorTransfer {}
 
 impl Drop for TensorTransfer {
     fn drop(&mut self) {

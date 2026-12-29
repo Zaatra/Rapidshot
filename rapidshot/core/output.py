@@ -124,6 +124,11 @@ class Output:
             (self.desc.DesktopCoordinates.bottom - self.desc.DesktopCoordinates.top),
         )
 
+    def screen_origin(self) -> Tuple[int, int]:
+        """Desktop position of this display's upper left corner."""
+        bounds = self.desc.DesktopCoordinates
+        return bounds.left, bounds.top
+
     @property
     def surface_size(self) -> Tuple[int, int]:
         if self.rotation_angle in (90, 270):

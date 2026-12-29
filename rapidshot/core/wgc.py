@@ -100,6 +100,31 @@ _user32.IsWindow.restype = wintypes.BOOL
 _user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
 _user32.MonitorFromWindow.restype = wintypes.HMONITOR
 _MONITOR_DEFAULTTONEAREST = 2
+_user32.IsWindowVisible.argtypes = [wintypes.HWND]
+_user32.IsWindowVisible.restype = wintypes.BOOL
+_user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+_user32.GetWindowLongW.restype = wintypes.LONG
+_GWL_STYLE, _GWL_EXSTYLE = -16, -20
+_WS_CHILD, _WS_EX_TOOLWINDOW = 0x40000000, 0x80
+
+
+def _why_refused(hwnd: int) -> str:
+    """What about a window may have made Windows refuse to capture it: its error
+    is "invalid argument" whatever the reason."""
+    if _user32.GetWindowLongW(hwnd, _GWL_STYLE) & _WS_CHILD:
+        return "It is a part of another window; capture that one."
+    if not _user32.IsWindowVisible(hwnd):
+        return "It is hidden."
+    if _user32.GetWindowLongW(hwnd, _GWL_EXSTYLE) & _WS_EX_TOOLWINDOW:
+        return ("It is a tool window (WS_EX_TOOLWINDOW), which not every version of Windows "
+                "captures. Capture the part of the screen it is on instead, with Region.")
+    return ""
+_dwmapi = ctypes.WinDLL("dwmapi")
+_dwmapi.DwmGetWindowAttribute.argtypes = [
+    wintypes.HWND, wintypes.DWORD, ctypes.POINTER(wintypes.RECT), wintypes.DWORD]
+_dwmapi.DwmGetWindowAttribute.restype = ctypes.c_long
+_DWMWA_EXTENDED_FRAME_BOUNDS = 9
+_MINIMISED = -32000     # Where Windows puts a minimised window
 
 
 class _MONITORINFOEXW(ctypes.Structure):
@@ -142,6 +167,9 @@ class WgcMonitorGeometry:
     def connected(self) -> bool:
         return self.output.connected
 
+    def screen_origin(self) -> Tuple[int, int]:
+        return self.output.screen_origin()
+
     def update_desc(self) -> None:
         self.output.update_desc()
         self._size = tuple(_require().wgc_item_size(monitor=self.hmonitor))
@@ -177,12 +205,28 @@ class WindowGeometry:
     def update_desc(self) -> None:
         if not _user32.IsWindow(self.hwnd):
             raise RapidShotSourceClosedError(f"Window 0x{self.hwnd:x} no longer exists.")
-        self._size = tuple(_require().wgc_item_size(window=self.hwnd))
+        try:
+            self._size = tuple(_require().wgc_item_size(window=self.hwnd))
+        except RuntimeError as error:
+            raise RuntimeError(
+                f"Windows refused to capture window 0x{self.hwnd:x}. "
+                f"{_why_refused(self.hwnd)} ({error})") from error
         if self._size[0] <= 0 or self._size[1] <= 0:
             raise RapidShotSourceClosedError(
                 f"Window 0x{self.hwnd:x} has no content to capture.")
         monitor = _user32.MonitorFromWindow(self.hwnd, _MONITOR_DEFAULTTONEAREST)
         self._devicename = _monitor_device_name(monitor) if monitor else ""
+
+    def screen_origin(self) -> Optional[Tuple[int, int]]:
+        """Desktop position of the window now, or ``None`` if it is minimised or
+        gone. Of its frame without the drop shadow, which is what WGC captures."""
+        bounds = wintypes.RECT()
+        if _dwmapi.DwmGetWindowAttribute(self.hwnd, _DWMWA_EXTENDED_FRAME_BOUNDS,
+                                         ctypes.byref(bounds), ctypes.sizeof(bounds)) != 0:
+            return None
+        if bounds.left <= _MINIMISED or bounds.top <= _MINIMISED:
+            return None
+        return bounds.left, bounds.top
 
     @property
     def resolution(self) -> Tuple[int, int]:

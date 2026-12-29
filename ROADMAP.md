@@ -10,8 +10,14 @@ This document is written to be read cold. It states where the project actually i
 
 **Current state.** Rapidshot captures the desktop via DXGI Desktop Duplication and can hand a frame to a GPU consumer as a **model-ready tensor that never touches the CPU** — `float16` or `float32`, NCHW or NHWC, produced by one fused dispatch and exported zero-copy to Torch, CuPy or DLPack (2.6). Since 2.7 it also captures single windows, and monitors through Windows.Graphics.Capture. Since 2.9 it can tell a consumer **exactly which 128x128 tiles changed**, verified byte for byte against a private history rather than trusted from the compositor's hint, and can stage only those tiles off the GPU (§ 7.4b). The CPU path for the same work costs ~8 ms per 1080p frame on a toolchain-free install. Core capture is pure Python; an *optional* Rust extension provides GPU interop **and byte-exact AVX2 conversion kernels** — with it, colour conversion drops to 0.26–0.36 ms and stops being the dominant CPU cost (§ 3, § 10).
 
-> **The current release is 2.10.0 with `rapidshot-native` 0.7.0
-> (2026-12-29).** 2.10 is § 7.7's "changes as a stream": exact changed tiles from
+> **The current release is 2.11.0 with `rapidshot-native` 0.8.0
+> (2026-12-29).** 2.11 is § 7.7's "model-ready tensors": letterboxing and
+> `to_screen()`, a mean and std per colour, rotated displays, GPU objects that any
+> thread may release, and `rapidshot-ort` as a package of its own. It ends a leak of
+> CUDA memory in every release since 2.6.0. AMD and displays with different scaling
+> are untested. **2.12 is next.**
+>
+> **2.10.0 (2026-12-29) with `rapidshot-native` 0.7.0.** 2.10 is § 7.7's "changes as a stream": exact changed tiles from
 > a running stream, several readers of one capture, `wait_for_change()`,
 > `on_change()`, `async for` and single windows, with capture that outlasts a
 > sleeping display. It contains the texture-release fix prepared as 2.9.1, which
@@ -1144,7 +1150,7 @@ Remaining work:
 
   **The GIL was the gap between the Rust measurement and what Python sees.** `wait_shared_fence` originally held the interpreter for the whole wait, so the calling thread it "returned" could not run Python: measured 2026-08-22, a second thread made **zero progress across a 7 ms wait**. Now armed under the GIL and waited with it released, which cut the longest stall to ~1 ms and let the other thread tick 17–18 times in the same window. Only a raw event handle crosses into the detached closure — `py.detach` needs a `Send` closure and this type holds `Cell`/`RefCell`, so a reference to it cannot, and that constraint is what keeps the release provably sound instead of asserted.
 
-  **`transfer()` still holds the GIL** for its whole copy (~2.7 ms measured, 0 ticks from another thread). Its wait is buried between COM calls on interior-mutable state and cannot be released the same way without restructuring resource lifetimes. Documented rather than hidden; the async path is the answer for anyone who needs other Python threads to run.
+  **`transfer()` held the GIL too, and could hang; fixed 2026-12-29.** After `wait_for_consumer(n)` it waited for a signal that the consumer's Python thread could not send. So did the second `transfer_async()` in a row, `transfer_with_reference()`, both read-backs and the phase probe. The binding now waits for the last copy before it takes the lock, with the interpreter released, and the blocking calls submit as the async ones do and then wait the same way. The core's own blocking copies had no caller left and are gone. A test runs each call in a process of its own, because failing means hanging.
 
   **It pipelines to depth one, deliberately.** `Submitter::begin` resets the command allocator, and resetting one the GPU is still reading is corruption, so `transfer_async` waits for the *previous* submission before recording. Deeper pipelining needs multiple allocators and has not been measured to be worth it.
 
@@ -2858,7 +2864,7 @@ Before more GPU surface area, make the library boringly dependable and easy to a
 > | Input `BGRA8 / RGBA8 / R10G10B10A2 / RGBA16F` | ⚠️ all accepted; **only BGRA8 exercised** (SDR desktop) |
 > | Output `NV12 / P010` | ✅ against a CPU reference and the published inverse matrices. Left-sited chroma since 2.7.1 (centre-sited until then; H.264/HEVC assume left-sited). HDR `RGBA16F` input refused: linear light needs a tone-map or PQ decision nobody has made |
 > | NHWC float | ✅ bit-identical to NCHW transposed |
-> | Crop | ✅ frame coordinates, honours `Frame.region`, filter clamped inside the crop; refused on rotated displays |
+> | Crop | ✅ frame coordinates, honours `Frame.region`, filter clamped inside the crop; refused on rotated displays until 2.11 |
 > | Multi-ROI | ✅ one dispatch, `(N, …)`, capacity via `batch=`; 4 × 224²: 0.20 vs 0.51 ms, 16 × 224²: 0.43 vs 2.11 ms, 8 × 640²: 1.15–1.20 vs 2.02–2.43 ms against N separate calls |
 > | `GpuTensor` → Torch / CuPy / DLPack | ⚠️ **written, never run** — release gate |
 > | Convert-first transfer (`TensorTransfer`) | ✅ byte-equal; ⚠️ **WARP destination only** — release gate |
@@ -4178,6 +4184,155 @@ model, stays with the consumer.
 | **`rapidshot-ort`**, § 7.3a's separate ONNX Runtime + DirectML package | Rebuilt, published, and checked numerically |
 | *Experiment:* **same-adapter overlap with CUDA** through a shared fence, where `GpuTensor.sync()` blocks the whole stream today | Ships only if pixel age improves, with 0 wrong frames in 10,000† |
 
+> **Letterbox and `to_screen()`: built 2026-12-29.** `GpuConverter(fit="letterbox",
+> pad_color=...)`, `tensor.to_screen(boxes)` and `tensor.geometry`. Settled on the way:
+>
+> - **The rectangle is decided in Python and passed to the shader**, so the picture
+>   and the way back use the same numbers. It is per region, because the regions of
+>   a batch differ in shape.
+> - **A shader variant of its own.** The stretch kernels compile to the same
+>   bytecode as before in 14 of 16 variants; the two `uint8` ones have the same
+>   length and another order.
+> - **Ultralytics' rounding**, since that is what models are trained with.
+> - **"Screen" is the virtual desktop in physical pixels**, as `Region` and
+>   `SetCursorPos` have it. A frame records where its surface was when it was
+>   captured. For a window that is asked of Windows each time (1.3-1.9 us).
+> - **Half-precision boxes come back wider.** `float16` has only even numbers above
+>   2048.
+> - **Boxes are clipped by default**, because padding is not on the screen, or is
+>   where something else is.
+>
+> Error against a CPU reference at most 0.72/255, on noise. Cost on Machine A, at
+> 640x640 FP16, p50: 0.34 ms against 0.35 for a stretch from 1080p, 0.47 against 0.56
+> from 4K. Marks drawn on two real displays, captured with both APIs, and in windows
+> that move came back within 1 pixel.
+>
+> **Quantisation, not mapping, is what is left** (asked in review). A ramp whose
+> pixels hold their own position measures the two apart: the mapping's error is not
+> measurable (test limit 0.01 px) at every rotation. Edges found in the 640x640
+> tensor were at most 1 px off from 1080p and 1440p and 2 px from 4K, 120 random
+> boxes each, because bilinear filtering reads one or two of the 3 to 6 pixels a
+> tensor pixel stands for. Only averaging all of them could do better, which is
+> another sampling mode and not a fix. **Not done:** Torch and CuPy boxes, NVIDIA,
+> displays with different scaling.
+
+> **Rotated displays: built and checked on one, 2026-12-29.** The shader turns the
+> picture where it samples it, so every format, crop, region and letterbox follows.
+> Regions go to the extension as parts of the upright picture, and it maps them with
+> the texture's real size. `to_screen()` then has no rotation to undo. Nearest is byte
+> for byte an unrotated display's result; bilinear within 2 levels, for the filter's
+> 8-bit weights. No measurable cost. Unrotated output is bit-identical to before,
+> which took a `[branch]`: folded into one expression, 1 value in 6000 moved by less
+> than a level. An older extension does as before and warns. On Machine A's second
+> display, turned by 90, 180 and 270 degrees, `tests/test_letterbox_live.py` passes
+> with both capture APIs: tensors equal to `grab()`, boxes where Windows has the window.
+> Found on the way, and fixed: `grab()` on a rotated display returned a plain array,
+> so `frame.release()` from the README's quick start failed there. So it did for a
+> `BGRA` region, and once every buffer was held. Those frames are now `OwnedFrame`,
+> an array with a `release()` that does nothing.
+
+> **Per-channel mean and std: built 2026-12-29.** `normalize="imagenet"` or
+> `"clip"`, or `mean=` and `std=`. The shader's one scale and bias became one per
+> colour; what is the same for all three is still passed as one number, so older
+> extensions go on working. Given as red, green, blue even with `bgr=True`, as
+> `pad_color` is. Within 2e-6 of the CPU recipe in FP32, and the constants were
+> compared with the published sources. Cost on Machine A: 0.014 ms from 1080p, 0.002
+> from 4K. It is the normalisation that matches: CLIP's bicubic resize is not here.
+
+> **GPU objects on any thread: built 2026-12-29.** `unsendable` is gone from all five
+> public classes and `TestTexture`. It was never needed: D3D12 objects, and D3D11
+> devices and resources, are free-threaded. The exception is the capture device's
+> immediate context, which is used only while the caller holds the frame, and
+> releasing it is a reference count. Before, 12 of 12 releases on another thread were
+> refused in every class, leaving 24 to 49 MB and up to 8 handles each; now they leave
+> what a release on the same thread does, which is nothing. Settled on the way:
+>
+> - **One thread at a time, refused and not queued.** A converter has one output
+>   buffer; a queued second call would overwrite what the first is about to read.
+> - **A release waits for the GPU without holding Python.** `CrossAdapterTransfer`'s
+>   deadlocked when its last copy waited for a consumer that signals from another
+>   Python thread. Reproduced, fixed, tested in a process of its own.
+> - **`GpuPreprocessor` frees late, on any thread.** D3D11 defers it until its context
+>   is flushed. The release cannot force that: the context is not free-threaded.
+>
+> The blocking `transfer()` hung as the release did; fixed the same day (§ 6).
+
+> **2.11 on the RTX 4060 laptop, 2026-12-29, in both MUX modes.** 2560x1600, 165 Hz,
+> driver 32.0.16. What it found, all dealt with the same day:
+>
+> - **`cuMemFree` is a trap.** The driver exports it for programs from before 64-bit
+>   device pointers, and it answers 201 on every thread and in every context. So no
+>   mapping behind `to_cupy()` was ever undone, since 2.6.0. The stand-in accepted the
+>   name, which is how it lasted; it now fails as the driver does. Any driver function
+>   called through `ctypes` needs its `_v2` name checked in `cuda.h`.
+> - **A branch nobody takes is not free.** `if (Turns != 0)` made NV12 at 2560x1600 take
+>   0.45 ms instead of 0.27, though no display was turned: that kernel fetches each pixel
+>   several times. Intel showed nothing. Turned displays have a kernel of their own now,
+>   built when first needed; 512 conversions in every format are the same to the byte.
+> - **NVIDIA's bilinear filter is up to 1.35 levels from exact**, by rounding x, y and
+>   their product to 1/256 each; so predicted, it is matched to 0.002. Tests allow 1.5.
+> - **`GpuPreprocessor`'s memory waited for a flush** that neither a dispatch nor a `Map`
+>   is on NVIDIA. Building one now flushes.
+> - **Intel's DirectML kernels move YOLO11n's boxes** by up to 1.4 tensor pixels where
+>   nothing was detected and 0.3 where something was, in plain onnxruntime as well.
+
+> **`rapidshot-ort`: rebuilt 2026-12-29, in `ort/`. Released by `release-ort.yml`.**
+> `Session(model, converter)` and `run(tensor)`, in Python with `ctypes`. Its condition
+> in § 7.3a, stop if binding loses to an ordinary upload, is not met: on Machine A
+> 1.6-2.1 ms against 3.5-4.3, with a small FP16 model from 1080p
+> (`benchmarks/ort-bridge-machineA.json`). Settled on the way:
+>
+> - **It owns its session.** The `onnxruntime` package has ONNX Runtime built into its
+>   extension module, and the DLL beside it is a second copy that Python never loads.
+>   What is bound in one means nothing to the other, so § 7.3a's
+>   `tensor.run_ort(session)` cannot work.
+> - **Slot numbers come from a script**, not from counting by hand: every function used
+>   has the same place in the headers of 1.24.4, 1.30.0, 1.30.1 and 1.32.0. Each pointer
+>   must also lie inside the DLL (§ 8).
+> - **One ONNX Runtime package at a time.** Plain `onnxruntime` has no DirectML, 1.32.0
+>   included, and installed over one that has it leaves a mixture. Both are refused with
+>   what to install instead.
+> - **29 tests, no changing screen needed**, on 1.24.4 and 1.30.0. Of 11 mistakes
+>   planted in it, they caught all.
+>
+> - **YOLO11n, a real detector:** 15.8-17.2 ms bound, 17.9-19.8 through a read-back,
+>   so the saving stays near 2 ms and the CPU is free. The same objects as the CPU
+>   provider and as PyTorch with the original weights, in six desktop sizes and four
+>   rotations; edges at most 1.7 screen pixels from PyTorch's. Live, on two displays with
+>   both APIs, edges were up to 16 pixels from those of the same photo seen close up.
+>   PyTorch moves them as much (8 to 17), so that is the model at a third of the size.
+>
+> - **A CI job** (`ort` in `ci.yml`): both ONNX Runtime packages, at both ends of their
+>   Python versions, on WARP. It uses the native wheel the job before it built.
+>
+> **On the RTX 4060**: 4.3 ms bound and 6.6 through a read-back
+> (`benchmarks/ort-bridge-rtx4060.json`). In hybrid mode it runs on the Intel GPU, 38 ms,
+> and reading back for the RTX is faster: 8 to 15 ms.
+>
+> **Open:** AMD. A release of it has to come after the oldest RapidShot it accepts,
+> 2.11, because its workflow installs that from PyPI.
+
+> **The overlap experiment: run 2026-12-29, and the answer is no.** Pixel age p50 in ms
+> on the RTX 4060 in NVIDIA-only mode, median of the passes
+> (`benchmarks/cuda-overlap-rtx4060.json`):
+>
+> | CUDA busy for | as today | fence | two converters in turn | the same with a fence | frame taken just in time, fence |
+> | --- | ---: | ---: | ---: | ---: | ---: |
+> | 2 ms | 22.1 | 21.2 | 17.8 | 17.6 | 17.4 |
+> | 8 ms | 32.1 | 31.0 | 35.1 | 35.0 | 28.0 |
+> | 20 ms | 46.6 | 45.2 | 63.2 | 63.4 | 44.5 |
+>
+> No frame was wrong in 10,000 in any of them, and both mistakes made on purpose were
+> caught. But none with a fence is younger at every load, which was the condition, so the
+> shared fence, `wait_submitted()` and the script are gone; commit `2d93252` has them.
+>
+> - **What the last column gains at 8 ms is not the fence's**: CUDA's own work took 12 ms
+>   there and 16 as today, so the GPU ran at another clock.
+> - **Two converters in turn need no new code**, and are 4 ms younger for a light model.
+>   For a heavier one the frame waits its turn and is older.
+> - Only the conversion's fence was needed. The GPU waiting for CUDA to leave the buffer
+>   would hold a frame chosen before the buffer was free.
+
 **The overlap item is an experiment because the nearest measurement went the
 other way.** On the hybrid laptop § 7.0's GPU-side semaphore wait bought no
 latency (35.96 ms p50 against 35.13 ms blocking) and cost more CPU. That was the
@@ -4264,7 +4419,7 @@ did.
 | Isolation | A paused consumer adds ≤10%† to the others' p95 | No bus yet |
 | Endurance | 24 hours, 1,000† camera create/destroy cycles, no unexplained growth | 1 hour, with unexplained drift |
 | Idle cost | Exact paths ≤5% above plain `grab()` | Passes on Intel and on NVIDIA capture; the hybrid-mode run was inconclusive for tiles |
-| Coordinates | Boxes map back within 1 pixel† | Not built |
+| Coordinates | Boxes map back within 1 pixel† | Built for 2.11: the mapping is exact, an edge within 1 px from 1080p and 2 px from 4K. On Intel, rotated displays included |
 | Encoding | Beats the read-back path, or ships as a recipe | Read-back path: 25.7 ms, 80 fps, 5.0 ms CPU |
 | Recovery | Every row of the live table passes | Partly run |
 | Regressions | Nothing over 5%† slower than 2.9 | Harness exists |
@@ -4285,7 +4440,7 @@ comparison with readback, the adaptive idle wait and scroll tracking (§ 4), and
 Media Foundation as the encoder (§ 7.3a) were all in the proposals. None came
 with a measurement that contradicts the ones here.
 
-**Two loose ends that could lose work:**
+**Two loose ends that could lose work,** the second one tied up since:
 
 - **The RTX harness fixes are not in the pushed branch.**
   `docs/change-detection/rtx-4060-2.9.0.md` says the harness defects are fixed
@@ -4293,15 +4448,8 @@ with a measurement that contradicts the ones here.
   has no `capture_cost_probe.py` and no `preload_dlls()` call. **Push the fixes
   from the RTX laptop before deleting the branch or cleaning that machine**;
   2.12's measurements need them.
-- **The `rapidshot-ort` source was never committed, and has not been found.** A
-  0.1.0 existed on 2026-11-05. Development notes from that day record the
-  approach, and 1.47 ms p50 against 3.6-3.8 ms for reading back and uploading
-  again (640x640 FP16, a small convolutional model, Intel iGPU). No artifact
-  backs those figures here, so re-measure them with the rebuilt package. One
-  trap to keep: the `onnxruntime` Python package links ORT statically into its
-  extension module, so an allocation made through the `onnxruntime.dll` beside
-  it means nothing to a user's `InferenceSession`. The bridge has to own its
-  session, and § 7.3a's `run_ort(session)` sketch cannot work as drawn.
+- ~~**The `rapidshot-ort` source was never committed, and has not been found.**~~
+  Found 2026-12-29 in a development log, rebuilt and committed in `ort/` (§ 7.7).
 
 ### Priority order
 
@@ -4466,7 +4614,7 @@ Progress that exists and is worth keeping:
 - **Gotcha:** resolving `onnxruntime.dll` by name uses the DLL search path and can find an unrelated version (on Machine A, 1.17.1 rather than the package's 1.24.4). Struct layout is version-dependent, so this matters. Use `native.onnxruntime_dll_path()`.
 - **Never hardcode an unverified `OrtApi` offset.** If revisited: pin to a specific `ORT_API_VERSION` (the C API is append-only, so version N guarantees N's layout up to N) *and* validate at runtime that the pointer falls inside `onnxruntime.dll`'s address range.
 
-If demand appears: a separate `rapidshot-directml` package, or a Python-side `ctypes` binding — same fragility but patchable without a rebuild and auditable without a toolchain.
+The `ctypes` binding now exists, as a package of its own: `ort/`, § 7.7.
 
 ---
 
@@ -4610,7 +4758,7 @@ through the § 7.6 ABI.
 
 - **`test_nearest_output_matches_a_cpu_reference` never runs.** It skips unless a frame exposes `frame_buffer`, and no `Frame` does. Its intent — converter output against numbers computed on the CPU — is now covered by the identity-size slice checks in `test_gpu_converter_crop.py` and `test_gpu_converter_batch.py`. Delete it or rewrite it on those; it should not stay as a skip that reads like coverage.
 
-- **`GpuConverter` does not handle rotated displays.** The captured surface is unrotated and frame coordinates are not translated onto it, so `crop` and `regions` are refused when `Frame.rotation_angle` is non-zero, and a rotated frame without a crop converts the unrotated surface — as `GpuPreprocessor12` always has. Not testable on either development machine. Scheduled for 2.11 (§ 7.7).
+- ~~**`GpuConverter` does not handle rotated displays.**~~ **Built 2026-12-29, unreleased, and checked on a display turned by 90, 180 and 270 degrees** (§ 7.7, 2.11). `GpuPreprocessor` and `GpuPreprocessor12` still do not. As it was: the captured surface is unrotated and frame coordinates are not translated onto it, so `crop` and `regions` are refused when `Frame.rotation_angle` is non-zero, and a rotated frame without a crop converts the unrotated surface — as `GpuPreprocessor12` always has.
 
 - **`GpuConverter` input formats other than `B8G8R8A8_UNORM` have never been exercised.** `R8G8B8A8`, `R10G10B10A2` and `R16G16B16A16_FLOAT` are accepted by reasoning about how `Texture2D<float4>` reads each format, not by measurement; a D3D12 converter cannot be built over a synthetic texture (§ 2), so this needs a real HDR or 10-bit desktop.
 
@@ -4773,7 +4921,7 @@ through the § 7.6 ABI.
     `examples/gpu_tensor_to_cupy.py` is the ~60 lines of ctypes that turn that handle into a `cupy.ndarray`. It lives in `examples/` deliberately: § 11 says RapidShot produces frames and does not own its consumers' bindings, and the same argument that keeps ONNX Runtime out of the core (§ 8) applies here. Verified byte-identical to `read_back()` for the same dispatch, with a CUDA kernel reading the tensor in place — shape and dtype would have agreed even if the import had mapped unrelated memory, so the pixel comparison is the whole check.
 
     `tests/test_cuda_interop.py` imports **the shipped example file** rather than a copy, so what ships is what is tested. § 5's rule — anything not run before a release is not verified for that release — otherwise puts an example verified by hand in the same category as one nobody ran.
-- **Every native pyclass is `unsendable`, and Python decides which thread drops them. Reproduced 2026-09-29; fixed for `GpuConverter`.** First seen once, in a full suite run on 2026-08-21:
+- ~~**Every native pyclass is `unsendable`, and Python decides which thread drops them.**~~ **Fixed 2026-12-29, unreleased (rapidshot-native 0.8.0): any thread may use and release them** (§ 7.7, 2.11). As it was, reproduced 2026-09-29 and then fixed for `GpuConverter`: first seen once, in a full suite run on 2026-08-21:
 
   ```
   RuntimeError: _rapidshot_native::TestTexture is unsendable, but is being
@@ -4797,7 +4945,7 @@ through the § 7.6 ABI.
 
   **Fixed** by removing every loop. The tensor holds its converter (a tensor you still hold keeps its memory valid) and the converter holds the tensor only weakly; the CUDA import is cached on the converter; the view holds the *native* converter, not the Python one, and never the array. The last owner to let go -- converter, tensor or a CuPy/Torch array -- now frees the mapping and then the D3D12 resource immediately, on its own thread. `GpuConverter.close()` (and `with`) releases them explicitly. `tests/test_converter_paths.py` runs these drops with the cyclic collector disabled, so a new loop shows up as a converter that is never freed.
 
-  **Still open.** The rule is still "drop on the creating thread": a converter built on one thread and released on another is refused either way, now visibly. The other native classes have not been audited for loops; `TensorTransfer` holds its converter one way only. Whether `unsendable` is required at all (D3D11 devices are free-threaded by default) is unasked.
+  **What that left open** was the rule itself: a converter released on another thread than its own was still refused. `unsendable` turned out not to be required, and is gone; a loop now delays a release and no longer loses it.
 
 - **A shared handle is an integer, and every lifetime mistake around it looks like a valid number.** `shared_output_handle` is borrowed: it is closed when the preprocessor is dropped, and the D3D12 resource it names goes with it. A consumer holding the integer, or a CuPy array pointing into that VRAM, has nothing that looks wrong afterwards.
 

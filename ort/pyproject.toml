@@ -1,0 +1,51 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rapidshot-ort"
+# Read from rapidshot_ort/__init__.py, the only place the number is written.
+dynamic = ["version"]
+description = "RapidShot's GPU tensors straight into ONNX Runtime with DirectML: inference on Intel, AMD or NVIDIA without a copy through the CPU"
+readme = "README.md"
+# ONNX Runtime with DirectML has wheels for 3.11 to 3.14 only.
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [
+    { name = "RapidShot Contributors", email = "imzaatra@gmail.com" }
+]
+maintainers = [
+    { name = "Zaatra", email = "imzaatra@gmail.com" }
+]
+keywords = ["screencapture", "directml", "onnxruntime", "inference", "windows"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+]
+# rapidshot 2.11 is the oldest this was tested with.
+#
+# ONNX Runtime comes from one of two extras: both install the same `onnxruntime`
+# module, so not together, and pip cannot say "one of". Plain `onnxruntime`,
+# 1.32.0 included, has no DirectML. onnxruntime-directml ends at 1.24.4;
+# onnxruntime-windowsml is Microsoft's newer line (checked 2026-12-29).
+dependencies = [
+    "rapidshot[native]>=2.11",
+    "numpy>=1.23",
+]
+
+[project.optional-dependencies]
+windowsml = ["onnxruntime-windowsml>=1.30"]
+directml = ["onnxruntime-directml>=1.24"]
+
+[project.urls]
+Homepage = "https://github.com/Zaatra/Rapidshot"
+Issues = "https://github.com/Zaatra/Rapidshot/issues"
+
+[tool.setuptools]
+packages = ["rapidshot_ort"]
+
+[tool.setuptools.dynamic]
+version = { attr = "rapidshot_ort.__version__" }

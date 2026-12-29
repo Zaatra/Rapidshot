@@ -10,6 +10,163 @@ each release can be traced back to the plan it implements.
 
 ## [Unreleased]
 
+## [2.11.0] - 2026-12-29: Model-ready tensors, with rapidshot-native 0.8.0
+
+A tensor from `GpuConverter` can now be exactly what a model was trained on:
+letterboxed, normalized per colour and upright on a rotated display. The boxes the
+model finds go back to the screen with one call. It also ends a leak of CUDA memory
+that every release since 2.6.0 has.
+
+The native floor stays at `rapidshot-native >= 0.5.0`; what needs 0.8.0 says so below,
+and `pip install --upgrade "rapidshot[native]" rapidshot-native` brings both. Three
+things differ for programs that do not use the new options:
+
+- With `rapidshot-native` 0.8.0, a tensor from a rotated display is upright. If you
+  turned it yourself, stop.
+- `normalize` with a text other than `"imagenet"` or `"clip"` is an error. It used to
+  count as `True`.
+- `grab()` returns an `OwnedFrame`, which is a NumPy array, in the few cases where it
+  returned a plain one.
+
+### Added — letterboxing, and a model's boxes back on the screen
+
+- **`GpuConverter(..., fit="letterbox")`** keeps the shape of what it converts and
+  pads the rest, in the same dispatch. Layout and rounding are Ultralytics', and
+  each region of a batch gets its own. `pad_color` is 114 by default, and black for
+  NV12 and P010. Works with every output format, `TensorStream` included. Needs
+  `rapidshot-native` 0.8.0; everything else goes on working with 0.5.0.
+- **`tensor.to_screen(boxes)`** maps boxes from tensor pixels to physical pixels of
+  the desktop: through letterbox or stretch, crop, the camera's region, rotation,
+  and the position of the display or window. Lists, NumPy, CuPy and Torch; further
+  columns are kept. Boxes are cut off where the picture ends, unless `clip=False`.
+- **`tensor.geometry`** has the same for each region, with `scale` and `padding`,
+  and stays valid after the next frame.
+
+Against a CPU reference the picture is at most 0.72 of one 8-bit level off, on
+random noise, as a stretched one is. On an Intel GPU a letterboxed 640x640 tensor
+took 0.34 ms from 1080p and 0.47 ms from 4K, a stretched one 0.35 and 0.56 ms. On
+two real displays, with both capture APIs, and for windows that move, a mark found
+in the tensor was mapped to within one pixel of where Windows says it is.
+
+**The mapping itself is exact.** On pictures whose pixels hold their own position,
+1080p and 4K in 640x640, `to_screen()` named the point that was sampled with no
+measurable error. What is left is finding an edge in a smaller picture: bilinear
+filtering reads only one or two of the pixels a tensor pixel stands for. In 120
+random boxes each, edges were at most 1 pixel off from 1080p and 1440p and 2 from 4K.
+
+On an RTX 4060 the picture is at most 1.35 levels off, because NVIDIA's own
+bilinear filter rounds more coarsely; stretched tensors did not change from 2.10.0.
+Torch and CuPy boxes on the GPU are checked there too.
+
+**Not tested:** AMD, and displays with different scaling.
+
+### Added — a mean and std per colour
+
+- **`GpuConverter(..., normalize="imagenet")`** and `"clip"`, with the numbers
+  torchvision and OpenAI publish, and **`mean=`, `std=`** for any others: one number,
+  or `(red, green, blue)` whatever `bgr` is. Applied in the same dispatch, in both
+  float types and both layouts, to every region of a batch, and to the padding.
+  Values that differ between the colours need `rapidshot-native` 0.8.0.
+- A mean for 0 to 255 with `normalize=True`, or one for 0 to 1 with
+  `normalize=False`, is refused.
+- `normalize` with any other text is now an error. It used to count as `True`.
+
+Within 0.000002 of `(rgb / 255 - mean) / std` in `float32`. On an Intel GPU, 640x640
+FP16 took 0.373 ms from 1080p, against 0.359 without; from 4K 0.594 and 0.592. The
+resize is still bilinear, not the bicubic one of CLIP's own preprocessing.
+
+### Added — `rapidshot-ort`, ONNX models on any DirectX 12 GPU
+
+- **A package of its own, in [`ort/`](ort/README.md)**: `rapidshot_ort.Session(model,
+  converter)` makes an ONNX Runtime DirectML session whose input is the converter's
+  buffer, and `run(tensor)` returns NumPy arrays. RapidShot itself still does not
+  depend on ONNX Runtime. It has version numbers and releases of its own, from 0.1.0.
+- **`benchmarks/ort_bridge.py`** compares it with reading the tensor back and with
+  preparing it on the CPU, for any model.
+- GitHub tests it on every change, with both ONNX Runtime packages it accepts, on
+  Windows' software renderer.
+
+On an Intel integrated GPU, YOLO11n took 15.8-17.2 ms a frame from 1080p against
+17.9-19.8 ms through a read-back, and 1.0-2.6 ms of CPU time against 17. It found what
+the original model in PyTorch finds, at most 1.7 screen pixels off, in six desktop
+sizes. On an RTX 4060 it took 4.3 ms against 6.6 through a read-back, and 1.6 ms of
+CPU time against 6.2. **Not tested:** AMD.
+
+### Fixed — tensors from rotated displays
+
+- **`GpuConverter` turns the picture of a display rotated by 90, 180 or 270 degrees**,
+  in the same dispatch and in every output format, NV12 and P010 included. `crop` and
+  `regions` are of the upright picture, as for `grab()`; they used to be refused, and
+  the tensor lay on its side. If you turned it yourself, stop. Needs
+  `rapidshot-native` 0.8.0; an older one does as before, and now warns.
+- `native.GpuPreprocessor` and `GpuPreprocessor12` still do not turn it.
+
+With nearest sampling the result is byte for byte that of an unrotated display showing
+the same. It costs nothing measurable, and tensors from unrotated displays did not
+change by a bit (420 conversions). Checked on a real display turned by 90, 180 and 270
+degrees, with both capture APIs, against `grab()` and against where Windows says a
+window is.
+
+### Fixed — GPU objects tied to the thread that made them
+
+- **Any thread may now use and release** `GpuConverter`, `TensorTransfer`, and the
+  native `GpuPreprocessor`, `GpuPreprocessor12` and `CrossAdapterTransfer`. Released
+  on another thread they used to leak 24 to 49 MB of GPU memory each at 1024x1024,
+  with an error that no caller receives. Needs `rapidshot-native` 0.8.0.
+- **One thread at a time**: converting with, reading back or transferring from a
+  converter that another thread is using raises. It used to be refused on any thread
+  but the first.
+- **Releasing a cross-adapter transfer could hang the program** when its last copy
+  waited for a consumer that signals from another Python thread: the release kept
+  Python from running while it waited.
+- The CUDA mapping behind `to_cupy()` is undone on its own device whichever thread
+  does it. Checked on an RTX 4060 with CuPy and Torch.
+- **`native.GpuPreprocessor` on NVIDIA** kept the memory of released ones, 12 MB each
+  at 1024x1024, until something flushed the capture device. Building the next one now
+  does. Needs `rapidshot-native` 0.8.0.
+
+### Fixed — CUDA memory was never given back
+
+- **Every `GpuConverter` read with `to_cupy()` or `to_torch()` left its whole tensor in
+  GPU memory when it was closed**, 18.75 MB for 1280x1280 FP32, since 2.6.0. A program
+  with one converter lost it once; one that builds converters again and again could run
+  out. RapidShot unmapped the memory with `cuMemFree`, which the driver
+  still exports for programs from before 64-bit device pointers, and which always
+  fails for others. It is `cuMemFree_v2` now: 0 MB and 0 handles left after 40
+  converters on an RTX 4060, released on the same thread or on another.
+- `examples/gpu_tensor_to_cupy.py` had the same call. If you copied it, change yours.
+
+### Fixed — `CrossAdapterTransfer` could hang
+
+- **`transfer()`, and any call that waits for the last copy, now lets other Python
+  threads run.** A copy queued behind a consumer (`wait_for_consumer()`) that signals
+  from another Python thread never finished, because the wait kept that thread from
+  running. This also affected a second `transfer_async()`, `transfer_with_reference()`
+  and the two read-backs. Needs `rapidshot-native` 0.8.0.
+
+### Changed — a window that Windows will not capture
+
+- The error for one now says what is unusual about the window: hidden, part of another
+  window, or a tool window, which Windows 11 captures and Windows Server 2025 seems not
+  to. It used to be "invalid argument" only.
+
+### Changed — rapidshot-native 0.8.0
+
+- `GpuConverter12` letterboxes, takes a mean and std per colour, and turns the picture
+  of a rotated display, as above.
+- Any thread may use and release the GPU classes, and waiting for a copy lets other
+  Python threads run.
+- `GpuPreprocessor` gives back the memory of released ones on NVIDIA.
+
+### Fixed — frames without `release()`
+
+- **Every frame of `grab()` has a `release()`.** On a rotated display, for a `BGRA`
+  region, and while every buffer was held, `grab()` returned a plain array, so the
+  README's own `frame.release()` raised `AttributeError`. It is now an `OwnedFrame`: a
+  NumPy array that is yours, with a `release()` that does nothing. The same goes for
+  `get_latest_frame_buffer()` and `get_next_frame_buffer()`. `pool_output=False` still
+  returns plain arrays.
+
 ## [2.10.0] - 2026-12-29: Screen changes as a stream, with rapidshot-native 0.7.0
 
 Exact changed tiles now come from a running stream, for any number of consumers,

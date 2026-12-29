@@ -297,7 +297,9 @@ class FakeNvcuda:
 
         self.cuImportExternalMemory = CudaFunction(import_memory)
         self.cuExternalMemoryGetMappedBuffer = CudaFunction(mapped)
-        self.cuMemFree = CudaFunction(lambda ptr: self.freed.append(ptr.value) or free_code)
+        # As the real driver has it: the name without _v2 frees nothing, and says 201.
+        self.cuMemFree = CudaFunction(lambda ptr: 201)
+        self.cuMemFree_v2 = CudaFunction(lambda ptr: self.freed.append(ptr.value) or free_code)
         self.cuDestroyExternalMemory = CudaFunction(
             lambda ext: self.destroyed.append(ext.value) or destroy_code)
         self.cuInit = CudaFunction(lambda flags: init_code)
@@ -485,9 +487,40 @@ def test_close_reports_driver_failures_and_still_drops_the_handles(cuda, caplog)
         view.close()
         view.close()
 
-    assert "cuMemFree failed with CUDA error 4" in caplog.text
+    assert "cuMemFree_v2 failed with CUDA error 4" in caplog.text
     assert "cuDestroyExternalMemory failed with CUDA error 5" in caplog.text
     assert nvcuda.freed == [0xD000] and nvcuda.destroyed == [0xE0], "once each"
+
+
+def test_the_mapping_is_undone_on_its_own_device_whichever_thread_does_it(cuda):
+    """The driver calls use the calling thread's current context, and a thread
+    that never used CUDA has none."""
+    import threading
+    nvcuda, cp = cuda(luids=(b"\x99" * 8, CAPTURE_LUID))
+    current = threading.local()
+    calls = []
+
+    class Device:
+        def __init__(self, index):
+            self.index = index
+
+        def __enter__(self):
+            current.device = self.index
+
+        def __exit__(self, *exc):
+            current.device = None
+
+    cp.cuda.Device = Device
+    for name in ("cuMemFree_v2", "cuDestroyExternalMemory"):
+        function = getattr(nvcuda, name)
+        function.body = lambda *args, name=name: calls.append((name, getattr(current, "device", None))) or 0
+    converter = GpuConverter(frame(), (8, 4))
+    converter.process(frame()).to_cupy()
+    thread = threading.Thread(target=converter.close)
+    thread.start()
+    thread.join()
+
+    assert calls == [("cuMemFree_v2", 1), ("cuDestroyExternalMemory", 1)]
 
 
 def test_an_explicit_device_skips_the_search(cuda):
@@ -541,15 +574,15 @@ def test_dlpack_torch_sync_and_close(cuda, monkeypatch):
 
 
 # --------------------------------------------------------------------------
-# lifetime: no reference loops, so a drop is immediate and on its own thread
+# lifetime: no reference loops, so a drop is immediate
 # --------------------------------------------------------------------------
 
 @pytest.fixture
 def drops(ext, monkeypatch):
     """Records the thread each native converter is dropped on, with the cyclic
     collector off: a reference loop then shows up as a converter never freed.
-    The real native class is unsendable, so a drop on another thread -- which
-    is where the collector used to free it -- was refused and leaked."""
+    Before rapidshot-native 0.8.0 the real class refuses to be dropped on
+    another thread, which is where the collector may free it, and leaks."""
     import gc
     import threading
     dropped = []

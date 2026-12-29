@@ -538,6 +538,7 @@ fn encode(args: &[String]) -> Res<()> {
             full_range: false,
         },
         1,
+        None,
     )?;
     let nv12 = converter
         .output_texture()
@@ -603,7 +604,17 @@ fn encode(args: &[String]) -> Res<()> {
                 .expect("updated frames carry a texture");
             unsafe { context.CopyResource(&shared_src, &frame) };
             dup.release_frame();
-            converter.process(&shared_src, 1, 1.0, 0.0, 0, ToneMap::None, &region)?;
+            converter.process(
+                &shared_src,
+                1,
+                [1.0; 3],
+                [0.0; 3],
+                0,
+                ToneMap::None,
+                0,
+                &region,
+                &[],
+            )?;
             converted_once = true;
         }
         let ready = qpc();

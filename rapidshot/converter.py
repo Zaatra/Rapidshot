@@ -30,11 +30,15 @@ from __future__ import annotations
 import ctypes
 import inspect
 import logging
-from typing import Optional, Sequence, Tuple
+import math
+from typing import Optional, Sequence, Tuple, Union
 import warnings
 import weakref
 
+import numpy as np
+
 from . import native
+from .geometry import TensorGeometry, letterbox_target
 # Region and crop translation is shared with native.GpuPreprocessor12, which
 # needs it for the same reason and must not drift from this path.
 from .native import _texture_crop, _validate_crop
@@ -63,6 +67,16 @@ _TONE_MAP_SINCE = "0.3.0"
 #: this version; older builds refuse it. Checked where it is asked for, not as
 #: an install floor: nothing else needs this version.
 _NV12_TONE_MAP_SINCE = "0.4.0"
+#: The native release whose GpuConverter12 takes `pad`, for letterboxing, and a
+#: `scale` and `bias` per colour, for a mean and std.
+_LETTERBOX_SINCE = "0.8.0"
+_FITS = ("stretch", "letterbox")
+#: ``normalize="..."``: (mean, std) of 0..1 red, green, blue, as torchvision's
+#: weights and OpenAI's CLIP publish them.
+_NORMALIZATIONS = {
+    "imagenet": ((0.485, 0.456, 0.406), (0.229, 0.224, 0.225)),
+    "clip": ((0.48145466, 0.4578275, 0.40821073), (0.26862954, 0.26130258, 0.27577711)),
+}
 
 
 def _takes_tone_map(gpu_converter) -> bool:
@@ -77,6 +91,87 @@ def _takes_tone_map(gpu_converter) -> bool:
     except (TypeError, ValueError):
         return True     # no signature to read; the call itself will say
     return any(p.name == "tone_map" or p.kind is p.VAR_KEYWORD for p in parameters)
+
+
+def _rgb(given) -> Sequence[float]:
+    """One value or three as three floats, or nothing if it is neither."""
+    try:
+        values = [float(v) for v in ((given,) * 3 if np.ndim(given) == 0 else given)]
+    except (TypeError, ValueError):
+        return []
+    return values if len(values) == 3 else []
+
+
+def _scale_and_bias(normalize, mean, std, linear: bool):
+    """What ``normalize``, ``mean`` and ``std`` make of a 0..1 value: ``value *
+    scale + bias``, each one float, or red, green and blue where they differ.
+    Extensions before 0.8.0 only take one."""
+    if isinstance(normalize, str):
+        if normalize not in _NORMALIZATIONS:
+            raise ValueError(
+                f"normalize must be True, False or one of {tuple(_NORMALIZATIONS)}, got {normalize!r}")
+        if mean is not None or std is not None:
+            raise ValueError(f"normalize={normalize!r} has a mean and std of its own; drop mean and std")
+        mean, std = _NORMALIZATIONS[normalize]
+    top = 1.0 if normalize else 255.0
+    means = _rgb(0.0 if mean is None else mean)
+    stds = _rgb(1.0 if std is None else std)
+    if not means or not all(map(math.isfinite, means)):
+        raise ValueError(f"mean must be one number or (red, green, blue), got {mean!r}")
+    if not stds or not all(0 < v < math.inf for v in stds):
+        raise ValueError(f"std must be one number above 0 or (red, green, blue), got {std!r}")
+    # The mistake that nothing else would show: the model runs, and is worse.
+    if normalize and max(means) > 1 and not linear:
+        raise ValueError(
+            f"mean={mean!r} is for 0 to 255, and normalize=True gives 0 to 1. Divide mean "
+            "and std by 255, or pass normalize=False")
+    if not normalize and 0 < max(means) <= 1:
+        raise ValueError(
+            f"mean={mean!r} is for 0 to 1, and normalize=False gives 0 to 255. Drop "
+            "normalize=False, or multiply mean and std by 255")
+    scale = tuple(top / s for s in stds)
+    bias = tuple(0.0 - m / s for m, s in zip(means, stds))
+    if len(set(scale)) == len(set(bias)) == 1:
+        return scale[0], bias[0]
+    return scale, bias
+
+
+def _pad_rgb(pad_color, default: int) -> Tuple[float, float, float]:
+    """``pad_color`` as display RGB in 0..1."""
+    values = _rgb(default if pad_color is None else pad_color)
+    if not values or not all(0 <= v <= 255 for v in values):
+        raise ValueError(
+            f"pad_color must be one value or (red, green, blue), each 0 to 255, got {pad_color!r}")
+    return values[0] / 255.0, values[1] / 255.0, values[2] / 255.0
+
+
+def _takes_letterbox(gpu_converter) -> bool:
+    """Whether this native build's converter accepts ``pad``. Asked of the
+    signature, as :func:`_takes_tone_map` does and for the same reason. The same
+    release brought ``scale`` and ``bias`` per colour, which no signature shows."""
+    try:
+        parameters = inspect.signature(gpu_converter).parameters.values()
+    except (TypeError, ValueError):
+        return True     # no signature to read; the call itself will say
+    return any(p.name == "pad" or p.kind is p.VAR_KEYWORD for p in parameters)
+
+
+def _takes_rotation(gpu_converter) -> bool:
+    """Whether this native build turns the picture of a rotated display (0.8.0).
+    Asked of the signature, like :func:`_takes_letterbox`."""
+    try:
+        parameters = inspect.signature(gpu_converter.process).parameters.values()
+    except (AttributeError, TypeError, ValueError):
+        return True
+    return any(p.name == "rotation" or p.kind is p.VAR_KEYWORD for p in parameters)
+
+
+def _require_0_8(gpu_converter, what: str) -> None:
+    if not _takes_letterbox(gpu_converter):
+        installed = native.extension_version() or "an unknown version"
+        raise RuntimeError(
+            f"{what} requires rapidshot-native >= {_LETTERBOX_SINCE}; the installed "
+            f"extension is {installed}. Upgrade it, or rebuild it if you build it yourself.")
 
 
 def _sdr_white_scale(nits: float) -> float:
@@ -204,6 +299,56 @@ class GpuTensor:
         """LUID of the adapter holding this tensor, 8 little-endian bytes."""
         return bytes(self._converter._impl.adapter_luid())
 
+    # -- back to the screen -----------------------------------------------
+
+    @property
+    def geometry(self) -> Tuple[TensorGeometry, ...]:
+        """How the last :meth:`GpuConverter.process` placed the screen in this
+        tensor, one :class:`TensorGeometry` for each region: scale, padding, and
+        :meth:`TensorGeometry.to_screen`.
+
+        They do not change with the next frame. Keep them where the model's
+        answer comes later than that.
+        """
+        return self._converter._geometry()
+
+    def to_screen(self, boxes, index: Optional[int] = None, *, clip: bool = True):
+        """Map a model's boxes from tensor pixels to the desktop.
+
+        Undoes everything between the two: letterbox or stretch, crop, the
+        camera's region, the rotation of the display, and the position of the
+        display or window. The result is in physical pixels of the virtual
+        desktop, as :class:`rapidshot.Region` and ``SetCursorPos`` take them.
+
+        Args:
+            boxes: ``(left, top, right, bottom)`` in the last dimension, in
+                pixels of this tensor: a list, a NumPy or CuPy array, or a Torch
+                tensor. Further columns, such as confidence and class, are left
+                as they are.
+            index: which region of a batch the boxes are from. Only needed when
+                there is more than one.
+            clip: cut boxes off at the edge of what was converted (default). A
+                model's boxes can reach into the padding, which is not on the
+                screen, or is where another window or display is.
+
+        Returns:
+            A new array of the same kind, on the same device. Integers and half
+            precision come back as wider floats: ``float16`` cannot hold every
+            pixel above 2048.
+
+        It is about the **last** frame converted, like the tensor itself; see
+        :attr:`geometry`. A window is taken to be where it was when the frame was
+        captured.
+        """
+        geometry = self.geometry
+        if index is None:
+            if len(geometry) != 1:
+                raise ValueError(
+                    f"this tensor holds {len(geometry)} regions; say with index= which one "
+                    "the boxes are from")
+            index = 0
+        return geometry[index].to_screen(boxes, clip=clip)
+
     # -- CPU escape hatch -------------------------------------------------
 
     def numpy(self):
@@ -304,10 +449,10 @@ class _CudaView:
     holds this view and the array; the array's memory holds this view (its
     ``owner``); this view holds only the native converter. With no reference
     loop, the last owner to let go frees the mapping and then the D3D12
-    resource at once, on its own thread. Every native class is ``unsendable``,
-    and a loop left the drop to the cyclic collector, which runs on whichever
-    thread triggers it: PyO3 then refused the drop and skipped the destructor,
-    leaking the resource. Use :meth:`map` to build one.
+    resource at once. A loop left that to the cyclic collector, which runs
+    some time later on whichever thread triggers it -- where the native classes
+    before ``rapidshot-native`` 0.8.0 refuse to be dropped, and leak. Use
+    :meth:`map` to build one.
     """
 
     @classmethod
@@ -335,7 +480,9 @@ class _CudaView:
         self._cuda = _load_cuda_driver()
         # Declared so ctypes converts each argument to the width the driver
         # reads, instead of guessing from the Python value.
-        self._cuda.cuMemFree.argtypes = [ctypes.c_ulonglong]
+        # _v2: the plain name is still exported, for programs from before 64-bit
+        # device pointers, and always fails with 201 in a context of today's.
+        self._cuda.cuMemFree_v2.argtypes = [ctypes.c_ulonglong]
         self._cuda.cuImportExternalMemory.argtypes = [
             ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(_ExternalMemoryHandleDesc)
         ]
@@ -401,17 +548,21 @@ class _CudaView:
     def close(self) -> None:
         # Teardown carries on past a failure -- the handles are dropped either
         # way -- but says so, rather than leaking a mapping without a trace.
-        if self._device_ptr is not None:
-            self.sync()
-            code = self._cuda.cuMemFree(ctypes.c_ulonglong(self._device_ptr))
-            if code:
-                logger.warning(f"cuMemFree failed with CUDA error {code}")
-            self._device_ptr = None
-        if self._ext:
-            code = self._cuda.cuDestroyExternalMemory(self._ext)
-            if code:
-                logger.warning(f"cuDestroyExternalMemory failed with CUDA error {code}")
-            self._ext = ctypes.c_void_p()
+        if self._device_ptr is not None or self._ext:
+            # On its own device throughout: the driver calls use the calling
+            # thread's current context, and this may be any thread.
+            with self._cp.cuda.Device(self._device):
+                self._cp.cuda.runtime.deviceSynchronize()
+                if self._device_ptr is not None:
+                    code = self._cuda.cuMemFree_v2(ctypes.c_ulonglong(self._device_ptr))
+                    if code:
+                        logger.warning(f"cuMemFree_v2 failed with CUDA error {code}")
+                    self._device_ptr = None
+                if self._ext:
+                    code = self._cuda.cuDestroyExternalMemory(self._ext)
+                    if code:
+                        logger.warning(f"cuDestroyExternalMemory failed with CUDA error {code}")
+                    self._ext = ctypes.c_void_p()
         # Unmapped first, then the resource may go.
         self._owner = None
 
@@ -621,7 +772,14 @@ class GpuConverter:
         normalize: emit 0..1 (the default). ``False`` emits 0..255 instead.
             Note this is not a division: the capture format is UNORM, so the
             GPU hands the shader 0..1 already and the byte range is what has
-            to be reconstructed.
+            to be reconstructed. ``"imagenet"`` and ``"clip"`` emit 0..1 with the
+            mean and std of torchvision's ImageNet weights, or of OpenAI's CLIP.
+        mean, std: ``(value - mean) / std``, in the same dispatch: each one
+            number, or ``(red, green, blue)`` **whatever ``bgr`` is**. In the
+            range that ``normalize`` gives: 0..1, or 0..255 with ``False``; a
+            mean that is plainly for the other range is refused. ``mean=0.5,
+            std=0.5`` gives -1..1. Values that differ between the colours need
+            rapidshot-native 0.8.0. Not for ``uint8`` or ``pixel_format``.
         bgr: emit BGR instead of RGB. Ignored for ``uint8``.
         pixel_format: ``"nv12"`` or ``"p010"`` for a 4:2:0 frame an encoder
             accepts, instead of a tensor. Mutually exclusive with ``dtype``,
@@ -674,6 +832,25 @@ class GpuConverter:
             :attr:`output_texture_address` hands the texture to native code.
             The CUDA exports refuse it. ``pixel_format="nv12"`` only; needs a
             GPU with typed UAV writes to NV12, refused clearly where missing.
+        fit: ``"stretch"`` (default) fills the output, and distorts whatever has
+            another shape. ``"letterbox"`` keeps the shape: the picture is made
+            as large as fits, centred, and padded. In the same dispatch, and for
+            each region of a batch on its own. Rounded as Ultralytics does it.
+            Needs rapidshot-native 0.8.0.
+        pad_color: what the padding holds: one value or ``(red, green, blue)``,
+            each 0 to 255 whatever the output's range is. 114 by default, as YOLO
+            models are trained with, and black for ``pixel_format``. It goes
+            through ``normalize``, ``mean``, ``std`` and ``bgr`` like a pixel, and is not tone
+            mapped. ``fit="letterbox"`` only.
+
+    **Threads.** Any thread may use a converter and any may release it, one at a
+    time: ``process()`` during another thread's ``process()`` or ``numpy()``
+    raises. The output is one buffer, so give threads that work side by side a
+    converter each. Before rapidshot-native 0.8.0, only the thread that created
+    it may do either.
+
+    **Boxes back to the screen:** :meth:`GpuTensor.to_screen` maps what a model
+    found to desktop coordinates, whichever of the above was used.
 
     **Multi-ROI.** ``process(frame, regions=[...])`` converts every region to
     the same output size in **one** GPU dispatch and returns an
@@ -710,9 +887,10 @@ class GpuConverter:
     small crop does not blend in the pixels beyond its edge. A crop reaching
     outside the frame is refused rather than clamped.
 
-    **Rotated displays** are not handled: the surface is unrotated, and
-    translating frame coordinates onto it is not implemented, so ``crop`` is
-    refused when :attr:`Frame.rotation_angle` is non-zero.
+    **Rotated displays** come out upright, as from ``grab()``, in the same
+    dispatch, and ``crop`` and ``regions`` are of the upright picture. Before
+    rapidshot-native 0.8.0 the result is unrotated, with a warning, and ``crop``
+    is refused.
 
     **The default is bilinear, and that is a deliberate break with
     `GpuPreprocessor12`.** The old path samples with ``Load()``, which at
@@ -730,7 +908,7 @@ class GpuConverter:
         dtype: Optional[str] = None,
         layout: Optional[str] = None,
         sampling: str = "bilinear",
-        normalize: bool = True,
+        normalize: Union[bool, str] = True,
         bgr: bool = False,
         pixel_format: Optional[str] = None,
         crop: Optional[Tuple[int, int, int, int]] = None,
@@ -741,8 +919,18 @@ class GpuConverter:
         tone_map: Optional[str] = None,
         output_color_space: str = "srgb",
         output: str = "buffer",
+        fit: str = "stretch",
+        pad_color=None,
+        mean=None,
+        std=None,
     ) -> None:
         gpu_converter = native.require_feature("GpuConverter12")
+        self._turns = _takes_rotation(gpu_converter)
+        self._warned_of_rotation = False
+        if fit not in _FITS:
+            raise ValueError(f"fit must be one of {_FITS}, got {fit!r}")
+        if pad_color is not None and fit != "letterbox":
+            raise ValueError("pad_color needs fit='letterbox'; a stretched picture has no padding")
         if output not in ("buffer", "texture"):
             raise ValueError(f"output must be 'buffer' or 'texture', got {output!r}")
         if output == "texture" and (pixel_format or "").lower() != "nv12":
@@ -794,7 +982,7 @@ class GpuConverter:
         self._tone_map = tone_map
         self._output_color_space = output_color_space
         width, height = int(size[0]), int(size[1])
-        self._crop = None if crop is None else _validate_crop(frame, crop)
+        self._crop = None if crop is None else _validate_crop(frame, crop, self._turns)
 
         if isinstance(batch, bool) or int(batch) != batch or batch < 1:
             raise ValueError(f"batch must be a positive integer, got {batch!r}")
@@ -822,6 +1010,8 @@ class GpuConverter:
                     ("dtype", dtype is not None),
                     ("layout", layout is not None),
                     ("normalize", normalize is not True),
+                    ("mean", mean is not None),
+                    ("std", std is not None),
                     ("bgr", bgr),
                 )
                 if given
@@ -847,6 +1037,22 @@ class GpuConverter:
             native_layout = layout
         self._refuse_linear(frame, yuv=layout == "yuv420", dtype=dtype)
 
+        if dtype == "uint8" and (isinstance(normalize, str) or mean is not None or std is not None):
+            raise ValueError(
+                "dtype='uint8' is a resized frame, which has no room for a mean and std; use "
+                "'float32' or 'float16'")
+        self._scale, self._bias = _scale_and_bias(normalize, mean, std, self._allow_linear)
+        if isinstance(self._scale, tuple):
+            _require_0_8(gpu_converter, "a mean and std that differ between the colours")
+
+        letterbox = {}      # an older extension does not know the argument
+        if fit == "letterbox":
+            letterbox["pad"] = _pad_rgb(pad_color, 114 if pixel_format is None else 0)
+            _require_0_8(gpu_converter, "fit='letterbox'")
+        self._fit = fit
+        # (surface, source rectangles, targets) of the last process()
+        self._placed = None
+
         self._impl = gpu_converter(
             native._texture_address(frame, leased=True),
             width,
@@ -857,6 +1063,7 @@ class GpuConverter:
             full_range=bool(full_range),
             batch=batch,
             layout=native_layout,
+            **letterbox,
         )
         self.out_width = width
         self.out_height = height
@@ -865,12 +1072,10 @@ class GpuConverter:
         # since nothing narrower has been asked for.
         self._count = batch
         self._layout = layout
-        self._normalize = bool(normalize)
         self._bgr = bool(bgr)
         # Held weakly: the tensor holds this converter, and a strong edge
-        # back made a loop only the cyclic collector could free -- on
-        # whichever thread ran it, where the unsendable native converter
-        # refused to drop and leaked its D3D12 resources.
+        # back made a loop only the cyclic collector could free, late and on
+        # whichever thread ran it; see _CudaView.
         self._tensor_ref = None
         # The CUDA import, cached here rather than on a tensor that may come
         # and go: see _CudaView for why neither points back at this object.
@@ -919,14 +1124,17 @@ class GpuConverter:
         return self._cuda_array_cache
 
     def close(self) -> None:
-        """Release this converter's GPU memory now, on the calling thread.
+        """Release this converter's GPU memory now, on any thread.
 
         Optional: dropping the last reference to the converter and its tensors
-        frees the same things on the thread that drops it. Either way do it on
-        the thread that created the converter -- the native object refuses to
-        be dropped anywhere else, and its memory then leaks. A CuPy or Torch
-        array you still hold keeps the memory valid until you drop it too.
-        Idempotent; ``process()`` raises afterwards.
+        frees the same things. A CuPy or Torch array you still hold keeps the
+        memory valid until you drop it too, and a ``process()`` running on
+        another thread until it returns. Idempotent; ``process()`` raises
+        afterwards.
+
+        With ``rapidshot-native`` before 0.8.0, use and release a converter on
+        the thread that created it: anywhere else it is refused, and its memory
+        leaks.
         """
         self._cuda_array_cache = None
         self._cuda_view = None
@@ -1044,7 +1252,8 @@ class GpuConverter:
         you hold it — it describes a buffer that is reused, so holding two of
         them would imply two results that do not exist.
         """
-        if self._impl is None:
+        impl = self._impl       # which close() on another thread takes away
+        if impl is None:
             raise RuntimeError("this GpuConverter is closed")
         self._refuse_linear(frame, yuv=self._layout == "yuv420", dtype=self.dtype)
         if regions is not None:
@@ -1061,35 +1270,60 @@ class GpuConverter:
             texture_regions = []
             for index, region in enumerate(regions):
                 try:
-                    checked = _validate_crop(frame, region)
+                    checked = _validate_crop(frame, region, self._turns)
                 except ValueError as error:
                     raise ValueError(f"regions[{index}]: {error}") from None
-                texture_regions.append(_texture_crop(frame, checked))
+                texture_regions.append(_texture_crop(frame, checked, self._turns))
             native_args = dict(regions=texture_regions)
+            sources = texture_regions
             count = len(regions)
         else:
-            native_args = dict(
-                crop=_texture_crop(
-                    frame, self._crop if crop is None else _validate_crop(frame, crop)
-                )
+            source = _texture_crop(
+                frame, self._crop if crop is None else _validate_crop(frame, crop, self._turns),
+                self._turns,
             )
+            native_args = dict(crop=source)
+            sources = [source]
             count = 1
+        surface = getattr(frame, "_surface", None)
+        rotation = getattr(frame, "rotation_angle", 0)
+        if rotation and self._turns:
+            native_args["rotation"] = rotation
+            surface = surface and surface.upright()
+        elif rotation and not self._warned_of_rotation:
+            self._warned_of_rotation = True
+            warnings.warn(
+                f"the display is rotated by {rotation} degrees, and rapidshot-native "
+                f"{native.extension_version() or ''} cannot turn the picture: the result is "
+                f"unrotated. {_LETTERBOX_SINCE} and later make it upright.",
+                RuntimeWarning, stacklevel=2)
+        if sources[0] is None and surface is not None:
+            sources = [(0, 0, surface.width, surface.height)]   # all of it
+        size = (self.out_width, self.out_height)
+        if self._fit == "letterbox":
+            if sources[0] is None:
+                raise ValueError(
+                    "fit='letterbox' needs to know the size of what was captured, which this "
+                    "frame does not say")
+            targets = [letterbox_target(source[2:], size) for source in sources]
+            native_args["targets"] = targets
+        else:
+            targets = [(0, 0) + size] * count
         # The SRV is B8G8R8A8_UNORM, so the texture fetch *already* returns
         # 0..1 — the hardware normalises on read. Dividing by 255 here would
         # normalise twice and hand the model a tensor 255x too dark, which is
         # a plausible-looking array that no shape or dtype check would catch.
         # So 0..1 is scale=1.0, and the un-normalised 0..255 range is the one
-        # that costs a multiply.
-        scale = 1.0 if self._normalize else 255.0
+        # that costs a multiply. See _scale_and_bias().
         # The texture address alone is not an identity (COM addresses get
         # recycled), so the frame's source_id goes with it.
         lease = getattr(frame, "_ring_lease", None)     # of a frame bus
         if lease is not None:
             native_args["lease"] = lease
-        self._impl.process(
+        impl.process(
             native._texture_address(frame, leased=True),
-            scale,
-            0.0,
+            self._scale,
+            self._bias,
             self._bgr,
             source_id=getattr(frame, "source_id", 0),
             **native_args,
@@ -1098,7 +1332,30 @@ class GpuConverter:
         # Only after the dispatch succeeded: a refused call must not shrink
         # the shape describing the result that is still in the buffer.
         self._count = count
+        self._placed = surface, sources, targets
         return self._tensor
+
+    def _geometry(self) -> Tuple[TensorGeometry, ...]:
+        if self._placed is None:
+            raise RuntimeError("nothing has been converted yet; call process() first")
+        surface, sources, targets = self._placed
+        if sources[0] is None:
+            raise RuntimeError(
+                "this frame does not say how large the surface is that it was captured from")
+        return tuple(
+            TensorGeometry(
+                size=(self.out_width, self.out_height),
+                content=(tx, ty, tx + tw, ty + th),
+                source=(x, y, x + w, y + h),
+                surface=surface,
+            )
+            for (x, y, w, h), (tx, ty, tw, th) in zip(sources, targets)
+        )
+
+    @property
+    def fit(self) -> str:
+        """``"stretch"`` or ``"letterbox"``."""
+        return self._fit
 
     @property
     def crop(self) -> Optional[Tuple[int, int, int, int]]:
@@ -1125,8 +1382,6 @@ class GpuConverter:
 
     def _slots(self, raw):
         """Whole-buffer bytes -> the slots the last call filled, as NumPy."""
-        import numpy as np
-
         array = np.frombuffer(raw, dtype=np.dtype(self.dtype)).reshape(self._capacity_shape)
         return array if self.pixel_format is not None else array[: self._count]
 

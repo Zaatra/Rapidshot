@@ -626,8 +626,66 @@ def test_a_backend_that_cannot_take_a_target_gets_no_output_pool(pipeline, monke
 
     frame = cam.grab()
 
-    assert isinstance(frame, np.ndarray) and not hasattr(frame, "release")
+    assert isinstance(frame, np.ndarray)
     assert cam._output_pool is None
+
+
+# --------------------------------------------------------------------------
+# every frame can be released
+# --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("color", ["RGB", "GRAY", "BGRA"])
+@pytest.mark.parametrize("region", [None, (4, 6, 30, 40)])
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+def test_every_frame_of_grab_can_be_released(pipeline, rotation, region, color):
+    """The README's quick start ends with frame.release(). No pooled buffer
+    serves a rotated display or a BGRA region, and what came back instead was a
+    plain array, so that line raised AttributeError."""
+    cam, _, desktop, _ = pipeline(width=64, height=48, rotation=rotation,
+                                  pool_output=True, output_color=color)
+    held = []
+    for _ in range(14):         # more than the pool holds
+        frame = cam.grab(region=region)
+        if frame is None:       # BGRA has nothing to fall back to, by design
+            assert color == "BGRA" and rotation == 0 and region is None
+            break
+        held.append((frame, np.array(frame, copy=True)))
+    assert held
+    for frame, before in held:
+        np.testing.assert_array_equal(np.asarray(frame), before)
+        frame.release()
+        frame.release()         # as harmless twice as a pooled one
+    assert pool_idle(cam.memory_pool)
+    assert cam._output_pool is None or pool_idle(cam._output_pool)
+
+
+def test_a_frame_of_its_own_stays_readable_and_is_a_numpy_array(pipeline):
+    cam, _, desktop, _ = pipeline(width=64, height=48, rotation=90, output_color="BGRA")
+    frame, frame_id = cam.grab(with_id=True)
+    frame.release()
+
+    np.testing.assert_array_equal(frame, desktop.as_desktop("BGRA"))
+    assert frame_id is not None and frame.flags.writeable
+    assert isinstance(frame.copy(), np.ndarray) and type(np.asarray(frame)) is np.ndarray
+
+
+@pytest.mark.parametrize("rotation", [0, 90])
+def test_pool_output_false_still_returns_plain_arrays(pipeline, rotation):
+    cam, _, _, _ = pipeline(rotation=rotation, output_color="RGB", pool_output=False)
+    assert type(cam.grab()) is np.ndarray
+
+
+@pytest.mark.parametrize("rotation", [0, 90])
+@pytest.mark.parametrize("read", ["get_latest_frame_buffer", "get_next_frame_buffer"])
+def test_every_buffer_of_a_stream_can_be_released(pipeline, rotation, read):
+    cam, _, _, _ = pipeline(width=64, height=48, rotation=rotation, output_color="RGB")
+    cam.start(target_fps=0)
+    try:
+        frame = getattr(cam, read)()
+        assert frame is not None
+        frame.release()
+    finally:
+        cam.stop()
 
 
 def test_the_output_target_is_forwarded_only_to_a_backend_that_takes_one():

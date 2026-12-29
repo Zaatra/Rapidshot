@@ -74,11 +74,12 @@ BUILD_HINT = (
 )
 
 
-def _validate_crop(frame, crop) -> Tuple[int, int, int, int]:
+def _validate_crop(frame, crop, upright: bool = False) -> Tuple[int, int, int, int]:
     """Check a frame-coordinate crop against the frame; return it as ints.
 
     Refused rather than clamped: a clamped crop is a correctly shaped image of
-    a region nobody asked for.
+    a region nobody asked for. ``upright``: the caller turns a rotated display's
+    picture, so that frame coordinates mean something on it.
     """
     try:
         left, top, right, bottom = (int(v) for v in crop)
@@ -86,7 +87,7 @@ def _validate_crop(frame, crop) -> Tuple[int, int, int, int]:
         raise ValueError(
             f"crop must be (left, top, right, bottom), got {crop!r}"
         ) from None
-    if getattr(frame, "rotation_angle", 0):
+    if not upright and getattr(frame, "rotation_angle", 0):
         raise ValueError(
             f"crop is not supported on a rotated display (rotation "
             f"{frame.rotation_angle}): the captured surface is unrotated and "
@@ -101,8 +102,9 @@ def _validate_crop(frame, crop) -> Tuple[int, int, int, int]:
     return left, top, right, bottom
 
 
-def _texture_crop(frame, crop) -> Optional[Tuple[int, int, int, int]]:
-    """Frame-coordinate crop -> ``(x, y, width, height)`` in surface texels.
+def _texture_crop(frame, crop, upright: bool = False) -> Optional[Tuple[int, int, int, int]]:
+    """Frame-coordinate crop -> ``(x, y, width, height)`` in surface texels, or of
+    the upright picture for a caller that turns it.
 
     The frame's region is where the frame sits on the surface, so it is the
     offset — and, with no crop, the rectangle itself. ``None`` means the whole
@@ -110,7 +112,7 @@ def _texture_crop(frame, crop) -> Optional[Tuple[int, int, int, int]]:
     """
     region = getattr(frame, "region", None)
     if crop is None:
-        if region is None or getattr(frame, "rotation_angle", 0):
+        if region is None or (not upright and getattr(frame, "rotation_angle", 0)):
             return None
         crop = (0, 0, frame.width, frame.height)
     left, top, right, bottom = crop
@@ -772,9 +774,27 @@ class CrossAdapterTransfer:
         """Copy one frame across.
 
         Blocks until the source GPU has finished, so the frame is readable from
-        the destination adapter when this returns.
+        the destination adapter when this returns. Other Python threads run
+        meanwhile, so the copy may be queued behind a consumer that signals
+        from one of them; see :meth:`wait_for_consumer`.
         """
-        self._inner.transfer(_texture_address(frame), _source_id(frame))
+        self._submit("transfer", frame)
+
+    def _submit(self, name: str, frame):
+        """Call the native method ``name`` with ``frame``."""
+        try:
+            return getattr(self._inner, name)(_texture_address(frame), _source_id(frame))
+        except Exception as exc:
+            # ExecuteCommandLists has no return value, so a later Signal failure
+            # can leave real GPU work with no completion marker. The native
+            # layer first tries a private fallback fence and checks for device
+            # removal. Only the remaining, genuinely untrackable case reports
+            # `submission_quarantined`.
+            if self.submission_quarantined:
+                quarantine = getattr(frame, "_quarantine_release", None)
+                if quarantine is not None:
+                    quarantine(str(exc))
+            raise
 
     def read_back_destination(self) -> bytes:
         """Read the frame back through the destination device.
@@ -794,8 +814,7 @@ class CrossAdapterTransfer:
         in a single command list, because the duplicated surface is live: copies
         submitted separately genuinely observe different pixels.
         """
-        return bytes(self._inner.transfer_with_reference(
-            _texture_address(frame), _source_id(frame)))
+        return bytes(self._submit("transfer_with_reference", frame))
 
     def transfer_async(self, frame) -> int:
         """Submit a transfer without blocking; returns the fence value to await.
@@ -842,24 +861,7 @@ class CrossAdapterTransfer:
             and :meth:`wait_for_consumer`. If it synchronises on the CPU
             between frames, you do not need them.
         """
-        try:
-            value = int(self._inner.transfer_async(
-                _texture_address(frame), _source_id(frame)))
-        except Exception as exc:
-            # ExecuteCommandLists has no return value, so a later Signal failure
-            # can leave real GPU work with no completion marker. The native
-            # layer first tries a private fallback fence and checks for device
-            # removal. Only the remaining, genuinely untrackable case reports
-            # `submission_quarantined`.
-            try:
-                quarantined = bool(self._inner.submission_quarantined)
-            except Exception:
-                quarantined = False
-            if quarantined:
-                quarantine = getattr(frame, "_quarantine_release", None)
-                if quarantine is not None:
-                    quarantine(str(exc))
-            raise
+        value = int(self._submit("transfer_async", frame))
         # Keep the captured surface acquired until this copy finishes.
         #
         # The duplicated surface is only valid between AcquireNextFrame and
@@ -897,15 +899,7 @@ class CrossAdapterTransfer:
         Verification only, and expensive: it adds a source-side readback that
         the normal path does not perform. Do not use it in a capture loop.
         """
-        try:
-            value = int(self._inner.transfer_async_with_reference(
-                _texture_address(frame), _source_id(frame)))
-        except Exception as exc:
-            if self.submission_quarantined:
-                quarantine = getattr(frame, "_quarantine_release", None)
-                if quarantine is not None:
-                    quarantine(str(exc))
-            raise
+        value = int(self._submit("transfer_async_with_reference", frame))
         # Same reasoning as `transfer_async`: the duplicated surface stays valid
         # only until ReleaseFrame, and this returns while the GPU is still
         # reading it. Without deferring, `with camera.grab_frame()` hands the

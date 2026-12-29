@@ -134,6 +134,19 @@ class PooledBuffer:
     def nbytes(self):
         return self.array.nbytes
 
+class OwnedFrame(np.ndarray):
+    """A frame that came from no pool: the caller's own array.
+
+    ``grab()`` returns one where a pooled buffer cannot serve: on a rotated
+    display, for a ``BGRA`` region, and while the caller holds every buffer.
+    An ordinary NumPy array, which also has the ``release()`` that a
+    :class:`PooledBuffer` needs, so the same code handles both.
+    """
+
+    def release(self) -> None:
+        """Does nothing: the memory is yours, and stays valid."""
+
+
 class BaseMemoryPool:
     """
     Abstract-like base class for memory pools.

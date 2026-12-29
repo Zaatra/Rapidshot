@@ -1,8 +1,9 @@
 # What to test on the NVIDIA laptop
 
-For the RTX 4060 laptop (Machine B), on branch `dev`, after 2.9.0. Everything new
-since then was built and measured on one PC with Intel graphics at 1080p. What
-each part is, and what it measured there, is in ROADMAP § 7.5 and the CHANGELOG.
+For the RTX 4060 laptop (Machine B), on branch `dev`. **2.11 comes first**: it was
+built and measured on one PC with Intel graphics. **Run on 2026-12-29 in both modes;
+the results are in ROADMAP § 7.7.** What each part is, and what it
+measured there, is in ROADMAP § 7.7 and the CHANGELOG. The parts from 2.10 follow.
 
 Record for every result: the MUX mode, resolution, refresh rate and driver. Commit
 results on `dev`. Commit messages carry no co-author or "generated with" lines.
@@ -18,15 +19,50 @@ git pull
 python -m pip install -e ".[dev]"
 cargo build --release --manifest-path native/Cargo.toml
 python native/install_dev.py
-python -c "from rapidshot import native; print(hasattr(native.require(), 'FrameRing'))"
+python -c "from rapidshot import native; print('rotation' in native.require().GpuConverter12.process.__text_signature__)"
 python -m rapidshot diagnose
 ```
 
-**The second to last line must print `True`.** The `rapidshot-native` wheels
-before 0.7.0 have no frame bus, and with them the bus tests skip without failing. CUDA tests also need CuPy: `pip install cupy-cuda12x`.
+**The second to last line must print `True`.** With an older `rapidshot-native` the
+new tests skip without failing. CUDA tests also need CuPy (`pip install
+cupy-cuda12x`), and some need a Torch with CUDA.
 
 Keep the display awake, and leave the screen alone during live tests and
 benchmarks. Look at what was skipped, and why: `-rs` prints it.
+
+## 2.11, in NVIDIA-only mode (MUX discrete)
+
+| | Run | What it answers |
+| --- | --- | --- |
+| 1 | `python -m pytest tests -q -rs` | Does everything hold on this GPU? |
+| 2 | `python -m pytest tests/test_cuda_model_ready.py -v -rs` | Letterbox, mean/std and rotation through CuPy and Torch, boxes on the GPU, release on another thread. **None may skip here** |
+
+The overlap experiment with CUDA is done: no fence. Its script went with the fence.
+
+`rapidshot-ort` needs an environment of its own, because its ONNX Runtime and the one
+for CUDA install the same folder:
+
+```powershell
+python -m venv build/venv-ort
+build/venv-ort/Scripts/python -m pip install -e . "onnxruntime-windowsml>=1.30" onnx opencv-python pytest
+build/venv-ort/Scripts/python -m pip install --no-deps -e ort
+build/venv-ort/Scripts/python -m pytest ort/tests -v -rs
+build/venv-ort/Scripts/python benchmarks/ort_bridge.py --model build/section7/model/yolo11n.onnx --json benchmarks/ort-bridge-rtx4060.json
+```
+
+The YOLO11n test skips if `build/section7/model/yolo11n.onnx` is missing;
+`benchmarks/prepare_model.py` makes it. Python 3.11 to 3.14 only.
+
+## 2.11, in hybrid mode
+
+Run number 1 again, and the last two lines of `rapidshot-ort`: Intel captures here, so
+the model runs on the Intel GPU. Give `ort_bridge.py` the option `--device-id 0`, or its
+other routes run on the NVIDIA GPU. Number 2 cannot run, since CUDA cannot read a tensor
+on the other GPU; `TensorTransfer` tests must not skip.
+
+If a display can be turned: rotate it in Windows' settings and run
+`python -m pytest tests/test_letterbox_live.py -v -rs`. The same with two displays at
+different scaling, which no PC has checked yet.
 
 ## 1. NVIDIA-only mode (MUX discrete)
 

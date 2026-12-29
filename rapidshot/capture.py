@@ -12,6 +12,7 @@ from rapidshot.memory_pool import (
     BufferReleasedError,
     NumpyMemoryPool,
     CupyMemoryPool,
+    OwnedFrame,
     PooledBuffer,
     PoolExhaustedError,
 )
@@ -28,6 +29,7 @@ from rapidshot.util.errors import ( # Added for Phase 2
     RapidShotProtectedContentError,
     RapidShotSourceClosedError,
 )
+from rapidshot.geometry import Surface
 from rapidshot.identity import FrameId
 from rapidshot.recovery import CaptureGap, DuplicationLock
 from rapidshot.tile_stream import ChangeSubscription, TileReader, _TileStream
@@ -1014,9 +1016,13 @@ class ScreenCapture:
                 no frame.
             
         Returns:
-            A PooledBuffer wrapper (if pool was used and buffer is valid),
-            a NumPy/CuPy array (if pool was bypassed or buffer became invalid), 
-            or None if no update or error.
+            None if there was no update, or on error. Otherwise a
+            :class:`~rapidshot.memory_pool.PooledBuffer`, or an
+            :class:`~rapidshot.memory_pool.OwnedFrame` where no pooled buffer
+            can serve: a rotated display, a ``BGRA`` region, or every buffer
+            still held. Both have ``release()``. A plain NumPy array with
+            ``pool_output=False``, and a CuPy one with ``nvidia_gpu=True``,
+            have none.
         """
         # Checked here rather than inside _grab(): that method has a catch-all
         # handler which would swallow this into a None return, hiding a caller
@@ -1030,7 +1036,16 @@ class ScreenCapture:
         # region.
         if region is not None:
             region = self._normalize_region(region)
-        return self._grab_identified(region) if with_id else self._grab(region)
+        if with_id:
+            frame, frame_id = self._grab_identified(region)
+            return self._releasable(frame), frame_id
+        return self._releasable(self._grab(region))
+
+    def _releasable(self, frame):
+        """``frame``, with a ``release()`` where ``pool_output`` promises one."""
+        if getattr(self, "_pool_output", True) and type(frame) is np.ndarray:
+            return frame.view(OwnedFrame)
+        return frame
 
     def grab_with_changes(
         self, region: Optional[Tuple[int, int, int, int]] = None, *, tight_rectangles: bool = False,
@@ -1640,9 +1655,18 @@ class ScreenCapture:
             backend=self._backend_name,
             source=self._source,
             camera_id=self._camera_id,
+            surface=self._surface_on_screen(),
         )
         self._live_frame = frame
         return frame
+
+    def _surface_on_screen(self) -> Optional[Surface]:
+        """Where the captured surface is on the desktop. A window's position is
+        asked for with each frame, because windows move without a rebuild."""
+        origin = self._output.screen_origin()
+        if origin is None:
+            return None
+        return Surface(*origin, *self._output.surface_size, self.rotation_angle)
 
     def _identify_frame(self) -> FrameId:
         """Number the image just acquired. Called once for each, by every path.
@@ -3208,18 +3232,16 @@ class ScreenCapture:
 
         Ownership transfers to the caller. The frame leaves the capture queue,
         so the producer will not recycle it, and the caller must ``release()``
-        it -- until then that buffer is unavailable to capture. Colour modes
-        other than BGRA may yield a plain array with no ``release()``, so use
-        ``getattr(frame, "release", None)`` rather than assuming one.
+        it -- until then that buffer is unavailable to capture.
         ``with_id`` is as in :meth:`get_latest_frame`.
 
         Returns:
-            A :class:`~rapidshot.memory_pool.PooledBuffer` or a plain array, or
-            None if no frame arrived within a second.
+            What :meth:`grab` does, or None if no frame arrived within a second.
 
         Prefer :meth:`get_latest_frame` unless the copy shows up in a profile.
         """
         frame, frame_id = self._take_frame(newest=True)
+        frame = self._releasable(frame)
         return (frame, frame_id) if with_id else frame
 
     def get_next_frame_buffer(self, *, with_id: bool = False):
@@ -3228,14 +3250,14 @@ class ScreenCapture:
 
         :meth:`get_next_frame` without the copy, on the same terms as
         :meth:`get_latest_frame_buffer`: the frame leaves the queue and the
-        caller must ``release()`` it, if it has a ``release()``. ``with_id`` is
-        as in :meth:`get_latest_frame`.
+        caller must ``release()`` it. ``with_id`` is as in
+        :meth:`get_latest_frame`.
 
         Returns:
-            A :class:`~rapidshot.memory_pool.PooledBuffer` or a plain array, or
-            None if no frame arrived within a second.
+            What :meth:`grab` does, or None if no frame arrived within a second.
         """
         frame, frame_id = self._take_frame(newest=False)
+        frame = self._releasable(frame)
         return (frame, frame_id) if with_id else frame
 
     def get_latest_tiles(self, *, tight_rectangles: bool = False) -> Optional[TiledFrame]:

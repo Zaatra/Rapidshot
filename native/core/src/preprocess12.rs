@@ -838,6 +838,9 @@ impl Preprocessor12 {
     }
 }
 
+// SAFETY: as for `Converter12`.
+unsafe impl Send for Preprocessor12 {}
+
 impl Drop for Preprocessor12 {
     fn drop(&mut self) {
         // Never destroy resources the GPU is still reading.

@@ -1,0 +1,1114 @@
+{
+ "engine": "cuda",
+ "date": "2026-12-29",
+ "commit": "0bfd0e8",
+ "windows": "10.0.26300",
+ "native": "0.7.0",
+ "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU",
+ "cuda_driver": 13050,
+ "cupy": "14.1.1",
+ "check": {
+  "frames": 10000,
+  "wrong": {
+   "sync": 0,
+   "fence": 0,
+   "two": 0,
+   "two-fence": 0,
+   "timed": 0
+  },
+  "caught_when_broken": {
+   "stale": 300,
+   "overwritten": 95
+  }
+ },
+ "live": {
+  "display": {
+   "width": 2560,
+   "height": 1600,
+   "refresh_hz": 165
+  },
+  "source_frames_per_s": [
+   164.14221920479932,
+   164.8024183806035,
+   165.16354534178427,
+   164.7729017481656,
+   164.8762521289646,
+   164.9639801149419,
+   165.66168570545233,
+   165.5960945657447,
+   164.93251786031743,
+   164.98781564981428,
+   165.0156049424716,
+   165.00639985547235,
+   164.53020046559055,
+   164.1344889066538,
+   165.00819308052348,
+   160.82177730638907,
+   163.64846672862024,
+   164.6458385689463,
+   164.77173347902482,
+   164.71504297565212,
+   164.69676854459414,
+   164.68827802734984,
+   164.66294318844044,
+   164.69377662642967,
+   164.70328702841832,
+   164.72566587605002,
+   164.67910629347654,
+   164.64187100219604,
+   163.81835002257745,
+   164.41791435625763,
+   164.8852316345208,
+   164.69386703994616,
+   164.69885637605918,
+   164.6547683472064,
+   164.6976069587434,
+   164.67160365441217,
+   164.7224344618101,
+   164.71231347328757,
+   164.69251084762195,
+   164.5026345096917,
+   164.68979852997884,
+   164.70137170788783,
+   164.97545990033984,
+   164.64453245443087,
+   164.75701635228364,
+   164.69790287165767,
+   164.63431426116313,
+   164.70059079599196,
+   162.446766194718,
+   164.71500186801785,
+   164.66183399153158,
+   164.71466478619087,
+   163.89164304020397,
+   164.7160049001514,
+   164.70815362259611,
+   164.68175251326812,
+   164.75617733316463,
+   164.68823693307382,
+   164.70135526756107,
+   164.71523207103402,
+   164.6853768218507,
+   164.69414650053386,
+   164.67910629347654,
+   163.02091413753263,
+   163.53341463802553,
+   164.3684723484268,
+   164.68418513816056,
+   164.71497720344715,
+   164.67799687880301,
+   164.7709354455436,
+   164.64532926396603,
+   164.70433924062914,
+   164.70665744309383,
+   164.68969168293103,
+   164.73117519519894,
+   164.4660788712328,
+   164.7186851934923,
+   164.70756994494124,
+   164.6600675236009,
+   164.72812446697347,
+   164.6942122561041,
+   164.99396351390288,
+   164.63381324089892,
+   164.666583102534,
+   164.5448196653597,
+   164.71262588162435,
+   164.75354517177752,
+   163.75857891503452,
+   164.62583839449698,
+   164.70352541906942,
+   164.677553117119,
+   164.53920794814124,
+   164.71164755420924,
+   142.82930469795548,
+   161.30047131698092,
+   164.72458050140168,
+   164.73687402795883,
+   164.65100572825835,
+   164.75913861525837,
+   164.6678156155587,
+   164.68596856084977,
+   163.69775006647424,
+   163.55709556307,
+   164.69246153195832,
+   164.7536932286232,
+   164.64591250057626,
+   164.70142924905733,
+   164.74887329244032,
+   164.49805064825193,
+   164.7468417656009,
+   164.66224480345915,
+   164.71829054359782,
+   164.7046022957825,
+   164.0301356763551,
+   164.64380958234955,
+   157.91567303060165,
+   163.28015144009348,
+   164.6313574643658,
+   164.74923518911862,
+   164.6943026700989,
+   164.7276968806714,
+   164.65966493853853,
+   164.73629837038362,
+   164.63802683420232,
+   164.48984275221005,
+   164.61080244922917,
+   164.87551074561154,
+   153.06710327188162,
+   163.40908735425046,
+   164.68506451687117,
+   164.52153846184527,
+   164.60608118711113,
+   164.73840365192092,
+   164.53270244515042,
+   164.57864575114792,
+   164.5292653189958,
+   164.552704610692,
+   164.72420226814248,
+   164.66286924151493,
+   164.73370796108094,
+   164.67015744113755,
+   164.69289715467568,
+   164.77335425122743,
+   164.64129600838652,
+   164.70472560317492,
+   164.68748902083408,
+   164.73159457637698,
+   164.70096070070377,
+   164.72879051928902,
+   164.66594220305265,
+   164.69620960657022,
+   164.69366155482496,
+   164.5848922141022,
+   164.74092019186028,
+   164.58925106504208,
+   164.7189811821542,
+   164.7069533885311,
+   164.70018801275097,
+   164.6950259856311,
+   164.68591103048266,
+   164.7673320504116,
+   164.56310962840303,
+   164.52285903038302,
+   164.58620559121283,
+   164.56274034263558,
+   164.39038449162098,
+   164.50288052021196,
+   164.568394699641,
+   164.61840630326873,
+   164.64744865057696,
+   164.71040616388265,
+   163.82098461905753,
+   164.72310869044682,
+   164.71583224620883,
+   164.70477492618357,
+   164.68878759807592,
+   164.71931005969276,
+   164.68969990192977,
+   164.68006779828488,
+   164.77704018692307,
+   164.64885339037434,
+   164.71895651639173,
+   164.71661330264345,
+   164.67056829459824,
+   164.73714541078257,
+   164.73293496583338,
+   164.58444895405836,
+   164.77652184225147,
+   164.68955196007764,
+   164.67254863703528,
+   164.75316680549204,
+   164.700689437086,
+   164.73006507885853,
+   164.6994893118017,
+   164.70092782021766,
+   164.70254719975725,
+   164.71901406984895,
+   164.66834971026603,
+   164.6880068055073,
+   164.7087537461883,
+   164.68227848012828,
+   164.61788074432224,
+   164.18303643900268,
+   164.9167912329834,
+   164.677339454939,
+   163.7800188676579,
+   164.7059997903742,
+   164.71534717278337,
+   164.71926894992862,
+   164.70681363638656,
+   164.67469337696846,
+   164.70213618670633,
+   164.74180017658324,
+   164.68331398720264,
+   164.70743841251976,
+   164.75408804817928,
+   164.6564936230037,
+   164.7330829856384,
+   164.7265950338925,
+   164.66315681326495,
+   164.71473877964445,
+   164.6171745297723
+  ],
+  "empty_passes": [],
+  "rows": [
+   {
+    "busy_ms": 2,
+    "way": "sync",
+    "against_sync": null,
+    "passes": [
+     {
+      "p50_ms": 22.86,
+      "p95_ms": 26.78,
+      "frames_per_s": 117.6,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 8.18,
+      "convert_ms": 0.5,
+      "work_ms": 6.56
+     },
+     {
+      "p50_ms": 22.12,
+      "p95_ms": 25.54,
+      "frames_per_s": 130.0,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 7.14,
+      "convert_ms": 0.37,
+      "work_ms": 6.53
+     },
+     {
+      "p50_ms": 22.18,
+      "p95_ms": 25.57,
+      "frames_per_s": 131.6,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 7.29,
+      "convert_ms": 0.36,
+      "work_ms": 6.52
+     },
+     {
+      "p50_ms": 22.24,
+      "p95_ms": 25.55,
+      "frames_per_s": 131.4,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 7.28,
+      "convert_ms": 0.36,
+      "work_ms": 6.53
+     },
+     {
+      "p50_ms": 22.05,
+      "p95_ms": 25.68,
+      "frames_per_s": 131.4,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 7.16,
+      "convert_ms": 0.37,
+      "work_ms": 6.52
+     }
+    ]
+   },
+   {
+    "busy_ms": 2,
+    "way": "fence",
+    "against_sync": "younger",
+    "passes": [
+     {
+      "p50_ms": 20.4,
+      "p95_ms": 25.23,
+      "frames_per_s": 141.6,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 6.86,
+      "convert_ms": 0.58,
+      "work_ms": 6.09
+     },
+     {
+      "p50_ms": 21.9,
+      "p95_ms": 25.38,
+      "frames_per_s": 134.4,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 7.14,
+      "convert_ms": 0.43,
+      "work_ms": 6.51
+     },
+     {
+      "p50_ms": 20.98,
+      "p95_ms": 24.96,
+      "frames_per_s": 143.0,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 6.97,
+      "convert_ms": 0.45,
+      "work_ms": 6.24
+     },
+     {
+      "p50_ms": 21.21,
+      "p95_ms": 25.25,
+      "frames_per_s": 142.6,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 6.73,
+      "convert_ms": 0.44,
+      "work_ms": 6.25
+     },
+     {
+      "p50_ms": 21.85,
+      "p95_ms": 25.51,
+      "frames_per_s": 136.0,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 7.19,
+      "convert_ms": 0.44,
+      "work_ms": 6.42
+     }
+    ]
+   },
+   {
+    "busy_ms": 2,
+    "way": "two",
+    "against_sync": "younger",
+    "passes": [
+     {
+      "p50_ms": 17.81,
+      "p95_ms": 27.08,
+      "frames_per_s": 162.0,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 5.4,
+      "convert_ms": 0.89,
+      "work_ms": 4.52
+     },
+     {
+      "p50_ms": 17.79,
+      "p95_ms": 20.97,
+      "frames_per_s": 164.6,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 5.13,
+      "convert_ms": 0.9,
+      "work_ms": 4.51
+     },
+     {
+      "p50_ms": 17.75,
+      "p95_ms": 21.29,
+      "frames_per_s": 164.4,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 4.79,
+      "convert_ms": 0.96,
+      "work_ms": 4.51
+     },
+     {
+      "p50_ms": 17.78,
+      "p95_ms": 22.52,
+      "frames_per_s": 164.2,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 5.27,
+      "convert_ms": 0.9,
+      "work_ms": 4.51
+     },
+     {
+      "p50_ms": 17.8,
+      "p95_ms": 20.17,
+      "frames_per_s": 164.4,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 5.17,
+      "convert_ms": 0.91,
+      "work_ms": 4.51
+     }
+    ]
+   },
+   {
+    "busy_ms": 2,
+    "way": "two-fence",
+    "against_sync": "younger",
+    "passes": [
+     {
+      "p50_ms": 17.67,
+      "p95_ms": 20.12,
+      "frames_per_s": 164.6,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 5.39,
+      "convert_ms": 0.93,
+      "work_ms": 4.52
+     },
+     {
+      "p50_ms": 17.58,
+      "p95_ms": 21.8,
+      "frames_per_s": 164.2,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 5.27,
+      "convert_ms": 0.85,
+      "work_ms": 4.52
+     },
+     {
+      "p50_ms": 17.4,
+      "p95_ms": 27.1,
+      "frames_per_s": 163.2,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 5.3,
+      "convert_ms": 0.82,
+      "work_ms": 4.45
+     },
+     {
+      "p50_ms": 17.58,
+      "p95_ms": 21.6,
+      "frames_per_s": 164.0,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 5.2,
+      "convert_ms": 0.87,
+      "work_ms": 4.52
+     },
+     {
+      "p50_ms": 17.64,
+      "p95_ms": 20.85,
+      "frames_per_s": 164.6,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 5.54,
+      "convert_ms": 0.86,
+      "work_ms": 4.52
+     }
+    ]
+   },
+   {
+    "busy_ms": 2,
+    "way": "timed",
+    "against_sync": "younger",
+    "passes": [
+     {
+      "p50_ms": 17.57,
+      "p95_ms": 18.12,
+      "frames_per_s": 164.0,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 5.35,
+      "convert_ms": 0.88,
+      "work_ms": 4.5
+     },
+     {
+      "p50_ms": 17.43,
+      "p95_ms": 21.82,
+      "frames_per_s": 163.2,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 4.88,
+      "convert_ms": 0.8,
+      "work_ms": 4.45
+     },
+     {
+      "p50_ms": 17.38,
+      "p95_ms": 18.82,
+      "frames_per_s": 164.4,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 5.23,
+      "convert_ms": 0.82,
+      "work_ms": 4.45
+     },
+     {
+      "p50_ms": 17.41,
+      "p95_ms": 18.94,
+      "frames_per_s": 164.2,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 4.95,
+      "convert_ms": 0.78,
+      "work_ms": 4.46
+     },
+     {
+      "p50_ms": 17.43,
+      "p95_ms": 22.32,
+      "frames_per_s": 163.6,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 5.33,
+      "convert_ms": 0.77,
+      "work_ms": 4.45
+     }
+    ]
+   },
+   {
+    "busy_ms": 8,
+    "way": "sync",
+    "against_sync": null,
+    "passes": [
+     {
+      "p50_ms": 31.71,
+      "p95_ms": 39.75,
+      "frames_per_s": 57.2,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 16.94,
+      "convert_ms": 0.33,
+      "work_ms": 16.11
+     },
+     {
+      "p50_ms": 31.8,
+      "p95_ms": 39.15,
+      "frames_per_s": 57.2,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 16.5,
+      "convert_ms": 0.32,
+      "work_ms": 15.98
+     },
+     {
+      "p50_ms": 32.18,
+      "p95_ms": 40.06,
+      "frames_per_s": 56.2,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 16.79,
+      "convert_ms": 0.34,
+      "work_ms": 16.13
+     },
+     {
+      "p50_ms": 32.05,
+      "p95_ms": 39.96,
+      "frames_per_s": 56.6,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 17.23,
+      "convert_ms": 0.35,
+      "work_ms": 15.69
+     },
+     {
+      "p50_ms": 32.24,
+      "p95_ms": 40.26,
+      "frames_per_s": 55.6,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 15.68,
+      "convert_ms": 0.33,
+      "work_ms": 16.84
+     }
+    ]
+   },
+   {
+    "busy_ms": 8,
+    "way": "fence",
+    "against_sync": "no clear difference",
+    "passes": [
+     {
+      "p50_ms": 31.01,
+      "p95_ms": 39.8,
+      "frames_per_s": 59.0,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 16.42,
+      "convert_ms": 1.17,
+      "work_ms": 15.34
+     },
+     {
+      "p50_ms": 31.53,
+      "p95_ms": 40.64,
+      "frames_per_s": 58.0,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 16.81,
+      "convert_ms": 1.15,
+      "work_ms": 15.71
+     },
+     {
+      "p50_ms": 30.79,
+      "p95_ms": 39.61,
+      "frames_per_s": 58.0,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 16.76,
+      "convert_ms": 1.14,
+      "work_ms": 15.88
+     },
+     {
+      "p50_ms": 31.96,
+      "p95_ms": 40.51,
+      "frames_per_s": 56.6,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 17.34,
+      "convert_ms": 1.27,
+      "work_ms": 16.12
+     },
+     {
+      "p50_ms": 30.68,
+      "p95_ms": 40.15,
+      "frames_per_s": 60.0,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 13.8,
+      "convert_ms": 1.39,
+      "work_ms": 15.22
+     }
+    ]
+   },
+   {
+    "busy_ms": 8,
+    "way": "two",
+    "against_sync": "older",
+    "passes": [
+     {
+      "p50_ms": 33.89,
+      "p95_ms": 58.41,
+      "frames_per_s": 86.0,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 11.16,
+      "convert_ms": 0.54,
+      "work_ms": 10.0
+     },
+     {
+      "p50_ms": 34.61,
+      "p95_ms": 58.84,
+      "frames_per_s": 85.4,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 11.09,
+      "convert_ms": 0.57,
+      "work_ms": 10.24
+     },
+     {
+      "p50_ms": 35.2,
+      "p95_ms": 58.76,
+      "frames_per_s": 83.2,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 10.89,
+      "convert_ms": 0.53,
+      "work_ms": 10.59
+     },
+     {
+      "p50_ms": 35.37,
+      "p95_ms": 59.72,
+      "frames_per_s": 81.8,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 10.39,
+      "convert_ms": 0.56,
+      "work_ms": 10.94
+     },
+     {
+      "p50_ms": 35.07,
+      "p95_ms": 59.64,
+      "frames_per_s": 83.2,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 11.08,
+      "convert_ms": 0.54,
+      "work_ms": 10.55
+     }
+    ]
+   },
+   {
+    "busy_ms": 8,
+    "way": "two-fence",
+    "against_sync": "older",
+    "passes": [
+     {
+      "p50_ms": 34.41,
+      "p95_ms": 57.82,
+      "frames_per_s": 85.6,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 11.57,
+      "convert_ms": 1.11,
+      "work_ms": 10.2
+     },
+     {
+      "p50_ms": 35.78,
+      "p95_ms": 59.77,
+      "frames_per_s": 82.0,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 11.85,
+      "convert_ms": 1.12,
+      "work_ms": 10.72
+     },
+     {
+      "p50_ms": 35.01,
+      "p95_ms": 59.18,
+      "frames_per_s": 83.4,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 11.92,
+      "convert_ms": 1.11,
+      "work_ms": 10.57
+     },
+     {
+      "p50_ms": 35.6,
+      "p95_ms": 59.98,
+      "frames_per_s": 81.2,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 12.2,
+      "convert_ms": 1.11,
+      "work_ms": 10.85
+     },
+     {
+      "p50_ms": 34.99,
+      "p95_ms": 59.36,
+      "frames_per_s": 83.0,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 11.97,
+      "convert_ms": 1.1,
+      "work_ms": 10.6
+     }
+    ]
+   },
+   {
+    "busy_ms": 8,
+    "way": "timed",
+    "against_sync": "younger",
+    "passes": [
+     {
+      "p50_ms": 28.03,
+      "p95_ms": 38.19,
+      "frames_per_s": 73.8,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 12.24,
+      "convert_ms": 1.07,
+      "work_ms": 12.29
+     },
+     {
+      "p50_ms": 28.18,
+      "p95_ms": 40.01,
+      "frames_per_s": 72.6,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 13.39,
+      "convert_ms": 1.14,
+      "work_ms": 12.29
+     },
+     {
+      "p50_ms": 27.78,
+      "p95_ms": 39.61,
+      "frames_per_s": 73.0,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 13.18,
+      "convert_ms": 1.13,
+      "work_ms": 12.4
+     },
+     {
+      "p50_ms": 27.57,
+      "p95_ms": 38.21,
+      "frames_per_s": 77.0,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 12.46,
+      "convert_ms": 1.27,
+      "work_ms": 11.56
+     },
+     {
+      "p50_ms": 28.47,
+      "p95_ms": 38.87,
+      "frames_per_s": 74.2,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 12.42,
+      "convert_ms": 1.37,
+      "work_ms": 12.09
+     }
+    ]
+   },
+   {
+    "busy_ms": 20,
+    "way": "sync",
+    "against_sync": null,
+    "passes": [
+     {
+      "p50_ms": 45.97,
+      "p95_ms": 74.18,
+      "frames_per_s": 28.6,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 34.64,
+      "convert_ms": 0.3,
+      "work_ms": 31.41
+     },
+     {
+      "p50_ms": 47.02,
+      "p95_ms": 70.0,
+      "frames_per_s": 28.2,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 34.24,
+      "convert_ms": 0.31,
+      "work_ms": 32.05
+     },
+     {
+      "p50_ms": 46.33,
+      "p95_ms": 71.81,
+      "frames_per_s": 28.4,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 34.66,
+      "convert_ms": 0.31,
+      "work_ms": 32.04
+     },
+     {
+      "p50_ms": 46.57,
+      "p95_ms": 71.03,
+      "frames_per_s": 28.6,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 33.11,
+      "convert_ms": 0.31,
+      "work_ms": 31.15
+     },
+     {
+      "p50_ms": 46.76,
+      "p95_ms": 71.56,
+      "frames_per_s": 28.4,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 34.0,
+      "convert_ms": 0.3,
+      "work_ms": 31.69
+     }
+    ]
+   },
+   {
+    "busy_ms": 20,
+    "way": "fence",
+    "against_sync": "no clear difference",
+    "passes": [
+     {
+      "p50_ms": 45.22,
+      "p95_ms": 71.61,
+      "frames_per_s": 29.6,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 33.68,
+      "convert_ms": 2.64,
+      "work_ms": 30.35
+     },
+     {
+      "p50_ms": 46.72,
+      "p95_ms": 71.06,
+      "frames_per_s": 28.2,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 34.13,
+      "convert_ms": 2.84,
+      "work_ms": 31.65
+     },
+     {
+      "p50_ms": 46.13,
+      "p95_ms": 71.43,
+      "frames_per_s": 29.4,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 33.91,
+      "convert_ms": 2.62,
+      "work_ms": 30.7
+     },
+     {
+      "p50_ms": 44.31,
+      "p95_ms": 69.51,
+      "frames_per_s": 30.0,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 32.5,
+      "convert_ms": 2.67,
+      "work_ms": 29.89
+     },
+     {
+      "p50_ms": 45.07,
+      "p95_ms": 71.17,
+      "frames_per_s": 30.2,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 32.8,
+      "convert_ms": 2.67,
+      "work_ms": 29.41
+     }
+    ]
+   },
+   {
+    "busy_ms": 20,
+    "way": "two",
+    "against_sync": "older",
+    "passes": [
+     {
+      "p50_ms": 63.9,
+      "p95_ms": 124.86,
+      "frames_per_s": 33.4,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 29.57,
+      "convert_ms": 0.58,
+      "work_ms": 25.72
+     },
+     {
+      "p50_ms": 64.62,
+      "p95_ms": 120.83,
+      "frames_per_s": 34.2,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 28.23,
+      "convert_ms": 0.57,
+      "work_ms": 25.35
+     },
+     {
+      "p50_ms": 62.97,
+      "p95_ms": 123.97,
+      "frames_per_s": 34.8,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 27.3,
+      "convert_ms": 0.57,
+      "work_ms": 25.05
+     },
+     {
+      "p50_ms": 63.2,
+      "p95_ms": 122.55,
+      "frames_per_s": 34.6,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 27.64,
+      "convert_ms": 0.56,
+      "work_ms": 25.21
+     },
+     {
+      "p50_ms": 62.78,
+      "p95_ms": 124.74,
+      "frames_per_s": 34.4,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 27.71,
+      "convert_ms": 0.55,
+      "work_ms": 25.07
+     }
+    ]
+   },
+   {
+    "busy_ms": 20,
+    "way": "two-fence",
+    "against_sync": "older",
+    "passes": [
+     {
+      "p50_ms": 65.73,
+      "p95_ms": 125.15,
+      "frames_per_s": 33.4,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 29.38,
+      "convert_ms": 2.84,
+      "work_ms": 26.05
+     },
+     {
+      "p50_ms": 63.36,
+      "p95_ms": 121.13,
+      "frames_per_s": 35.2,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 27.79,
+      "convert_ms": 2.72,
+      "work_ms": 24.11
+     },
+     {
+      "p50_ms": 64.02,
+      "p95_ms": 122.35,
+      "frames_per_s": 34.6,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 28.0,
+      "convert_ms": 2.64,
+      "work_ms": 24.89
+     },
+     {
+      "p50_ms": 62.41,
+      "p95_ms": 117.95,
+      "frames_per_s": 35.6,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 27.39,
+      "convert_ms": 2.65,
+      "work_ms": 23.94
+     },
+     {
+      "p50_ms": 61.38,
+      "p95_ms": 123.81,
+      "frames_per_s": 35.2,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 27.52,
+      "convert_ms": 2.7,
+      "work_ms": 24.49
+     }
+    ]
+   },
+   {
+    "busy_ms": 20,
+    "way": "timed",
+    "against_sync": "no clear difference",
+    "passes": [
+     {
+      "p50_ms": 46.12,
+      "p95_ms": 71.52,
+      "frames_per_s": 29.6,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 33.26,
+      "convert_ms": 2.94,
+      "work_ms": 30.41
+     },
+     {
+      "p50_ms": 44.47,
+      "p95_ms": 69.47,
+      "frames_per_s": 30.6,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 30.74,
+      "convert_ms": 2.65,
+      "work_ms": 29.72
+     },
+     {
+      "p50_ms": 44.42,
+      "p95_ms": 70.41,
+      "frames_per_s": 30.4,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 31.35,
+      "convert_ms": 2.71,
+      "work_ms": 29.32
+     },
+     {
+      "p50_ms": 44.72,
+      "p95_ms": 69.86,
+      "frames_per_s": 30.8,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 30.34,
+      "convert_ms": 2.61,
+      "work_ms": 29.1
+     },
+     {
+      "p50_ms": 44.43,
+      "p95_ms": 69.28,
+      "frames_per_s": 31.0,
+      "wrong": 0,
+      "unreadable": 0,
+      "cpu_ms_per_frame": 31.35,
+      "convert_ms": 2.81,
+      "work_ms": 29.18
+     }
+    ]
+   }
+  ]
+ },
+ "conclusion": "no way with a fence is younger at every load: leave it out, and drop the shared fence"
+}
