@@ -2858,7 +2858,7 @@ Before more GPU surface area, make the library boringly dependable and easy to a
 > | Input `BGRA8 / RGBA8 / R10G10B10A2 / RGBA16F` | ⚠️ all accepted; **only BGRA8 exercised** (SDR desktop) |
 > | Output `NV12 / P010` | ✅ against a CPU reference and the published inverse matrices. Left-sited chroma since 2.7.1 (centre-sited until then; H.264/HEVC assume left-sited). HDR `RGBA16F` input refused: linear light needs a tone-map or PQ decision nobody has made |
 > | NHWC float | ✅ bit-identical to NCHW transposed |
-> | Crop | ✅ frame coordinates, honours `Frame.region`, filter clamped inside the crop; refused on rotated displays |
+> | Crop | ✅ frame coordinates, honours `Frame.region`, filter clamped inside the crop; refused on rotated displays until 2.11 |
 > | Multi-ROI | ✅ one dispatch, `(N, …)`, capacity via `batch=`; 4 × 224²: 0.20 vs 0.51 ms, 16 × 224²: 0.43 vs 2.11 ms, 8 × 640²: 1.15–1.20 vs 2.02–2.43 ms against N separate calls |
 > | `GpuTensor` → Torch / CuPy / DLPack | ⚠️ **written, never run** — release gate |
 > | Convert-first transfer (`TensorTransfer`) | ✅ byte-equal; ⚠️ **WARP destination only** — release gate |
@@ -4199,9 +4199,26 @@ model, stays with the consumer.
 > Error against a CPU reference at most 0.72/255, on noise. Cost on Machine A, at
 > 640x640 FP16, p50: 0.34 ms against 0.35 for a stretch from 1080p, 0.47 against 0.56
 > from 4K. Marks drawn on two real displays, captured with both APIs, and in windows
-> that move came back within 1 pixel, and within 2.5 with a whole 1080p display in
-> 640x640, where a tensor pixel is three on the screen. **Not done:** Torch and CuPy boxes, NVIDIA, a
-> display that is really rotated, displays with different scaling.
+> that move came back within 1 pixel.
+>
+> **Quantisation, not mapping, is what is left** (asked in review). A ramp whose
+> pixels hold their own position measures the two apart: the mapping's error is not
+> measurable (test limit 0.01 px) at every rotation. Edges found in the 640x640
+> tensor were at most 1 px off from 1080p and 1440p and 2 px from 4K, 120 random
+> boxes each, because bilinear filtering reads one or two of the 3 to 6 pixels a
+> tensor pixel stands for. Only averaging all of them could do better, which is
+> another sampling mode and not a fix. **Not done:** Torch and CuPy boxes, NVIDIA,
+> displays with different scaling.
+
+> **Rotated displays: built 2026-12-29, not yet seen on one.** The shader turns the
+> picture where it samples it, so every format, crop, region and letterbox follows.
+> Regions go to the extension as parts of the upright picture, and it maps them with
+> the texture's real size. `to_screen()` then has no rotation to undo. Nearest is byte
+> for byte an unrotated display's result; bilinear within 2 levels, for the filter's
+> 8-bit weights. No measurable cost. Unrotated output is bit-identical to before,
+> which took a `[branch]`: folded into one expression, 1 value in 6000 moved by less
+> than a level. An older extension does as before and warns. **To finish:** rotate a
+> display and run `tests/test_letterbox_live.py`, which compares with `grab()`.
 
 > **Per-channel mean and std: built 2026-12-29.** `normalize="imagenet"` or
 > `"clip"`, or `mean=` and `std=`. The shader's one scale and bias became one per
@@ -4297,7 +4314,7 @@ did.
 | Isolation | A paused consumer adds ≤10%† to the others' p95 | No bus yet |
 | Endurance | 24 hours, 1,000† camera create/destroy cycles, no unexplained growth | 1 hour, with unexplained drift |
 | Idle cost | Exact paths ≤5% above plain `grab()` | Passes on Intel and on NVIDIA capture; the hybrid-mode run was inconclusive for tiles |
-| Coordinates | Boxes map back within 1 pixel† | Built for 2.11; passes on Intel, not run on a rotated display |
+| Coordinates | Boxes map back within 1 pixel† | Built for 2.11: the mapping is exact, an edge within 1 px from 1080p and 2 px from 4K. On Intel; not run on a rotated display |
 | Encoding | Beats the read-back path, or ships as a recipe | Read-back path: 25.7 ms, 80 fps, 5.0 ms CPU |
 | Recovery | Every row of the live table passes | Partly run |
 | Regressions | Nothing over 5%† slower than 2.9 | Harness exists |
@@ -4643,7 +4660,7 @@ through the § 7.6 ABI.
 
 - **`test_nearest_output_matches_a_cpu_reference` never runs.** It skips unless a frame exposes `frame_buffer`, and no `Frame` does. Its intent — converter output against numbers computed on the CPU — is now covered by the identity-size slice checks in `test_gpu_converter_crop.py` and `test_gpu_converter_batch.py`. Delete it or rewrite it on those; it should not stay as a skip that reads like coverage.
 
-- **`GpuConverter` does not handle rotated displays.** The captured surface is unrotated and frame coordinates are not translated onto it, so `crop` and `regions` are refused when `Frame.rotation_angle` is non-zero, and a rotated frame without a crop converts the unrotated surface — as `GpuPreprocessor12` always has. Not testable on either development machine. Scheduled for 2.11 (§ 7.7).
+- ~~**`GpuConverter` does not handle rotated displays.**~~ **Built 2026-12-29, unreleased; not yet run on a rotated display** (§ 7.7, 2.11). `GpuPreprocessor` and `GpuPreprocessor12` still do not. As it was: the captured surface is unrotated and frame coordinates are not translated onto it, so `crop` and `regions` are refused when `Frame.rotation_angle` is non-zero, and a rotated frame without a crop converts the unrotated surface — as `GpuPreprocessor12` always has.
 
 - **`GpuConverter` input formats other than `B8G8R8A8_UNORM` have never been exercised.** `R8G8B8A8`, `R10G10B10A2` and `R16G16B16A16_FLOAT` are accepted by reasoning about how `Texture2D<float4>` reads each format, not by measurement; a D3D12 converter cannot be built over a synthetic texture (§ 2), so this needs a real HDR or 10-bit desktop.
 

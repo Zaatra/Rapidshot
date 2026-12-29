@@ -28,14 +28,16 @@ Against a CPU reference the picture is at most 0.72 of one 8-bit level off, on
 random noise, as a stretched one is. On an Intel GPU a letterboxed 640x640 tensor
 took 0.34 ms from 1080p and 0.47 ms from 4K, a stretched one 0.35 and 0.56 ms. On
 two real displays, with both capture APIs, and for windows that move, a mark found
-in the tensor was mapped to within one pixel of where Windows says it is. With a
-whole 1080p display in 640x640, where one tensor pixel is three on the screen, the
-test allows 2.5.
+in the tensor was mapped to within one pixel of where Windows says it is.
+
+**The mapping itself is exact.** On pictures whose pixels hold their own position,
+1080p and 4K in 640x640, `to_screen()` named the point that was sampled with no
+measurable error. What is left is finding an edge in a smaller picture: bilinear
+filtering reads only one or two of the pixels a tensor pixel stands for. In 120
+random boxes each, edges were at most 1 pixel off from 1080p and 1440p and 2 from 4K.
 
 **Not tested:** Torch tensors and CuPy arrays in `to_screen()`, NVIDIA and AMD,
-displays with different scaling, and a display that is really rotated. The rotation
-was tested with rotated test pictures. On a rotated display a tensor still shows the
-picture unrotated, as before; its boxes are mapped back to the rotated desktop.
+and displays with different scaling.
 
 ### Added — a mean and std per colour
 
@@ -51,6 +53,20 @@ picture unrotated, as before; its boxes are mapped back to the rotated desktop.
 Within 0.000002 of `(rgb / 255 - mean) / std` in `float32`. On an Intel GPU, 640x640
 FP16 took 0.373 ms from 1080p, against 0.359 without; from 4K 0.594 and 0.592. The
 resize is still bilinear, not the bicubic one of CLIP's own preprocessing.
+
+### Fixed — tensors from rotated displays
+
+- **`GpuConverter` turns the picture of a display rotated by 90, 180 or 270 degrees**,
+  in the same dispatch and in every output format, NV12 and P010 included. `crop` and
+  `regions` are of the upright picture, as for `grab()`; they used to be refused, and
+  the tensor lay on its side. If you turned it yourself, stop. Needs
+  `rapidshot-native` 0.8.0; an older one does as before, and now warns.
+- `native.GpuPreprocessor` and `GpuPreprocessor12` still do not turn it.
+
+With nearest sampling the result is byte for byte that of an unrotated display showing
+the same. It costs nothing measurable, and tensors from unrotated displays did not
+change by a bit (420 conversions). **Not run on a display that is really rotated**,
+only on rotated test pictures.
 
 ## [2.10.0] - 2026-12-29: Screen changes as a stream, with rapidshot-native 0.7.0
 

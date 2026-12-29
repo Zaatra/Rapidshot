@@ -233,7 +233,7 @@ def test_a_mark_found_in_the_tensor_is_where_it_was_on_the_desktop(frame_of, fit
 
     origin = int(rng.integers(-3000, 3000)), int(rng.integers(-2000, 2000))
     frame = frame_of(image, region=(0, 0, width, height), rotation=rotation, surface=Surface(*origin, *surface_size, rotation))
-    options = {} if rotation else dict(crop=(max(0, left - 15), max(0, top - 9), min(width, box[2] + 30), min(height, box[3] + 5)))
+    options = dict(crop=(max(0, left - 15), max(0, top - 9), min(width, box[2] + 30), min(height, box[3] + 5)))
     tensor = rapidshot.GpuConverter(frame, (320, 288), fit=fit, **options).process(frame)
     mapped = tensor.to_screen([found(tensor)])[0]
     expected = np.add(box, origin * 2)

@@ -32,6 +32,11 @@ class Surface(NamedTuple):
     height: int
     rotation: int = 0
 
+    def upright(self) -> Surface:
+        """The same place, for a texture that has been turned."""
+        size = (self.height, self.width) if self.rotation in (90, 270) else (self.width, self.height)
+        return Surface(self.left, self.top, *size)
+
 
 def letterbox_target(source: Tuple[int, int], size: Tuple[int, int]) -> Rect:
     """``(x, y, width, height)`` of a ``source``-sized image in a ``size``-sized
@@ -61,7 +66,7 @@ class TensorGeometry:
     #: it is padding.
     content: Rect
     #: ``(left, top, right, bottom)`` that was converted, in pixels of the
-    #: captured surface.
+    #: display or window.
     source: Rect
     #: Where the surface is on the desktop, or ``None`` if the frame did not say.
     surface: Optional[Surface] = None

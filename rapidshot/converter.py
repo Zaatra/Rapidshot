@@ -156,6 +156,16 @@ def _takes_letterbox(gpu_converter) -> bool:
     return any(p.name == "pad" or p.kind is p.VAR_KEYWORD for p in parameters)
 
 
+def _takes_rotation(gpu_converter) -> bool:
+    """Whether this native build turns the picture of a rotated display (0.8.0).
+    Asked of the signature, like :func:`_takes_letterbox`."""
+    try:
+        parameters = inspect.signature(gpu_converter.process).parameters.values()
+    except (AttributeError, TypeError, ValueError):
+        return True
+    return any(p.name == "rotation" or p.kind is p.VAR_KEYWORD for p in parameters)
+
+
 def _require_0_8(gpu_converter, what: str) -> None:
     if not _takes_letterbox(gpu_converter):
         installed = native.extension_version() or "an unknown version"
@@ -865,9 +875,10 @@ class GpuConverter:
     small crop does not blend in the pixels beyond its edge. A crop reaching
     outside the frame is refused rather than clamped.
 
-    **Rotated displays** are not handled: the surface is unrotated, and
-    translating frame coordinates onto it is not implemented, so ``crop`` is
-    refused when :attr:`Frame.rotation_angle` is non-zero.
+    **Rotated displays** come out upright, as from ``grab()``, in the same
+    dispatch, and ``crop`` and ``regions`` are of the upright picture. Before
+    rapidshot-native 0.8.0 the result is unrotated, with a warning, and ``crop``
+    is refused.
 
     **The default is bilinear, and that is a deliberate break with
     `GpuPreprocessor12`.** The old path samples with ``Load()``, which at
@@ -902,6 +913,8 @@ class GpuConverter:
         std=None,
     ) -> None:
         gpu_converter = native.require_feature("GpuConverter12")
+        self._turns = _takes_rotation(gpu_converter)
+        self._warned_of_rotation = False
         if fit not in _FITS:
             raise ValueError(f"fit must be one of {_FITS}, got {fit!r}")
         if pad_color is not None and fit != "letterbox":
@@ -957,7 +970,7 @@ class GpuConverter:
         self._tone_map = tone_map
         self._output_color_space = output_color_space
         width, height = int(size[0]), int(size[1])
-        self._crop = None if crop is None else _validate_crop(frame, crop)
+        self._crop = None if crop is None else _validate_crop(frame, crop, self._turns)
 
         if isinstance(batch, bool) or int(batch) != batch or batch < 1:
             raise ValueError(f"batch must be a positive integer, got {batch!r}")
@@ -1242,29 +1255,41 @@ class GpuConverter:
             texture_regions = []
             for index, region in enumerate(regions):
                 try:
-                    checked = _validate_crop(frame, region)
+                    checked = _validate_crop(frame, region, self._turns)
                 except ValueError as error:
                     raise ValueError(f"regions[{index}]: {error}") from None
-                texture_regions.append(_texture_crop(frame, checked))
+                texture_regions.append(_texture_crop(frame, checked, self._turns))
             native_args = dict(regions=texture_regions)
             sources = texture_regions
             count = len(regions)
         else:
             source = _texture_crop(
-                frame, self._crop if crop is None else _validate_crop(frame, crop)
+                frame, self._crop if crop is None else _validate_crop(frame, crop, self._turns),
+                self._turns,
             )
             native_args = dict(crop=source)
             sources = [source]
             count = 1
         surface = getattr(frame, "_surface", None)
+        rotation = getattr(frame, "rotation_angle", 0)
+        if rotation and self._turns:
+            native_args["rotation"] = rotation
+            surface = surface and surface.upright()
+        elif rotation and not self._warned_of_rotation:
+            self._warned_of_rotation = True
+            warnings.warn(
+                f"the display is rotated by {rotation} degrees, and rapidshot-native "
+                f"{native.extension_version() or ''} cannot turn the picture: the result is "
+                f"unrotated. {_LETTERBOX_SINCE} and later make it upright.",
+                RuntimeWarning, stacklevel=2)
         if sources[0] is None and surface is not None:
             sources = [(0, 0, surface.width, surface.height)]   # all of it
         size = (self.out_width, self.out_height)
         if self._fit == "letterbox":
             if sources[0] is None:
                 raise ValueError(
-                    "fit='letterbox' needs to know the size of the captured surface, which "
-                    "this frame of a rotated display does not say")
+                    "fit='letterbox' needs to know the size of what was captured, which this "
+                    "frame does not say")
             targets = [letterbox_target(source[2:], size) for source in sources]
             native_args["targets"] = targets
         else:
@@ -1301,7 +1326,7 @@ class GpuConverter:
         surface, sources, targets = self._placed
         if sources[0] is None:
             raise RuntimeError(
-                "this frame of a rotated display does not say how large its surface is")
+                "this frame does not say how large the surface is that it was captured from")
         return tuple(
             TensorGeometry(
                 size=(self.out_width, self.out_height),

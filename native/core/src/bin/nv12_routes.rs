@@ -354,6 +354,7 @@ fn main() -> Res<()> {
                 [0.0; 3],
                 0,
                 ToneMap::None,
+                0,
                 &regions,
                 &[],
             )?;
@@ -368,6 +369,7 @@ fn main() -> Res<()> {
                 [0.0; 3],
                 0,
                 ToneMap::None,
+                0,
                 &regions,
                 &[],
             )?;

@@ -74,11 +74,12 @@ BUILD_HINT = (
 )
 
 
-def _validate_crop(frame, crop) -> Tuple[int, int, int, int]:
+def _validate_crop(frame, crop, upright: bool = False) -> Tuple[int, int, int, int]:
     """Check a frame-coordinate crop against the frame; return it as ints.
 
     Refused rather than clamped: a clamped crop is a correctly shaped image of
-    a region nobody asked for.
+    a region nobody asked for. ``upright``: the caller turns a rotated display's
+    picture, so that frame coordinates mean something on it.
     """
     try:
         left, top, right, bottom = (int(v) for v in crop)
@@ -86,7 +87,7 @@ def _validate_crop(frame, crop) -> Tuple[int, int, int, int]:
         raise ValueError(
             f"crop must be (left, top, right, bottom), got {crop!r}"
         ) from None
-    if getattr(frame, "rotation_angle", 0):
+    if not upright and getattr(frame, "rotation_angle", 0):
         raise ValueError(
             f"crop is not supported on a rotated display (rotation "
             f"{frame.rotation_angle}): the captured surface is unrotated and "
@@ -101,8 +102,9 @@ def _validate_crop(frame, crop) -> Tuple[int, int, int, int]:
     return left, top, right, bottom
 
 
-def _texture_crop(frame, crop) -> Optional[Tuple[int, int, int, int]]:
-    """Frame-coordinate crop -> ``(x, y, width, height)`` in surface texels.
+def _texture_crop(frame, crop, upright: bool = False) -> Optional[Tuple[int, int, int, int]]:
+    """Frame-coordinate crop -> ``(x, y, width, height)`` in surface texels, or of
+    the upright picture for a caller that turns it.
 
     The frame's region is where the frame sits on the surface, so it is the
     offset — and, with no crop, the rectangle itself. ``None`` means the whole
@@ -110,7 +112,7 @@ def _texture_crop(frame, crop) -> Optional[Tuple[int, int, int, int]]:
     """
     region = getattr(frame, "region", None)
     if crop is None:
-        if region is None or getattr(frame, "rotation_angle", 0):
+        if region is None or (not upright and getattr(frame, "rotation_angle", 0)):
             return None
         crop = (0, 0, frame.width, frame.height)
     left, top, right, bottom = crop

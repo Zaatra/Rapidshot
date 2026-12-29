@@ -856,6 +856,9 @@ impl GpuConverter12 {
     /// layer translates a frame's region. Give at most one of the two. All
     /// regions run in one dispatch, into slots `0..len(regions)`.
     ///
+    /// `rotation` is the display's, in degrees: the result is upright, and `crop`
+    /// and `regions` are of the upright picture.
+    ///
     /// `tone_map` is `None` for a frame used as it is, or `"clip"` /
     /// `"max_rgb"` for linear scRGB to be brought into sRGB first, with
     /// `sdr_white` the display's SDR white in scRGB units (`nits / 80`). It is
@@ -863,7 +866,7 @@ impl GpuConverter12 {
     /// layer decides from `Frame.color_space`.
     #[pyo3(signature = (
         texture_ptr, scale=PerColour::One(1.0), bias=PerColour::One(0.0), bgr=false, *, source_id=0, crop=None, regions=None,
-        tone_map=None, sdr_white=1.0, lease=None, wait=true, targets=None
+        tone_map=None, sdr_white=1.0, lease=None, wait=true, targets=None, rotation=0
     ))]
     #[allow(clippy::too_many_arguments)]
     fn process(
@@ -881,7 +884,13 @@ impl GpuConverter12 {
         lease: Option<PyRef<'_, py_frame_ring::PyRingLease>>,
         wait: bool,
         targets: Option<Vec<(u32, u32, u32, u32)>>,
+        rotation: u32,
     ) -> PyResult<()> {
+        if !matches!(rotation, 0 | 90 | 180 | 270) {
+            return Err(PyValueError::new_err(format!(
+                "rotation must be 0, 90, 180 or 270, got {rotation}"
+            )));
+        }
         if lease.is_none() && !wait {
             // Nothing would keep the captured surface as it is until then.
             return Err(PyValueError::new_err("wait=False needs a lease"));
@@ -936,6 +945,7 @@ impl GpuConverter12 {
         // Submit under the lock, then drop it before waiting: the wait runs
         // with the interpreter released, and a thread holding the GIL while
         // blocked on this lock would otherwise deadlock against it.
+        let turns = rotation / 90;
         let channel_order = if bgr { 1 } else { 0 };
         let (scale, bias) = (scale.rgb(), bias.rgb());
         let armed = if let Some(lease) = lease {
@@ -947,6 +957,7 @@ impl GpuConverter12 {
                     bias,
                     channel_order,
                     tone_map,
+                    turns,
                     &rects,
                     &targets,
                     wait,
@@ -963,6 +974,7 @@ impl GpuConverter12 {
                             bias,
                             channel_order,
                             tone_map,
+                            turns,
                             &rects,
                             &targets,
                         )

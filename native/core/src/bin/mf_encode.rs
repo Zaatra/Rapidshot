@@ -611,6 +611,7 @@ fn encode(args: &[String]) -> Res<()> {
                 [0.0; 3],
                 0,
                 ToneMap::None,
+                0,
                 &region,
                 &[],
             )?;

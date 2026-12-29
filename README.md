@@ -770,6 +770,7 @@ time a frame waited for you.
 | `mean`, `std` | any others: one number, or `(red, green, blue)` whatever `bgr` is (2.11) |
 | `bgr` | channel order |
 | `crop` | `(left, top, right, bottom)`, frame coordinates, applied before resize |
+| rotated displays | upright, as from `grab()`, in the same dispatch; `crop` and `regions` too (2.11, `rapidshot-native` 0.8.0) |
 | `fit` | `"stretch"` (default), `"letterbox"`: keeps the shape and pads (2.11) |
 | `pad_color` | the padding, 0 to 255; 114 by default, black for encoder input |
 | `batch` / `regions=` | multi-ROI, **one dispatch**, returns `(N, …)` |
@@ -797,6 +798,7 @@ boxes = model(tensor.to_torch())            # (left, top, right, bottom, ...) in
 on_screen = tensor.to_screen(boxes)         # the same, in desktop pixels
 ```
 
+It adds no error of its own: at 1080p and 4K it names the exact pixel that was sampled.
 It undoes the letterbox or stretch, the crop, the camera's region, the rotation of
 the display, and the position of the display or window. It takes lists, NumPy and
 CuPy arrays and Torch tensors, and leaves further columns such as the confidence

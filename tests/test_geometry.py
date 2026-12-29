@@ -169,10 +169,23 @@ def test_there_is_no_geometry_before_the_first_frame(ext):  # noqa: F811
         converter._tensor.to_screen([[0, 0, 1, 1]])
 
 
-def test_a_rotated_frame_that_does_not_say_its_size(ext):  # noqa: F811
-    boxed, plain = (GpuConverter(frame(), (64, 64), fit=fit) for fit in ("letterbox", "stretch"))
-    with pytest.raises(ValueError, match="size of the captured surface"):
-        boxed.process(frame(rotation=90))
-    plain.process(frame(rotation=90))       # as before
-    with pytest.raises(RuntimeError, match="how large its surface is"):
-        plain._tensor.geometry
+def test_a_rotated_frame_from_an_extension_that_does_not_turn_it(ext):  # noqa: F811
+    """The tensor is unrotated then, and to_screen() turns the boxes instead."""
+    class Older(FakeImpl):
+        def process(self, texture, scale, bias, bgr, *, source_id=0, crop=None, regions=None):
+            super().process(texture, scale, bias, bgr, source_id=source_id, crop=crop, regions=regions)
+    ext.GpuConverter12 = Older
+    converter = GpuConverter(frame(), (64, 64))
+    turned = frame(region=(0, 0, 100, 200), rotation=90)
+    with pytest.warns(RuntimeWarning, match="cannot turn"):
+        converter.process(turned)
+    with pytest.raises(RuntimeError, match="how large the surface is"):
+        converter._tensor.geometry
+    turned._surface = Surface(10, 20, 200, 100, 90)
+    converter.process(turned)
+    assert converter._tensor.to_screen([[0, 0, 32, 64]]).tolist() == [[10, 20, 110, 120]]
+
+
+def test_upright():
+    assert Surface(1, 2, 30, 40, 90).upright() == Surface(1, 2, 30, 40, 270).upright() == Surface(1, 2, 40, 30)
+    assert Surface(1, 2, 30, 40, 180).upright() == Surface(1, 2, 30, 40)

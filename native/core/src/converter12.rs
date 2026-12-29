@@ -51,7 +51,7 @@ use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFIN
 
 const GENERIC_ALL: u32 = 0x1000_0000;
 /// Size of the shader's `Params` cbuffer, in 32-bit values.
-const CONSTANT_COUNT: usize = 17;
+const CONSTANT_COUNT: usize = 18;
 /// The shader's `Params` cbuffer, field by field, in register order. The
 /// tests pin it against the HLSL, so a field added to one and not the other
 /// fails there rather than shifting every later constant by one slot.
@@ -75,6 +75,7 @@ const CBUFFER_FIELDS: [&str; CONSTANT_COUNT] = [
     "PadR",
     "PadG",
     "PadB",
+    "Turns",
 ];
 /// Index of `Plane`, the one constant rewritten between the two YUV passes.
 const PLANE_CONSTANT: usize = 11;
@@ -300,6 +301,30 @@ impl ToneMap {
     }
 }
 
+/// Where a rectangle of the upright picture is on the surface, which is `size`
+/// large and needs `turns` quarter turns clockwise. As
+/// `ScreenCapture.region_to_memory_region` in capture.py.
+fn on_surface(crop: Crop, size: (u32, u32), turns: u32) -> Crop {
+    let (right, bottom) = (crop.x + crop.width, crop.y + crop.height);
+    let (x, y) = match turns {
+        1 => (crop.y, size.1 - right),
+        2 => (size.0 - right, size.1 - bottom),
+        3 => (size.0 - bottom, crop.x),
+        _ => (crop.x, crop.y),
+    };
+    let (width, height) = if turns % 2 == 1 {
+        (crop.height, crop.width)
+    } else {
+        (crop.width, crop.height)
+    };
+    Crop {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
 /// The root constants for one dispatch, in [`CBUFFER_FIELDS`] order. A
 /// function of its own so the tests can check where each value lands without
 /// a GPU.
@@ -312,6 +337,7 @@ fn root_constants(
     channel_order: u32,
     tone_map: ToneMap,
     pad: [f32; 3],
+    turns: u32,
 ) -> [u32; CONSTANT_COUNT] {
     [
         out_size.0,
@@ -331,6 +357,7 @@ fn root_constants(
         pad[0].to_bits(),
         pad[1].to_bits(),
         pad[2].to_bits(),
+        turns,
     ]
 }
 
@@ -364,6 +391,7 @@ cbuffer Params : register(b0)
     float PadR;            // LETTERBOX only: what the output holds outside the
     float PadG;            // target rectangle, as a display value 0..1
     float PadB;
+    uint  Turns;           // quarter turns clockwise that bring the surface upright
 };
 
 // Source rectangles in texel coordinates, one per batch slot. A single crop is
@@ -395,6 +423,10 @@ static Rect g_crop;
 // test of speed or shape would catch.
 //
 // (x, y) counts from the target rectangle's corner.
+//
+// A rotated display's surface is stored unrotated. Turns brings it upright: the
+// crop is a rectangle of the surface, and the picture that is resized is that
+// rectangle turned. At 90 degrees its left column is the crop's bottom row.
 float4 fetch(uint x, uint y)
 {
 #if SAMPLING == 1
@@ -403,6 +435,20 @@ float4 fetch(uint x, uint y)
     float2 origin = float2(g_crop.x, g_crop.y);
     float2 extent = float2(g_crop.w, g_crop.h);
     float2 pos = origin + (float2(x, y) + 0.5f) * extent / float2(TARGET_WIDTH, TARGET_HEIGHT);
+    // Apart, though the line above is the same sum for Turns == 0: folded into
+    // one, the compiler rounds differently and 1 value in 6000 changes. Hence [branch].
+    [branch] if (Turns != 0)
+    {
+        float2 upright = (Turns == 2) ? extent : extent.yx;
+        float2 at = (float2(x, y) + 0.5f) * upright / float2(TARGET_WIDTH, TARGET_HEIGHT);
+        if (Turns == 1)
+            at = float2(at.y, extent.y - at.x);
+        else if (Turns == 2)
+            at = extent - at;
+        else
+            at = float2(extent.x - at.y, at.x);
+        pos = origin + at;
+    }
     // Clamp to the crop's outermost texel centres, so the filter never reaches
     // a texel outside the crop. Without this, upscaling a crop blends in the
     // row and column beyond its edge -- the sampler's own clamp only applies
@@ -411,9 +457,19 @@ float4 fetch(uint x, uint y)
     pos = clamp(pos, origin + 0.5f, origin + extent - 0.5f);
     return Source.SampleLevel(LinearSampler, pos / float2(SrcWidth, SrcHeight), 0.0f);
 #else
-    uint sx = g_crop.x + ((g_crop.w == TARGET_WIDTH ) ? x : (x * g_crop.w / TARGET_WIDTH ));
-    uint sy = g_crop.y + ((g_crop.h == TARGET_HEIGHT) ? y : (y * g_crop.h / TARGET_HEIGHT));
-    return Source.Load(int3(sx, sy, 0));
+    // In the upright picture first, so that a turned one is decimated exactly
+    // like one that was turned before.
+    uint2 upright = (Turns & 1) ? uint2(g_crop.h, g_crop.w) : uint2(g_crop.w, g_crop.h);
+    uint ux = (upright.x == TARGET_WIDTH ) ? x : (x * upright.x / TARGET_WIDTH );
+    uint uy = (upright.y == TARGET_HEIGHT) ? y : (y * upright.y / TARGET_HEIGHT);
+    uint2 at = uint2(ux, uy);
+    if (Turns == 1)
+        at = uint2(uy, g_crop.h - 1 - ux);
+    else if (Turns == 2)
+        at = uint2(g_crop.w - 1 - ux, g_crop.h - 1 - uy);
+    else if (Turns == 3)
+        at = uint2(g_crop.w - 1 - uy, ux);
+    return Source.Load(int3(g_crop.x + at.x, g_crop.y + at.y, 0));
 #endif
 }
 
@@ -1344,6 +1400,9 @@ impl Converter12 {
     /// its slot it is resized to, with the padding around it. Exactly one per
     /// region there, and none for a converter without `pad`.
     ///
+    /// `turns` is how many quarter turns clockwise bring the surface upright, as
+    /// for a rotated display, and `regions` are of the upright picture.
+    ///
     /// `scale` and `bias` are red, green, blue: `value * scale + bias` of the
     /// 0..1 value, before `channel_order`. The byte and YUV outputs ignore them.
     ///
@@ -1359,6 +1418,7 @@ impl Converter12 {
         bias: [f32; 3],
         channel_order: u32,
         tone_map: ToneMap,
+        turns: u32,
         regions: &[Crop],
         targets: &[Crop],
     ) -> windows::core::Result<()> {
@@ -1369,6 +1429,7 @@ impl Converter12 {
             bias,
             channel_order,
             tone_map,
+            turns,
             regions,
             targets,
         )?;
@@ -1393,6 +1454,7 @@ impl Converter12 {
         bias: [f32; 3],
         channel_order: u32,
         tone_map: ToneMap,
+        turns: u32,
         regions: &[Crop],
         targets: &[Crop],
     ) -> windows::core::Result<Option<HANDLE>> {
@@ -1403,6 +1465,7 @@ impl Converter12 {
             bias,
             channel_order,
             tone_map,
+            turns,
             regions,
             targets,
         )?;
@@ -1447,6 +1510,7 @@ impl Converter12 {
         bias: [f32; 3],
         channel_order: u32,
         tone_map: ToneMap,
+        turns: u32,
         regions: &[Crop],
         targets: &[Crop],
         wait: bool,
@@ -1461,6 +1525,7 @@ impl Converter12 {
             bias,
             channel_order,
             tone_map,
+            turns,
             regions,
             targets,
         )?;
@@ -1490,6 +1555,7 @@ impl Converter12 {
         bias: [f32; 3],
         channel_order: u32,
         tone_map: ToneMap,
+        turns: u32,
         regions: &[Crop],
         targets: &[Crop],
     ) -> windows::core::Result<()> {
@@ -1503,6 +1569,7 @@ impl Converter12 {
             bias,
             channel_order,
             tone_map,
+            turns,
             regions,
             targets,
         )
@@ -1518,6 +1585,7 @@ impl Converter12 {
         bias: [f32; 3],
         channel_order: u32,
         tone_map: ToneMap,
+        turns: u32,
         regions: &[Crop],
         targets: &[Crop],
     ) -> windows::core::Result<()> {
@@ -1603,11 +1671,22 @@ impl Converter12 {
             ));
         }
 
+        if turns > 3 {
+            return Err(windows::core::Error::new(
+                windows::Win32::Foundation::E_INVALIDARG,
+                format!("turns is 0 to 3 quarter turns, got {turns}"),
+            ));
+        }
+        let (shown_width, shown_height) = if turns % 2 == 1 {
+            (src_height, src_width)
+        } else {
+            (src_width, src_height)
+        };
         let whole = [Crop {
             x: 0,
             y: 0,
-            width: src_width,
-            height: src_height,
+            width: shown_width,
+            height: shown_height,
         }];
         let regions = if regions.is_empty() {
             &whole[..]
@@ -1617,15 +1696,15 @@ impl Converter12 {
         for (index, crop) in regions.iter().enumerate() {
             let fits = crop.width > 0
                 && crop.height > 0
-                && crop.x as u64 + crop.width as u64 <= src_width as u64
-                && crop.y as u64 + crop.height as u64 <= src_height as u64;
+                && crop.x as u64 + crop.width as u64 <= shown_width as u64
+                && crop.y as u64 + crop.height as u64 <= shown_height as u64;
             if !fits {
                 return Err(windows::core::Error::new(
                     windows::Win32::Foundation::E_INVALIDARG,
                     format!(
                         "region {index}: crop {}x{} at ({}, {}) does not fit inside \
                          the {}x{} surface",
-                        crop.width, crop.height, crop.x, crop.y, src_width, src_height
+                        crop.width, crop.height, crop.x, crop.y, shown_width, shown_height
                     ),
                 ));
             }
@@ -1642,7 +1721,11 @@ impl Converter12 {
             let rects = mapped as *mut u32;
             for (index, crop) in regions.iter().enumerate() {
                 let slot = rects.add(index * rect_words(self.pad.is_some()));
-                for (part, rect) in std::iter::once(crop).chain(targets.get(index)).enumerate() {
+                let stored = on_surface(*crop, (src_width, src_height), turns);
+                for (part, rect) in std::iter::once(&stored)
+                    .chain(targets.get(index))
+                    .enumerate()
+                {
                     *slot.add(part * 4) = rect.x;
                     *slot.add(part * 4 + 1) = rect.y;
                     *slot.add(part * 4 + 2) = rect.width;
@@ -1666,6 +1749,7 @@ impl Converter12 {
             channel_order,
             tone_map,
             self.pad.unwrap_or_default(),
+            turns,
         );
 
         unsafe {
@@ -2374,6 +2458,7 @@ mod tests {
             1,
             ToneMap::MaxRgb { sdr_white: 3.0 },
             [0.25, 0.5, 0.75],
+            3,
         );
         let at = |name: &str| {
             constants[CBUFFER_FIELDS
@@ -2402,6 +2487,44 @@ mod tests {
         assert_eq!(at("ToneMap"), 2);
         assert_eq!(f32::from_bits(at("SdrWhite")), 3.0);
         assert_eq!(three(["PadR", "PadG", "PadB"]), [0.25, 0.5, 0.75]);
+        assert_eq!(at("Turns"), 3);
+    }
+
+    #[test]
+    fn a_turned_rectangle_covers_the_pixels_it_shows() {
+        // Where each corner pixel of every possible crop is stored.
+        let size = (7u32, 5u32);
+        for turns in 0..4 {
+            let shown = if turns % 2 == 1 { (5, 7) } else { size };
+            let stored = |x: u32, y: u32| match turns {
+                0 => (x, y),
+                1 => (y, size.1 - 1 - x),
+                2 => (size.0 - 1 - x, size.1 - 1 - y),
+                _ => (size.0 - 1 - y, x),
+            };
+            for i in 0..shown.0 * shown.1 * shown.0 * shown.1 {
+                let (x, y) = (i % shown.0, i / shown.0 % shown.1);
+                let rest = i / shown.0 / shown.1;
+                let (width, height) = (rest % shown.0 + 1, rest / shown.0 + 1);
+                if x + width > shown.0 || y + height > shown.1 {
+                    continue;
+                }
+                let (a, b) = (stored(x, y), stored(x + width - 1, y + height - 1));
+                let expected = Crop {
+                    x: a.0.min(b.0),
+                    y: a.1.min(b.1),
+                    width: a.0.abs_diff(b.0) + 1,
+                    height: a.1.abs_diff(b.1) + 1,
+                };
+                let crop = Crop {
+                    x,
+                    y,
+                    width,
+                    height,
+                };
+                assert_eq!(on_surface(crop, size, turns), expected);
+            }
+        }
     }
 
     #[test]
@@ -2414,6 +2537,7 @@ mod tests {
             0,
             ToneMap::None,
             [0.0; 3],
+            0,
         );
         let at =
             |name: &str| constants[CBUFFER_FIELDS.iter().position(|f| *f == name).expect(name)];
@@ -2694,7 +2818,7 @@ mod warp_tests {
         )
         .expect("converter on WARP");
         converter
-            .process(&texture, 1, [1.0; 3], [0.0; 3], 0, tone_map, &[], &[])
+            .process(&texture, 1, [1.0; 3], [0.0; 3], 0, tone_map, 0, &[], &[])
             .expect("dispatch");
         Some(converter.read_back().expect("readback"))
     }
@@ -2725,7 +2849,17 @@ mod warp_tests {
                 1,
                 None,
             )?;
-            converter.process(&texture, 1, [1.0; 3], [0.0; 3], 0, ToneMap::None, &[], &[])?;
+            converter.process(
+                &texture,
+                1,
+                [1.0; 3],
+                [0.0; 3],
+                0,
+                ToneMap::None,
+                0,
+                &[],
+                &[],
+            )?;
             converter.read_back()
         };
         let buffer = run(OutputFormat::Nv12).expect("NV12 buffer on WARP");
@@ -2858,7 +2992,7 @@ mod warp_tests {
             )
             .expect("converter on WARP");
             converter
-                .process(&texture, 1, [1.0; 3], [0.0; 3], 0, tone_map, &[], &[])
+                .process(&texture, 1, [1.0; 3], [0.0; 3], 0, tone_map, 0, &[], &[])
                 .expect("an NV12 tone map is accepted");
             let out = converter.read_back().expect("readback");
             let rgb: Vec<[f64; 3]> = row.iter().map(|&p| reference(p, max_rgb)).collect();
@@ -2946,6 +3080,7 @@ mod warp_tests {
                 [0.0; 3],
                 0,
                 ToneMap::Clip { sdr_white: WHITE },
+                0,
                 &[],
                 &[],
             )
@@ -3016,7 +3151,7 @@ mod warp_tests {
         )
         .expect("converter on WARP");
         converter
-            .process(texture, 1, [1.0; 3], [0.0; 3], 0, tone_map, &[], &[])
+            .process(texture, 1, [1.0; 3], [0.0; 3], 0, tone_map, 0, &[], &[])
             .expect_err("refused")
             .message()
     }

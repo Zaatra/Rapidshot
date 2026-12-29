@@ -1,12 +1,14 @@
 """Boxes mapped back to the real screen: a mark is drawn, captured, converted, found
 in the tensor, mapped back, and compared with where Windows says it is.
 
-Each capture API, a display and a window, on every display there is.
+Each capture API, a display and a window, on every display there is, whatever its
+rotation: rotate one in Windows' display settings and run this again to check that.
 """
 import ctypes
 import time
 from ctypes import wintypes
 
+import numpy as np
 import pytest
 
 pytest.importorskip("comtypes", reason="COM is Windows-only")
@@ -135,10 +137,47 @@ def test_on_a_display(window, backend, display):
                 return converters[key].process(frame, **options)
             return run
         width = bounds[2] - bounds[0]
-        # The whole display in a model's input: half a tensor pixel, in screen pixels, and one.
-        check(camera, marked, convert((640, 640)), tolerance=1 + 0.5 * width / 640)
+        # The whole display in a model's input. Bilinear filtering reads one or two of
+        # the pixels that each tensor pixel stands for, so an edge is only known to half
+        # a tensor pixel. The mapping adds nothing: see test_gpu_converter_rotation.py.
+        check(camera, marked, convert((640, 640)), tolerance=max(1, 0.5 * max(width, bounds[3] - bounds[1]) / 640))
         # A part of it, enlarged
         check(camera, marked, convert((640, 640), crop=(200, 120, 540, 350)), tolerance=1)
+    finally:
+        camera.release()
+
+
+@pytest.mark.parametrize("backend", ["dxgi", "wgc"])
+def test_a_tensor_is_what_grab_returns(window, backend, display):
+    """The right way up, on a rotated display too."""
+    if backend == "wgc" and not wgc.is_available():
+        pytest.skip("Windows.Graphics.Capture is not available")
+    index, bounds = display
+    marked = window()
+    marked.move(bounds[0] + 211, bounds[1] + 133)
+    crop = 215, 137, 500, 320       # inside the window, with the mark off its middle
+    camera = rapidshot.create(source=rapidshot.Monitor(index), backend=backend, output_color="BGRA")
+    try:
+        converter = None
+        for _ in range(60):
+            marked.redraw()
+            image = camera.grab()
+            if image is None:
+                continue
+            expected = np.array(image)[crop[1]:crop[3], crop[0]:crop[2]]
+            image.release()
+            marked.redraw()
+            marked.redraw()         # back to the colour that grab() saw
+            frame = camera.grab_frame()
+            if frame is None:
+                continue
+            with frame:
+                converter = converter or rapidshot.GpuConverter(
+                    frame, (crop[2] - crop[0], crop[3] - crop[1]), dtype="uint8", layout="nhwc", sampling="nearest")
+                got = converter.process(frame, crop=crop).numpy()[0]
+            if len(np.unique(expected.reshape(-1, 4), axis=0)) == 2 and np.array_equal(got[..., :3], expected[..., :3]):
+                return
+        pytest.fail("never the same as grab()")
     finally:
         camera.release()
 
