@@ -128,11 +128,6 @@ jobs:
       - name: Install into the package
         run: python native/install_dev.py
 
-      - name: Run tests
-        # The GPU tests fall back to WARP when no adapter is present, so shader
-        # correctness is genuinely checked even on a GPU-less runner.
-        run: python -m pytest tests/ -v --tb=short
-
       # The distributable wheel is built here as well as in release-native.yml,
       # because a packaging break that only surfaces when a tag is pushed is
       # found at the worst possible moment. This is the cheap half of that
@@ -176,12 +171,19 @@ jobs:
           name: native-wheel
           path: dist-native/*.whl
 
+      # Last, so that the wheel is there for the next job even if a test fails.
+      - name: Run tests
+        # The GPU tests fall back to WARP when no adapter is present, so shader
+        # correctness is genuinely checked even on a GPU-less runner.
+        run: python -m pytest tests/ -v --tb=short
+
   # rapidshot-ort (ort/), with this commit's rapidshot and native wheel. DirectML runs on
   # WARP too, so what is bound, read and returned is checked for real; no speed is.
   ort:
     name: rapidshot-ort (${{ matrix.runtime }}, Python ${{ matrix.python }})
     runs-on: windows-latest
     needs: native
+    if: ${{ !cancelled() }}      # a failure there says nothing about this package
     timeout-minutes: 20
     strategy:
       fail-fast: false

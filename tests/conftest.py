@@ -25,6 +25,8 @@ from pathlib import Path
 
 import pytest
 
+from _github_failures import pytest_terminal_summary  # noqa: F401
+
 try:
     import tkinter as tk
 except ImportError:  # pragma: no cover - tkinter is optional
