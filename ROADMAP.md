@@ -10,8 +10,16 @@ This document is written to be read cold. It states where the project actually i
 
 **Current state.** Rapidshot captures the desktop via DXGI Desktop Duplication and can hand a frame to a GPU consumer as a **model-ready tensor that never touches the CPU** — `float16` or `float32`, NCHW or NHWC, produced by one fused dispatch and exported zero-copy to Torch, CuPy or DLPack (2.6). Since 2.7 it also captures single windows, and monitors through Windows.Graphics.Capture. Since 2.9 it can tell a consumer **exactly which 128x128 tiles changed**, verified byte for byte against a private history rather than trusted from the compositor's hint, and can stage only those tiles off the GPU (§ 7.4b). The CPU path for the same work costs ~8 ms per 1080p frame on a toolchain-free install. Core capture is pure Python; an *optional* Rust extension provides GPU interop **and byte-exact AVX2 conversion kernels** — with it, colour conversion drops to 0.26–0.36 ms and stops being the dominant CPU cost (§ 3, § 10).
 
-> **The current release is 2.9.0 with `rapidshot-native` 0.6.0
-> (2026-12-28).** 2.9 is § 7.4b: `grab_with_changes()` and `grab_tiles()`,
+> **The current release is 2.10.0 with `rapidshot-native` 0.7.0
+> (2026-12-29).** 2.10 is § 7.7's "changes as a stream": exact changed tiles from
+> a running stream, several readers of one capture, `wait_for_change()`,
+> `on_change()`, `async for` and single windows, with capture that outlasts a
+> sleeping display. It contains the texture-release fix prepared as 2.9.1, which
+> was not published on its own. The maintainer chose to release before sleep,
+> lock and unplugging were tried by hand, and tries them on another PC
+> afterwards. The HDR PC and the 24-hour run are open too.
+>
+> **2.9.0 (2026-12-28) with `rapidshot-native` 0.6.0.** 2.9 is § 7.4b: `grab_with_changes()` and `grab_tiles()`,
 > exact changed tiles verified byte for byte, tight change rectangles, and a
 > scheduled self-audit against the compositor's hints. It also cuts
 > an idle `grab()` to about a third of its CPU, adds a `SoftwareGpuWarning` from

@@ -14,7 +14,10 @@ name = "rapidshot-native"
 #
 # 0.6.0: DesktopDuplicator.poll() answers a poll in one call, and an idle one
 # builds no error object. Built on pyo3 0.30.1 and windows 0.101.
-version = "0.6.0"
+#
+# 0.7.0: a refused capture names a locked session or a sleeping display, and
+# GpuConverter12 reads frames of the new FrameRing (internal so far).
+version = "0.7.0"
 edition = "2021"
 # `as_chunks` (used by the scalar kernels in luma.rs / swizzle.rs)
 # stabilised in 1.88. Clippy since 1.98 rejects the `chunks_exact`

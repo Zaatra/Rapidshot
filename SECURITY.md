@@ -4,8 +4,8 @@
 
 | Version | Supported |
 | --- | --- |
-| 2.9.x, with `rapidshot-native` 0.6.x | Yes |
-| 2.0 – 2.8 | No — please upgrade; nothing was renamed or removed, and `CHANGELOG.md` lists what changed |
+| 2.10.x, with `rapidshot-native` 0.7.x | Yes |
+| 2.0 – 2.9 | No — please upgrade; nothing was renamed or removed, and `CHANGELOG.md` lists what changed |
 | 1.x | No — please upgrade; see the migration notes in `CHANGELOG.md` |
 
 ## Reporting a vulnerability

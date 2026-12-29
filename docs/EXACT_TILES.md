@@ -1,6 +1,7 @@
 # Exact changed tiles
 
-**Status: provisional, shipped in RapidShot 2.9.0.** The contract below is
+**Status: provisional. In RapidShot since 2.9.0; streams, waiting, callbacks and
+single windows since 2.10.0.** The contract below is
 what the code enforces today, and it is tested. It is marked provisional
 because its measurements come from two machines: the Intel integrated GPU at
 1920x1080 and 100 Hz behind the release gates, and an RTX 4060 laptop at

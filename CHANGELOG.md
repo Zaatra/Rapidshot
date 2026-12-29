@@ -10,6 +10,32 @@ each release can be traced back to the plan it implements.
 
 ## [Unreleased]
 
+## [2.10.0] - 2026-12-29: Screen changes as a stream, with rapidshot-native 0.7.0
+
+Exact changed tiles now come from a running stream, for any number of consumers,
+as a wait, a callback or an `async for`, and for single windows too. Capture
+outlasts a sleeping display, and GPU textures are released at once. That last fix
+was prepared as 2.9.1, which was never published on its own.
+
+No code needs to change, and the native floor stays at
+`rapidshot-native >= 0.5.0`. Four things differ for programs that do not use the
+new calls:
+
+- While the display is asleep, the PC locked or the monitor gone, `grab()`
+  returns `None` for as long as that lasts. It used to raise after 11.5 seconds.
+- A refusal because of a locked session or a sleeping display raises
+  `RapidShotConfigError`, not `RapidShotProtectedContentError`.
+- `Frame.sequence` counts the images taken by every call on the camera.
+- GPU memory no longer waits for Python's garbage collector.
+
+The exact-change calls stay **provisional**, and so do the new ones built on them.
+
+**Tested** on an RTX 4060 laptop at 2560x1600 and 165 Hz, in NVIDIA-only and
+hybrid mode, with both duplicators: 3,039 and 3,034 tests passed, none failed.
+Most of the measurements below are from an Intel PC at 1080p. **Not tested:** a
+display that really sleeps, a real lock and a monitor really unplugged, which
+were only simulated, and AMD.
+
 ### Added — exact changed tiles from a running stream
 
 `start()` and the exact-change calls refused each other. `start(tiles=True)` now
@@ -181,8 +207,15 @@ display is off, and says so. These refusals raise `RapidShotConfigError`, as the
 sign-in box and UAC prompts already did, instead of
 `RapidShotProtectedContentError`. An `E_ACCESSDENIED` that none of this explains
 still raises the latter, but names protected content as a possible cause, not as
-a fact. The native duplicator has the same fix, from the next `rapidshot-native`
-release.
+a fact. The native duplicator has the same fix, from `rapidshot-native` 0.7.0.
+
+### Changed — rapidshot-native 0.7.0
+
+- A refused capture names a locked session or a sleeping display, as above. This
+  is what `RAPIDSHOT_DUPLICATOR=native` reports.
+- The prototype of a GPU frame bus, which lets several GPU consumers share one
+  copy of a frame (ROADMAP § 7.5). It is internal: RapidShot has no public call
+  for it yet.
 
 ### Added — the change map is fuzzed against a full pixel scan
 
@@ -216,10 +249,6 @@ remain necessary.
 
 No defect was found. All 18 bugs planted in `capture.py` to check the new tests
 were caught, as they were by the existing tests.
-
-## [2.9.1] - 2026-12-28: GPU textures are released at once
-
-A bug fix. No code needs to change, and `rapidshot-native` stays at 0.6.0.
 
 ### Fixed — GPU textures were released late
 

@@ -22,9 +22,8 @@ python -c "from rapidshot import native; print(hasattr(native.require(), 'FrameR
 python -m rapidshot diagnose
 ```
 
-**The second to last line must print `True`.** The `rapidshot-native` 0.6.0 wheel
-from PyPI has the same version number but no frame bus, and with it the bus tests
-skip without failing. CUDA tests also need CuPy: `pip install cupy-cuda12x`.
+**The second to last line must print `True`.** The `rapidshot-native` wheels
+before 0.7.0 have no frame bus, and with them the bus tests skip without failing. CUDA tests also need CuPy: `pip install cupy-cuda12x`.
 
 Keep the display awake, and leave the screen alone during live tests and
 benchmarks. Look at what was skipped, and why: `-rs` prints it.

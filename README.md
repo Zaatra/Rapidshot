@@ -7,8 +7,8 @@
 
 **The Windows desktop, in Python, fresher than DXcam and mss on every PC we
 measured: a NumPy array when you want one, a model-ready GPU tensor when you
-don't, and — new in 2.9 — only the tiles that actually changed, verified byte
-for byte. Python 3.9 to 3.15.**
+don't, and only the tiles that actually changed, verified byte for byte and, new
+in 2.10, delivered as a stream, a callback or an `async for`. Python 3.9 to 3.15.**
 
 ```text
 Windows desktop ─┬─ native GPU frame → fused preprocessing → Torch / CuPy / DLPack
@@ -42,7 +42,7 @@ machine. **No AMD GPU has run it yet.** If you have one, or an HDR display, or
 any setup unlike the four above, [your numbers are the most useful thing you
 can send](#help-wanted-amd-gpus-hdr-displays-and-unusual-setups).
 
-### And in 2.9: only the pixels that changed
+### And since 2.9: only the pixels that changed
 
 A second claim, on its own fixture. `grab_tiles()` stages only the tiles
 Desktop Duplication reports dirty, then checks **every byte of them** against a
@@ -220,9 +220,10 @@ This needs **`rapidshot-native >= 0.5.0`**: 0.2.0 is the minimum that exports
 session behind `backend="wgc"` and window capture, 0.3.1 makes NV12/P010
 chroma left-sited, as H.264 and HEVC expect, 0.4.0 tone-maps HDR into NV12,
 0.5.0 adds NV12 written straight into a texture for a hardware encoder and
-stops `GpuConverter` blocking other Python threads while the GPU works, and
+stops `GpuConverter` blocking other Python threads while the GPU works,
 0.6.0 makes an idle poll of the optional native duplicator
-(`RAPIDSHOT_DUPLICATOR=native`) cheaper. With
+(`RAPIDSHOT_DUPLICATOR=native`) cheaper, and 0.7.0 has it name a locked PC or a
+sleeping display when capture is refused. With
 an older extension, RapidShot names the version a feature needs instead of
 failing obscurely:
 
@@ -411,7 +412,7 @@ Prefer plain arrays? `rapidshot.create(pool_output=False)`.
 
 ### Exact changed tiles
 
-Opt-in, new in 2.9, and the one thing here that no other Windows capture
+Opt-in, and the one thing here that no other Windows capture
 library we checked offers at all. Two methods, both CPU BGRA8 SDR, both
 keeping a **private byte-for-byte history** so the change map is verified
 rather than trusted:
@@ -1298,6 +1299,7 @@ run, which is a different claim:
 | HDR panel with full Windows HDR support | **One machine**: Lunar Lake (Arc 130V) on a Samsung TU7100 4K TV over HDMI 2.0, FP16 scRGB, 2026-11-12; see below. Not yet on NVIDIA or AMD, or on a 10-bit HDR surface |
 | Exact changed tiles on a non-Intel GPU | **One machine**: the RTX 4060 laptop at 2560×1600 and 165 Hz, both MUX modes, 2026-11-27. Correctness, soak, rotation and the frozen gates pass (idle CPU for tiled and tight is inconclusive in hybrid mode; the tight-ROI memory margin is thin). Staging only the dirty tiles cut delivery age from 11.4 to 2.3 ms across PCIe, confirming the prediction. Not run: AMD. [Report](https://github.com/Zaatra/Rapidshot/blob/main/docs/change-detection/rtx-4060-2.9.0.md) |
 | Exact changed tiles at native 4K | **Offline replay only.** The 4K search figures are a replay from captured pixels, not a live 4K capture, and the history grows to 31.64 MiB there |
+| Capture through a real sleep, lock or monitor unplug | **Not run by hand.** Tests simulate them, and 457 rebuilds on a real desktop each recovered. A report from any PC is welcome |
 | Headless / virtual display (IDD) | Diagnostics exist; capture on one has not been run |
 | Hardware encoding of RapidShot's NV12 | **One machine**: the RTX 4060 laptop, hybrid. NVENC and Intel Quick Sync through FFmpeg, and Intel Quick Sync through Media Foundation, each stream decoded and checked. NVIDIA's Media Foundation encoder refused to start in hybrid mode. Not run: AMD (AMF), Intel-only or NVIDIA-only machines |
 
@@ -1338,7 +1340,7 @@ instead, so it can be tracked as a bug.
 ## Known limitations
 
 **Exact changed tiles: what the contract does and does not promise.** The
-feature is opt-in and marked provisional for 2.9 — its evidence comes from one
+feature is opt-in and still marked provisional in 2.10 — its evidence comes from one
 Intel integrated GPU and one RTX 4060 laptop, and AMD capture is untested, so
 the API may still change before it is considered settled.
 
@@ -1508,6 +1510,17 @@ worked, commented versions. You should not need any of this to use
 
 ## What's new
 
+- **2.10** (with rapidshot-native 0.7.0): **screen changes as a stream.**
+  `start(tiles=True)` streams exact changed tiles, and `camera.add_reader()`
+  gives each consumer its own region, rate and change map from one capture.
+  `camera.wait_for_change()` replaces `sleep()` in a script,
+  `camera.on_change(callback)` calls you, and `async for frame in reader` does it
+  in `asyncio`. Exact changes work for single windows. Streams now outlast a
+  sleeping display, a locked PC or an unplugged monitor instead of ending;
+  every image has a `frame_id`; `camera.memory_stats()` says what is kept, and
+  `max_memory_mb` limits it. GPU textures are released at once: programs that
+  make and release cameras no longer hold up to 119 MB until Python's garbage
+  collector runs.
 - **2.9**: **exact changed tiles**, opt-in and provisional.
   `grab_with_changes()` returns a frame plus a byte-verified map of which
   128×128 tiles changed; `grab_tiles()` stages only the candidate tiles off the
@@ -1548,6 +1561,14 @@ worked, commented versions. You should not need any of this to use
 
 Every change, with the measurement behind it, is in
 [`CHANGELOG.md`](https://github.com/Zaatra/Rapidshot/blob/main/CHANGELOG.md).
+
+**Upgrading from 2.9:** no code needs to change, and the native floor is still
+`rapidshot-native >= 0.5.0`. While the display is asleep, the PC locked or the
+monitor gone, `grab()` now returns `None` for as long as that lasts, where it
+raised after 11.5 seconds; `camera.suspended_reason` says why. A refusal for one
+of those reasons at `create()` raises `RapidShotConfigError`, no longer
+`RapidShotProtectedContentError`. `Frame.sequence` counts the images taken by
+every call on the camera, not only by `grab_frame()`.
 
 **Upgrading from 2.8:** no code needs to change. 2.9 adds
 `camera.grab_with_changes()`, `camera.grab_tiles()`,
