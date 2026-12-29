@@ -4269,10 +4269,17 @@ model, stays with the consumer.
 > - **One ONNX Runtime package at a time.** Plain `onnxruntime` has no DirectML, 1.32.0
 >   included, and installed over one that has it leaves a mixture. Both are refused with
 >   what to install instead.
-> - **28 tests, no changing screen needed**, on 1.24.4 and 1.30.0. Of 11 mistakes
+> - **29 tests, no changing screen needed**, on 1.24.4 and 1.30.0. Of 11 mistakes
 >   planted in it, they caught all.
 >
-> **Open:** a real detector (YOLO), NVIDIA and AMD, a CI job, and publishing it, which
+> - **YOLO11n, a real detector:** 15.8-17.2 ms bound, 17.9-19.8 through a read-back,
+>   so the saving stays near 2 ms and the CPU is free. The same objects as the CPU
+>   provider and as PyTorch with the original weights, in six desktop sizes and four
+>   rotations; edges at most 1.7 screen pixels from PyTorch's. Live, on two displays with
+>   both APIs, edges were up to 16 pixels from those of the same photo seen close up.
+>   PyTorch moves them as much (8 to 17), so that is the model at a third of the size.
+>
+> **Open:** NVIDIA and AMD, a CI job, and publishing it, which
 > has to come after RapidShot 2.11, the oldest version it accepts.
 
 **The overlap item is an experiment because the nearest measurement went the

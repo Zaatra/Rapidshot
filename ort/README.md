@@ -27,7 +27,15 @@ while True:
 ```
 
 Boxes the model finds are in tensor pixels. `tensor.to_screen(boxes)` puts them back
-on the desktop.
+on the desktop. The best one of a YOLO11 model, as Ultralytics exports it (`dtype="float32"`):
+
+```python
+found = outputs["output0"][0].T                 # (8400, 84): x, y, w, h, then 80 scores
+x, y, w, h = found[found[:, 4:].max(axis=1).argmax()][:4]
+box = tensor.to_screen([[x - w / 2, y - h / 2, x + w / 2, y + h / 2]])
+```
+
+For all of them, keep the scores you trust and drop overlapping boxes first (NMS).
 
 - **The model reads the converter's own buffer.** Build the converter with the size
   and `dtype` of the model's input; a mismatch is refused and says which one it is.
@@ -54,9 +62,19 @@ them before you change to another. Python 3.11 to 3.14.
 ## Measured
 
 From a captured picture to the model's results in NumPy, on an Intel desktop
-(Core Ultra 5 235, its integrated GPU), with a 640x640 FP16 input and ONNX Runtime
-1.30.0. The model is a very small one, to show the route. 5 passes of 150 runs from
-1080p and of 100 from 4K, median of each pass:
+(Core Ultra 5 235, its integrated GPU), with ONNX Runtime 1.30.0. Median of each of
+5 passes.
+
+**YOLO11n**, 640x640 FP32, without NMS:
+
+| | from 1080p | from 4K | CPU time a frame |
+| --- | ---: | ---: | ---: |
+| **bound by this package** | **15.8-17.2 ms** | **15.5-15.9 ms** | **1.0-2.6 ms** |
+| tensor read back, then uploaded by onnxruntime | 17.9-19.8 ms | 17.5-20.4 ms | 17 ms |
+| prepared with OpenCV on the CPU, then uploaded | 22.7-25.3 ms | 24.1-26.6 ms | 30-42 ms |
+| the model alone | 14.7-15.5 ms | 14.6-14.9 ms | 15 ms |
+
+**A very small model**, 640x640 FP16, to show the route itself:
 
 | | from 1080p | from 4K | CPU time a frame, 1080p |
 | --- | ---: | ---: | ---: |
@@ -65,12 +83,16 @@ From a captured picture to the model's results in NumPy, on an Intel desktop
 | prepared with OpenCV on the CPU, then uploaded | 10.5-11.4 ms | 13.6-13.8 ms | 23.1 ms |
 | the model alone | 1.2-1.5 ms | 1.2-1.4 ms | 1.4 ms |
 
-The results are those of an ordinary copy of the tensor, bit for bit, and within 0.0015
-of ONNX Runtime's own CPU provider. The saving is a fixed time a frame: with a model
-that takes 20 ms it is a smaller share. `benchmarks/ort_bridge.py --model your.onnx`
-measures yours.
+The saving is a fixed time a frame, about 2 ms, so a smaller share with a larger model.
+`benchmarks/ort_bridge.py --model your.onnx` measures yours.
 
-**Not tested:** NVIDIA and AMD GPUs, and a real detector.
+**Correct, too.** The results are those of an ordinary copy of the tensor, bit for bit.
+On photos in six desktop sizes and four rotations, YOLO11n found the same objects as
+ONNX Runtime's CPU provider and as the original model in PyTorch, with edges at most
+1.7 screen pixels from PyTorch's. In a window moved about two displays, with both
+capture APIs, it found the bus where Windows had the photo.
+
+**Not tested:** NVIDIA and AMD GPUs.
 
 ## Why not an `onnxruntime.InferenceSession`
 

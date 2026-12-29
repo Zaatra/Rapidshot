@@ -63,10 +63,10 @@ resize is still bilinear, not the bicubic one of CLIP's own preprocessing.
 - **`benchmarks/ort_bridge.py`** compares it with reading the tensor back and with
   preparing it on the CPU, for any model.
 
-On an Intel integrated GPU, with a very small model and a 640x640 FP16 tensor from
-1080p, a frame took 1.6-2.1 ms against 3.5-4.3 ms through a read-back, and 0.4 ms of
-CPU time against 3.5. The results equal those of a copy bit for bit. **Not tested:**
-NVIDIA, AMD, and a real detector.
+On an Intel integrated GPU, YOLO11n took 15.8-17.2 ms a frame from 1080p against
+17.9-19.8 ms through a read-back, and 1.0-2.6 ms of CPU time against 17. It found what
+the original model in PyTorch finds, at most 1.7 screen pixels off, in six desktop
+sizes. **Not tested:** NVIDIA and AMD.
 
 ### Fixed — tensors from rotated displays
 

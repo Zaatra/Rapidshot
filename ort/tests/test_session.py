@@ -155,16 +155,46 @@ def test_what_the_model_finds_is_put_back_on_the_screen(frame_of, model):  # noq
             assert top <= found[1] + 1.5 and found[3] - 1.5 <= top + 30
 
 
+YOLO = Path(__file__).resolve().parents[2] / "build" / "section7" / "model" / "yolo11n.onnx"
+
+
+@pytest.mark.skipif(not YOLO.is_file(), reason="needs benchmarks/prepare_model.py to have been run")
+def test_yolo11n_agrees_with_the_cpu_provider(frame_of):  # noqa: F811
+    """A real detector, against an engine that shares nothing with DirectML; then the
+    README's way from its output to the screen."""
+    import onnxruntime
+    image = np.full((900, 1600, 4), 200, np.uint8)
+    image[300:, 500:1100] = noise(600, 600)
+    frame = frame_of(image, surface=Surface(100, 50, 1600, 900))
+    converter = GpuConverter(frame, (640, 640), dtype="float32", fit="letterbox")
+    tensor = converter.process(frame)
+    with rapidshot_ort.Session(YOLO, converter) as session:
+        outputs = session.run(tensor)
+        assert session.verify(tensor) <= 1e-3
+    cpu = onnxruntime.InferenceSession(str(YOLO), providers=["CPUExecutionProvider"])
+    expected = cpu.run(None, {"images": tensor.numpy()})[0]
+    assert outputs["output0"].shape == (1, 84, 8400)
+    np.testing.assert_allclose(outputs["output0"][:, 4:], expected[:, 4:], atol=1e-3)       # scores
+    np.testing.assert_allclose(outputs["output0"][:, :4], expected[:, :4], atol=0.05)       # tensor pixels
+
+    names = {"outputs": outputs, "tensor": tensor}
+    exec(README_EXAMPLES[1], names)     # noqa: S102
+    left, top, right, bottom = names["box"][0]
+    assert 100 <= left < right <= 1700 and 50 <= top < bottom <= 950
+
+
+README_EXAMPLES = re.findall(r"```python\n(.*?)```", (Path(__file__).parents[1] / "README.md").read_text("utf-8"), re.S)
+
+
 def test_the_readmes_example(frame_of, model, monkeypatch):  # noqa: F811
     """Run as it stands, on a camera that reports no change, then two frames, then stops."""
     path = model([helper.make_node("ReduceMean", ["x"], ["mean"], keepdims=0)],
                  [("x", TensorProto.FLOAT16, (1, 3, 640, 640))], [("mean", TensorProto.FLOAT16, [])])
-    code = re.search(r"```python\n(.*?)```", (Path(__file__).parents[1] / "README.md").read_text("utf-8"), re.S)[1]
     given = iter([None, frame_of(noise(seed=1)), None, frame_of(noise(seed=2))])
     monkeypatch.setattr("rapidshot.create", lambda: SimpleNamespace(grab_frame=lambda: next(given)))
     names = {}
     with pytest.raises(StopIteration):
-        exec(code.replace('"model.onnx"', repr(str(path))), names)      # noqa: S102
+        exec(README_EXAMPLES[0].replace('"model.onnx"', repr(str(path))), names)      # noqa: S102
     assert names["outputs"]["mean"] == pytest.approx(names["tensor"].numpy().mean(dtype=np.float64), abs=1e-3)
     names["session"].close()
 
