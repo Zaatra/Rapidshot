@@ -16,7 +16,7 @@ name: CI
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, dev]
   pull_request:
   workflow_dispatch:
 
@@ -170,6 +170,65 @@ jobs:
           if "-abi3-" not in wheel:
               sys.exit(f"{wheel} is not abi3")
           print(f"{wheel} is abi3")
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-wheel
+          path: dist-native/*.whl
+
+  # rapidshot-ort (ort/), with this commit's rapidshot and native wheel. DirectML runs on
+  # WARP too, so what is bound, read and returned is checked for real; no speed is.
+  ort:
+    name: rapidshot-ort (${{ matrix.runtime }}, Python ${{ matrix.python }})
+    runs-on: windows-latest
+    needs: native
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # Both packages that have DirectML, at both ends of the Python versions they have.
+        include:
+          - python: "3.11"
+            runtime: "onnxruntime-directml==1.24.4"
+          - python: "3.14"
+            runtime: "onnxruntime-windowsml>=1.30"
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: native-wheel
+          path: dist-native
+
+      # --no-deps, because it asks for a released rapidshot, and this is the one before it.
+      - name: Install
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e . (Get-ChildItem dist-native/*.whl)[0].FullName "${{ matrix.runtime }}" onnx pytest build twine
+          python -m build ort --outdir dist-ort
+          twine check dist-ort/*
+          pip install --no-deps (Get-ChildItem dist-ort/*.whl)[0].FullName
+
+      - name: The wheel must work outside the repository
+        shell: pwsh
+        run: |
+          Push-Location $env:RUNNER_TEMP
+          python -c "import rapidshot_ort as r; assert 'site-packages' in r.__file__, r.__file__; print(r.__version__, r.Session)"
+          if ($LASTEXITCODE -ne 0) { throw "the installed package does not import" }
+          Pop-Location
+
+      # The tests skip without these, and a job that skips everything is green.
+      - name: What the tests need must be there
+        run: python -c "from rapidshot import native; import onnx; native.require()"
+
+      - name: Run tests
+        run: python -m pytest ort/tests -v --tb=short -rs --durations=5
 
   # Performance numbers, published so a regression is visible rather than argued
   # about. Synthetic benchmarks only: the live ones need a desktop session.

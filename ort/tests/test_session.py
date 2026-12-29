@@ -72,12 +72,15 @@ def doubling(model):
 
 @pytest.fixture
 def slow(model):
-    """A model that takes a while: many convolutions of a large picture."""
+    """Makes a model that takes a while: ``layers`` convolutions of a large picture."""
     weights = np.zeros((3, 3, 7, 7), np.float32)
-    nodes = [helper.make_node("Conv", [f"x{i}" if i else "x", "w"], [f"x{i + 1}"], pads=[3] * 4)
-             for i in range(60)]
-    return model(nodes, [("x", TensorProto.FLOAT, (1, 3, 1024, 1024))],
-                 [("x60", TensorProto.FLOAT, (1, 3, 1024, 1024))], {"w": weights})
+
+    def make(layers):
+        nodes = [helper.make_node("Conv", [f"x{i}" if i else "x", "w"], [f"x{i + 1}" if i + 1 < layers else "y"],
+                                  pads=[3] * 4) for i in range(layers)]
+        return model(nodes, [("x", TensorProto.FLOAT, (1, 3, 1024, 1024))],
+                     [("y", TensorProto.FLOAT, (1, 3, 1024, 1024))], {"w": weights})
+    return make
 
 
 @pytest.mark.parametrize("options", [
@@ -227,7 +230,8 @@ def test_verify_catches_a_session_that_reads_another_buffer(frame, doubling):
 def test_another_thread_may_run_it_but_not_two_at_once(frame, slow):
     converter = GpuConverter(frame, (1024, 1024), dtype="float32")
     tensor = converter.process(frame)
-    session = rapidshot_ort.Session(slow, converter)
+    # A CPU posing as a GPU, as on GitHub, takes about a second for each layer.
+    session = rapidshot_ort.Session(slow(2 if converter.on_software_gpu else 60), converter)
     session.run(tensor)
     results = []
     thread = threading.Thread(target=lambda: results.append(session.run(tensor)))
@@ -239,8 +243,8 @@ def test_another_thread_may_run_it_but_not_two_at_once(frame, slow):
     with pytest.raises(OrtBridgeError, match="another thread"):
         session.run(tensor)
     session.close()                     # waits for it
-    assert results and results[0]["x60"].shape == (1, 3, 1024, 1024)
-    thread.join(10)
+    thread.join(60)
+    assert results and results[0]["y"].shape == (1, 3, 1024, 1024)
 
 
 def test_closing_gives_everything_back(frame, doubling):
