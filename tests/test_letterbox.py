@@ -22,8 +22,10 @@ pytestmark = pytest.mark.skipif(
     reason="native extension not built, or without letterboxing")
 
 WIDTH, HEIGHT = 320, 200
-#: Bilinear filtering on a GPU has 8 bits between two texels: one level, at most.
-ONE_LEVEL = 1.0
+#: A GPU's bilinear filter has 8 bits between two texels. NVIDIA rounds x, y and
+#: their product to them, each at most half a step off; predicted that way, an RTX
+#: 4060's output is matched to 0.002 of a level. Intel stays within 0.72.
+FILTER_ERROR = 3 * 255 / 512
 MARK = (255, 0, 255)
 
 
@@ -92,7 +94,7 @@ def test_it_is_a_resize_in_the_middle_of_padding(frame_of, size, sampling):
     got = rapidshot.GpuConverter(frame_of(image), size, fit="letterbox", sampling=sampling,
                                  normalize=False).process(frame_of(image)).numpy()[0].transpose(1, 2, 0)
     expected = letterboxed(image, size, sampling=sampling)
-    assert np.abs(got - expected).max() <= (ONE_LEVEL if sampling == "bilinear" else 0)
+    assert np.abs(got - expected).max() <= (FILTER_ERROR if sampling == "bilinear" else 0)
 
 
 def test_it_is_what_opencv_makes(frame_of):
@@ -120,7 +122,7 @@ def test_padding_is_a_pixel_like_any_other(frame_of, dtype, layout, normalize, b
     got = converter.process(frame).numpy()[0].astype(np.float64)
     got = got if layout == "nhwc" else got.transpose(1, 2, 0)
     got = (got[..., ::-1] if bgr else got) * (255 if normalize else 1)
-    assert np.abs(got - letterboxed(image, size, pad)).max() <= ONE_LEVEL
+    assert np.abs(got - letterboxed(image, size, pad)).max() <= FILTER_ERROR
 
 
 def test_uint8_keeps_the_order_of_a_captured_frame(frame_of):
@@ -128,7 +130,7 @@ def test_uint8_keeps_the_order_of_a_captured_frame(frame_of):
     frame = frame_of(image)
     got = rapidshot.GpuConverter(frame, (160, 160), dtype="uint8", layout="nhwc", fit="letterbox",
                                  pad_color=(200, 30, 7)).process(frame).numpy()[0]
-    assert np.abs(got[..., 2::-1] - letterboxed(image, (160, 160), (200, 30, 7))).max() <= ONE_LEVEL + 0.5
+    assert np.abs(got[..., 2::-1] - letterboxed(image, (160, 160), (200, 30, 7))).max() <= FILTER_ERROR + 0.5
     assert (got[..., 3] == 255).all()
 
 
@@ -154,7 +156,7 @@ def test_every_region_of_a_batch_has_its_own_shape(frame_of):
         got = tensor.numpy().transpose(0, 2, 3, 1)
         assert len(got) == len(chosen) == len(tensor.geometry)
         for slot, (left, top, right, bottom) in enumerate(chosen):
-            assert np.abs(got[slot] - letterboxed(image[top:bottom, left:right], size)).max() <= ONE_LEVEL
+            assert np.abs(got[slot] - letterboxed(image[top:bottom, left:right], size)).max() <= FILTER_ERROR
 
 
 def test_nothing_from_outside_the_crop_gets_in(frame_of):

@@ -130,20 +130,32 @@ def held():
 
 
 def test_released_on_another_thread_nothing_leaks(make, refused):
+    """Against the same on this thread. Three tries, because a driver also opens
+    handles once, at a time of its own; a leak comes back in each."""
+    def grown(release):
+        handles, memory = held()
+        for _ in range(12):
+            release([make()])
+        make()      # GpuPreprocessor: the last one is freed when the next is built
+        handles_after, memory_after = held()
+        return handles_after - handles, memory_after - memory
+
     for _ in range(3):
         make()
-    handles, memory = held()
-    for _ in range(12):
-        box = [make()]
-        on_another_thread(box.clear)
-    make()      # GpuPreprocessor: the last one is freed with the next one's work
-    handles_after, memory_after = held()
-
+    tries = []
+    for _ in range(3):
+        # NVIDIA's driver leaves two handles for every D3D11 device that had a
+        # texture, without RapidShot too, and TestTexture has a device of its own.
+        here, _ = grown(lambda box: box.clear())
+        handles, memory = grown(lambda box: on_another_thread(box.clear))
+        tries.append((handles - here, memory))
+        # Leaking, each object left at least 4 handles (one in GpuPreprocessor's
+        # case) and 15 MB.
+        if handles - here < 10 and memory < 60:
+            break
+    else:
+        pytest.fail(f"handles and MB left by 12 objects, three times: {tries}")
     assert refused == []
-    # Leaking, each object left at least 4 handles (one in GpuPreprocessor's case)
-    # and 15 MB.
-    assert handles_after - handles < 10
-    assert memory_after - memory < 60
 
 
 def test_built_and_released_on_a_thread_that_is_gone(make, refused):

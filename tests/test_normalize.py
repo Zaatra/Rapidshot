@@ -11,7 +11,7 @@ pytest.importorskip("comtypes", reason="COM is Windows-only")
 from rapidshot import GpuConverter, native  # noqa: E402
 from rapidshot.converter import _NORMALIZATIONS, _takes_letterbox  # noqa: E402
 from test_converter_paths import FakeImpl, ext, frame  # noqa: E402,F401
-from test_letterbox import frame_of, letterboxed, noise, resized  # noqa: E402,F401
+from test_letterbox import FILTER_ERROR, frame_of, letterboxed, noise, resized  # noqa: E402,F401
 
 needs_native = pytest.mark.skipif(
     not native.is_available() or not _takes_letterbox(native.require().GpuConverter12),
@@ -52,7 +52,7 @@ def test_resized_and_padded_first_then_normalised(frame_of, fit):  # noqa: F811
     source = frame_of(image)
     got = GpuConverter(source, size, normalize="imagenet", fit=fit).process(source).numpy()[0].transpose(1, 2, 0)
     rgb = letterboxed(image, size) if fit == "letterbox" else resized(image[..., 2::-1], *size)
-    assert (np.abs(got - usual(rgb, *IMAGENET)) * IMAGENET[1]).max() <= 1 / 255
+    assert (np.abs(got - usual(rgb, *IMAGENET)) * IMAGENET[1]).max() <= FILTER_ERROR / 255
 
 
 @needs_native
