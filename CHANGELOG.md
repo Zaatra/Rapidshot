@@ -36,8 +36,11 @@ measurable error. What is left is finding an edge in a smaller picture: bilinear
 filtering reads only one or two of the pixels a tensor pixel stands for. In 120
 random boxes each, edges were at most 1 pixel off from 1080p and 1440p and 2 from 4K.
 
-**Not tested:** Torch tensors and CuPy arrays in `to_screen()`, NVIDIA and AMD,
-and displays with different scaling.
+On an RTX 4060 the picture is at most 1.35 levels off, because NVIDIA's own
+bilinear filter rounds more coarsely; stretched tensors did not change from 2.10.0.
+Torch and CuPy boxes on the GPU are checked there too.
+
+**Not tested:** AMD, and displays with different scaling.
 
 ### Added — a mean and std per colour
 
@@ -68,7 +71,8 @@ resize is still bilinear, not the bicubic one of CLIP's own preprocessing.
 On an Intel integrated GPU, YOLO11n took 15.8-17.2 ms a frame from 1080p against
 17.9-19.8 ms through a read-back, and 1.0-2.6 ms of CPU time against 17. It found what
 the original model in PyTorch finds, at most 1.7 screen pixels off, in six desktop
-sizes. **Not tested:** NVIDIA and AMD.
+sizes. On an RTX 4060 it took 4.3 ms against 6.6 through a read-back, and 1.6 ms of
+CPU time against 6.2. **Not tested:** AMD.
 
 ### Fixed — tensors from rotated displays
 
@@ -98,8 +102,21 @@ window is.
   waited for a consumer that signals from another Python thread: the release kept
   Python from running while it waited.
 - The CUDA mapping behind `to_cupy()` is undone on its own device whichever thread
-  does it. **Checked against a stand-in for the CUDA driver only**;
-  `tests/test_cuda_model_ready.py` is ready for an NVIDIA PC.
+  does it. Checked on an RTX 4060 with CuPy and Torch.
+- **`native.GpuPreprocessor` on NVIDIA** kept the memory of released ones, 12 MB each
+  at 1024x1024, until something flushed the capture device. Building the next one now
+  does. Needs `rapidshot-native` 0.8.0.
+
+### Fixed — CUDA memory was never given back
+
+- **Every `GpuConverter` read with `to_cupy()` or `to_torch()` left its whole tensor in
+  GPU memory when it was closed**, 18.75 MB for 1280x1280 FP32, since 2.6.0. A program
+  with one converter lost it once; one that builds converters again and again could run
+  out. RapidShot unmapped the memory with `cuMemFree`, which the driver
+  still exports for programs from before 64-bit device pointers, and which always
+  fails for others. It is `cuMemFree_v2` now: 0 MB and 0 handles left after 40
+  converters on an RTX 4060, released on the same thread or on another.
+- `examples/gpu_tensor_to_cupy.py` had the same call. If you copied it, change yours.
 
 ### Fixed — `CrossAdapterTransfer` could hang
 
@@ -108,6 +125,12 @@ window is.
   from another Python thread never finished, because the wait kept that thread from
   running. This also affected a second `transfer_async()`, `transfer_with_reference()`
   and the two read-backs. Needs `rapidshot-native` 0.8.0.
+
+### Changed — a window that Windows will not capture
+
+- The error for one now says what is unusual about the window: hidden, part of another
+  window, or a tool window, which Windows 11 captures and Windows Server 2025 seems not
+  to. It used to be "invalid argument" only.
 
 ### Fixed — frames without `release()`
 

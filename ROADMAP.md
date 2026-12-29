@@ -4247,11 +4247,28 @@ model, stays with the consumer.
 >   deadlocked when its last copy waited for a consumer that signals from another
 >   Python thread. Reproduced, fixed, tested in a process of its own.
 > - **`GpuPreprocessor` frees late, on any thread.** D3D11 defers it until its context
->   next runs, as the camera's does with every grab. The release cannot force that:
->   the context is not free-threaded.
+>   is flushed. The release cannot force that: the context is not free-threaded.
 >
-> **Not run:** the CUDA side, which only a stand-in for the driver has checked.
 > The blocking `transfer()` hung as the release did; fixed the same day (§ 6).
+
+> **2.11 on the RTX 4060 laptop, 2026-12-29, in both MUX modes.** 2560x1600, 165 Hz,
+> driver 32.0.16. What it found, all dealt with the same day:
+>
+> - **`cuMemFree` is a trap.** The driver exports it for programs from before 64-bit
+>   device pointers, and it answers 201 on every thread and in every context. So no
+>   mapping behind `to_cupy()` was ever undone, since 2.6.0. The stand-in accepted the
+>   name, which is how it lasted; it now fails as the driver does. Any driver function
+>   called through `ctypes` needs its `_v2` name checked in `cuda.h`.
+> - **A branch nobody takes is not free.** `if (Turns != 0)` made NV12 at 2560x1600 take
+>   0.45 ms instead of 0.27, though no display was turned: that kernel fetches each pixel
+>   several times. Intel showed nothing. Turned displays have a kernel of their own now,
+>   built when first needed; 512 conversions in every format are the same to the byte.
+> - **NVIDIA's bilinear filter is up to 1.35 levels from exact**, by rounding x, y and
+>   their product to 1/256 each; so predicted, it is matched to 0.002. Tests allow 1.5.
+> - **`GpuPreprocessor`'s memory waited for a flush** that neither a dispatch nor a `Map`
+>   is on NVIDIA. Building one now flushes.
+> - **Intel's DirectML kernels move YOLO11n's boxes** by up to 1.4 tensor pixels where
+>   nothing was detected and 0.3 where something was, in plain onnxruntime as well.
 
 > **`rapidshot-ort`: rebuilt 2026-12-29, in `ort/`. Not published.**
 > `Session(model, converter)` and `run(tensor)`, in Python with `ctypes`. Its condition
@@ -4282,24 +4299,33 @@ model, stays with the consumer.
 > - **A CI job** (`ort` in `ci.yml`): both ONNX Runtime packages, at both ends of their
 >   Python versions, on WARP. It uses the native wheel the job before it built.
 >
-> **Open:** NVIDIA and AMD, and publishing it, which
+> **On the RTX 4060**: 4.3 ms bound and 6.6 through a read-back
+> (`benchmarks/ort-bridge-rtx4060.json`). In hybrid mode it runs on the Intel GPU, 38 ms,
+> and reading back for the RTX is faster: 8 to 15 ms.
+>
+> **Open:** AMD, and publishing it, which
 > has to come after RapidShot 2.11, the oldest version it accepts.
 
-> **The overlap experiment: ready 2026-12-29, not run.** It needs the RTX laptop in
-> NVIDIA-only mode: `benchmarks/cuda_overlap.py`, one command, about 10 minutes. Its
-> last line is the decision. Settled while building it:
+> **The overlap experiment: run 2026-12-29, and the answer is no.** Pixel age p50 in ms
+> on the RTX 4060 in NVIDIA-only mode, median of the passes
+> (`benchmarks/cuda-overlap-rtx4060.json`):
 >
-> - **Only the conversion's fence is needed**, for CUDA to wait on. The other direction,
->   the GPU waiting for CUDA to leave the buffer, would hold a frame chosen before the
->   buffer was free, which is older than one chosen afterwards.
-> - **Taking the next frame early makes it older when CUDA is the bottleneck**: it waits
->   its turn. With a stand-in for CUDA, busy for 12 ms, eager overlap added 16 to 25 ms.
->   So a fifth way takes the frame just before CUDA finishes; the most that can save is
->   the conversion, about 0.3 ms, and the CPU's wake-ups.
-> - **Two converters in turn already overlap**, with no new code. A fence has to beat
->   that too.
-> - The shared fence is in the extension for this only: made when first asked for,
->   reachable from no public Python class, and to be removed if the answer is no.
+> | CUDA busy for | as today | fence | two converters in turn | the same with a fence | frame taken just in time, fence |
+> | --- | ---: | ---: | ---: | ---: | ---: |
+> | 2 ms | 22.1 | 21.2 | 17.8 | 17.6 | 17.4 |
+> | 8 ms | 32.1 | 31.0 | 35.1 | 35.0 | 28.0 |
+> | 20 ms | 46.6 | 45.2 | 63.2 | 63.4 | 44.5 |
+>
+> No frame was wrong in 10,000 in any of them, and both mistakes made on purpose were
+> caught. But none with a fence is younger at every load, which was the condition, so the
+> shared fence, `wait_submitted()` and the script are gone; commit `2d93252` has them.
+>
+> - **What the last column gains at 8 ms is not the fence's**: CUDA's own work took 12 ms
+>   there and 16 as today, so the GPU ran at another clock.
+> - **Two converters in turn need no new code**, and are 4 ms younger for a light model.
+>   For a heavier one the frame waits its turn and is older.
+> - Only the conversion's fence was needed. The GPU waiting for CUDA to leave the buffer
+>   would hold a frame chosen before the buffer was free.
 
 **The overlap item is an experiment because the nearest measurement went the
 other way.** On the hybrid laptop § 7.0's GPU-side semaphore wait bought no

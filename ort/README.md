@@ -92,7 +92,23 @@ ONNX Runtime's CPU provider and as the original model in PyTorch, with edges at 
 1.7 screen pixels from PyTorch's. In a window moved about two displays, with both
 capture APIs, it found the bus where Windows had the photo.
 
-**Not tested:** NVIDIA and AMD GPUs.
+**On an RTX 4060 laptop** that shows its screen with the RTX, ONNX Runtime 1.30.1, from
+1080p:
+
+| | YOLO11n | CPU time | very small model | CPU time |
+| --- | ---: | ---: | ---: | ---: |
+| **bound by this package** | **4.3 ms** | **1.6 ms** | **0.5-0.6 ms** | **0.2 ms** |
+| tensor read back, then uploaded by onnxruntime | 6.6-6.7 ms | 6.2 ms | 1.9 ms | 1.7 ms |
+| prepared with OpenCV on the CPU, then uploaded | 9.6-10.0 ms | 25.8 ms | 7.0-7.2 ms | 24.2 ms |
+| the model alone | 3.9-4.0 ms | 4.1 ms | 0.5 ms | 0.5 ms |
+
+**On a laptop with two GPUs** the model runs on the one that shows the screen, since that
+is where the tensor is: usually the integrated one. If the other is much faster, use
+it instead. With this laptop in hybrid mode YOLO11n took 38 ms bound, on its Intel UHD,
+and 8 to 15 ms when the tensor was read back and given to an ordinary
+`onnxruntime.InferenceSession` on the RTX.
+
+**Not tested:** AMD GPUs.
 
 ## Why not an `onnxruntime.InferenceSession`
 

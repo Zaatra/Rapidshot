@@ -12,7 +12,9 @@ Four routes from the same captured texture to the same model's outputs in NumPy:
 - the model alone, on a tensor in memory: what no route can beat by much.
 
 Without ``--model`` it makes a small one, of two strided convolutions, so that the
-route is most of the time. It needs rapidshot-native, an ONNX Runtime with DirectML,
+route is most of the time. On a PC with two GPUs onnxruntime may choose another than
+the one that captures, and the routes then compare GPUs: ``--device-id`` says which it
+uses, and 0 is the one with the main display. It needs rapidshot-native, an ONNX Runtime with DirectML,
 onnx and opencv, but no changing screen. Routes take turns, pass by pass.
 """
 import argparse
@@ -85,6 +87,7 @@ def main():
     parser.add_argument("--source", default="1920x1080", help="size of the captured picture")
     parser.add_argument("--runs", type=int, default=150)
     parser.add_argument("--passes", type=int, default=5)
+    parser.add_argument("--device-id", type=int, help="the GPU of onnxruntime's own session; default: its choice")
     parser.add_argument("--json", type=Path)
     args = parser.parse_args()
 
@@ -99,7 +102,8 @@ def main():
     from rapidshot_ort import _capi
 
     model = args.model or small_model(Path(tempfile.mkdtemp(prefix="rapidshot-ort-")) / "small.onnx", 640)
-    uploading = onnxruntime.InferenceSession(str(model), providers=["DmlExecutionProvider"])
+    options = {} if args.device_id is None else {"device_id": args.device_id}
+    uploading = onnxruntime.InferenceSession(str(model), providers=[("DmlExecutionProvider", options)])
     on_cpu = onnxruntime.InferenceSession(str(model), providers=["CPUExecutionProvider"])
     (given,) = uploading.get_inputs()
     size, dtype = given.shape[-1], {"tensor(float16)": "float16", "tensor(float)": "float32"}[given.type]
@@ -137,7 +141,7 @@ def main():
     result = {
         "model": args.model.name if args.model else "small (two convolutions)",
         "input": f"{given.shape} {dtype}", "source": args.source, "onnxruntime": _capi.api().version,
-        "rapidshot": rapidshot.__version__, "machine": platform.processor(), "runs": args.runs,
+        "rapidshot": rapidshot.__version__, "machine": platform.processor(), "device_id": args.device_id, "runs": args.runs,
         "largest_difference_from": differences, "p50_p95_cpu_ms_per_pass": rows,
     }
     print(f"{result['model']}, {result['input']}, from {args.source}, ONNX Runtime {result['onnxruntime']}")
