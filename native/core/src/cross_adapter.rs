@@ -756,6 +756,9 @@ impl Submitter {
     }
 }
 
+// SAFETY: as for `Converter12`.
+unsafe impl Send for CrossAdapterTransfer {}
+
 impl Drop for CrossAdapterTransfer {
     fn drop(&mut self) {
         if self.submission_health.get() == SubmissionHealth::Quarantined {
@@ -2491,6 +2494,9 @@ impl TensorTransfer {
         out
     }
 }
+
+// SAFETY: as for `Converter12`.
+unsafe impl Send for TensorTransfer {}
 
 impl Drop for TensorTransfer {
     fn drop(&mut self) {

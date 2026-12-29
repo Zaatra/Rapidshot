@@ -2052,8 +2052,14 @@ impl Converter12 {
         }
         let copier = slot.as_mut().expect("populated above");
         unsafe {
-            // Safe to reset: the previous readback was waited for before its
-            // bytes were taken, so nothing on this allocator is in flight.
+            // The last readback's caller was handed an event, and may not have
+            // waited for it; resetting would pull the commands from under the GPU.
+            if copier.fence.GetCompletedValue() < copier.value {
+                // No event: returns once the value is reached.
+                copier
+                    .fence
+                    .SetEventOnCompletion(copier.value, HANDLE::default())?;
+            }
             copier.allocator.Reset()?;
             copier.list.Reset(&copier.allocator, None)?;
             for (plane, footprint) in footprints.iter().enumerate() {
@@ -2176,6 +2182,14 @@ impl Converter12 {
         &self.output
     }
 }
+
+// SAFETY: D3D12 objects, and D3D11 devices, resources and fences, are
+// free-threaded: any thread may use and release them. The D3D11 immediate
+// context that `CaptureOrder` holds is not, but releasing it is only a reference
+// count, and it is used while the caller holds the captured frame, which keeps
+// the camera off it. Events and handles belong to the process. Not `Sync`: the
+// cells need a lock.
+unsafe impl Send for Converter12 {}
 
 impl Drop for Converter12 {
     fn drop(&mut self) {

@@ -33,6 +33,7 @@ use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use windows::core::Interface;
@@ -98,6 +99,18 @@ fn wait_detached(py: Python<'_>, event: Option<windows::Win32::Foundation::HANDL
             );
             let _ = windows::Win32::Foundation::CloseHandle(event);
         });
+    }
+}
+
+/// `wait_detached` for a `Drop`, whose own wait would hold the interpreter: a
+/// transfer queued behind a consumer that has yet to signal, from Python, then
+/// never finished (reproduced 2026-12-29).
+fn wait_before_drop(event: Option<windows::Win32::Foundation::HANDLE>) {
+    if let Some(handle) = event {
+        // None while Python shuts down: the drop waits, as it always did.
+        if Python::try_attach(|py| wait_detached(py, event)).is_none() {
+            let _ = unsafe { windows::Win32::Foundation::CloseHandle(handle) };
+        }
     }
 }
 
@@ -399,7 +412,7 @@ fn probe_d3d12_sharing(py: Python<'_>, pointer: usize) -> PyResult<Py<PyDict>> {
 /// Built once for a given output size and reused per frame, so steady-state
 /// capture does no allocation. Replaces the staging read, colour conversion,
 /// resize and normalisation that the CPU path spends ~8 ms/frame on at 1080p.
-#[pyclass(name = "GpuPreprocessor", unsendable)]
+#[pyclass(name = "GpuPreprocessor")]
 struct GpuPreprocessor {
     inner: Mutex<preprocess::Preprocessor>,
 }
@@ -607,7 +620,7 @@ fn probe_onnxruntime(py: Python<'_>, dll_path: Option<String>) -> PyResult<Py<Py
 /// `CrossAdapterTransfer` takes a texture.
 ///
 /// Built from a `GpuConverter12`, whose dtype decides what crosses.
-#[pyclass(name = "TensorTransfer", unsendable)]
+#[pyclass(name = "TensorTransfer")]
 struct TensorTransfer {
     inner: Mutex<cross_adapter::TensorTransfer>,
 }
@@ -632,6 +645,7 @@ impl TensorTransfer {
     /// Call `process()` first: this moves whatever is in the buffer, and a
     /// buffer never written is zeros rather than an error.
     fn transfer(&self, converter: &GpuConverter12) -> PyResult<()> {
+        let _in_use = converter.begin()?;
         let inner = self
             .inner
             .lock()
@@ -751,9 +765,43 @@ impl PerColour {
 /// part of the output each region fills, and the rest holds `pad`, an RGB
 /// display value in 0..1. The Python layer decides the rectangles, because
 /// mapping a model's boxes back needs the same numbers.
-#[pyclass(name = "GpuConverter12", unsendable)]
+#[pyclass(name = "GpuConverter12")]
 struct GpuConverter12 {
     inner: Mutex<converter12::Converter12>,
+    /// Held by a call for as long as it uses the output or the readback buffer,
+    /// which is longer than it holds `inner`: the GPU wait runs without it.
+    busy: AtomicBool,
+}
+
+impl Drop for GpuConverter12 {
+    fn drop(&mut self) {
+        if let Ok(inner) = self.inner.get_mut() {
+            wait_before_drop(inner.unfinished().ok().flatten());
+        }
+    }
+}
+
+/// One call's use of a converter; see `GpuConverter12::busy`.
+struct InUse<'a>(&'a AtomicBool);
+
+impl Drop for InUse<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+impl GpuConverter12 {
+    /// Refused rather than queued: the second call would overwrite the output
+    /// the first is about to hand to its caller.
+    fn begin(&self) -> PyResult<InUse<'_>> {
+        if self.busy.swap(true, Ordering::Acquire) {
+            return Err(PyRuntimeError::new_err(
+                "this converter is in use on another thread; any thread may use it, but one \
+                 at a time",
+            ));
+        }
+        Ok(InUse(&self.busy))
+    }
 }
 
 #[pymethods]
@@ -844,6 +892,7 @@ impl GpuConverter12 {
         };
         Ok(Self {
             inner: Mutex::new(inner),
+            busy: AtomicBool::new(false),
         })
     }
 
@@ -895,6 +944,7 @@ impl GpuConverter12 {
             // Nothing would keep the captured surface as it is until then.
             return Err(PyValueError::new_err("wait=False needs a lease"));
         }
+        let _in_use = self.begin()?;
         // Work a call with wait=False left running, before taking the lock.
         let unfinished = self
             .inner
@@ -990,6 +1040,7 @@ impl GpuConverter12 {
     /// Raw output bytes. Interpret with the `dtype` and `shape` properties.
     /// Verification only — production keeps the result on the GPU.
     fn read_back<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+        let _in_use = self.begin()?;
         let lock = || {
             self.inner
                 .lock()
@@ -1176,7 +1227,7 @@ impl GpuConverter12 {
 }
 
 /// can never get there — D3D11 shares only 2D textures, never buffers.
-#[pyclass(name = "GpuPreprocessor12", unsendable)]
+#[pyclass(name = "GpuPreprocessor12")]
 struct GpuPreprocessor12 {
     inner: Mutex<preprocess12::Preprocessor12>,
 }
@@ -1302,6 +1353,7 @@ impl GpuPreprocessor12 {
                     .map_err(|e| PyRuntimeError::new_err(format!("probe failed: {e}")))
             })?
         };
+        drop(inner); // before any Python object is made; see `probe_shared_handles`
         let out = PyDict::new(py);
         for (name, (min, median)) in ["record", "submit", "signal", "wait"]
             .iter()
@@ -1403,9 +1455,24 @@ impl GpuPreprocessor12 {
 ///
 /// Build one per capture session and reuse it: the heap and both placed
 /// resources are allocated in the constructor, so only the copy is per-frame.
-#[pyclass(name = "CrossAdapterTransfer", unsendable)]
+#[pyclass(name = "CrossAdapterTransfer")]
 struct CrossAdapterTransfer {
     inner: Mutex<cross_adapter::CrossAdapterTransfer>,
+}
+
+impl Drop for CrossAdapterTransfer {
+    fn drop(&mut self) {
+        if let Ok(inner) = self.inner.get_mut() {
+            // A quarantined copy may never finish, and is not waited for.
+            if !inner.submission_quarantined() {
+                let submitted = inner.shared_fence_submitted();
+                let event = inner.arm_shared_fence_wait(submitted).ok().flatten();
+                wait_before_drop(
+                    event.map(|raw| windows::Win32::Foundation::HANDLE(raw as *mut _)),
+                );
+            }
+        }
+    }
 }
 
 #[pymethods]
@@ -1526,6 +1593,7 @@ impl CrossAdapterTransfer {
                     .map_err(|e| PyRuntimeError::new_err(format!("phase probe failed: {e}")))
             })?
         };
+        drop(inner); // before any Python object is made; see `probe_shared_handles`
         let names = ["open", "record", "submit", "signal", "wait", "close"];
         let out = PyDict::new(py);
         for (name, (min, median)) in names.iter().zip(phases) {
@@ -1551,9 +1619,11 @@ impl CrossAdapterTransfer {
     /// `shared_destination_handle`.
     ///
     fn probe_shared_handles(&self, py: Python<'_>) -> PyResult<Py<PyList>> {
-        let inner = self.lock()?;
+        // Before any Python object is made: that can run a finaliser, which may
+        // let in a thread that wants this lock.
+        let results = self.lock()?.probe_shared_handles();
         let out = PyList::empty(py);
-        for (label, kind, result) in inner.probe_shared_handles() {
+        for (label, kind, result) in results {
             let row = PyDict::new(py);
             row.set_item("label", label)?;
             row.set_item("cuda_handle_type", kind)?;
@@ -1976,8 +2046,8 @@ fn create_test_device() -> windows::core::Result<ID3D11Device> {
 /// output can be compared against a reference with no ambiguity.
 /// A Windows.Graphics.Capture session on a capture device (see `wgc.rs`).
 ///
-/// Not `unsendable`, unlike the other classes here: a camera creates it on the
-/// caller's thread and its capture thread acquires from it after `start()`.
+/// A camera creates it on the caller's thread, and its capture thread acquires
+/// from it after `start()`.
 /// Every call goes through the mutex, and `acquire` releases the GIL while it
 /// waits for a frame.
 #[pyclass(name = "WgcSession")]
@@ -2164,7 +2234,7 @@ fn wgc_item_size(monitor: isize, window: isize) -> PyResult<(u32, u32)> {
     wgc::item_size(target).map_err(|e| PyRuntimeError::new_err(format!("WGC item failed: {e}")))
 }
 
-#[pyclass(name = "TestTexture", unsendable)]
+#[pyclass(name = "TestTexture")]
 struct TestTexture {
     // Field order matters: the texture must drop before the device that made it.
     texture: ID3D11Texture2D,
@@ -2175,6 +2245,11 @@ struct TestTexture {
     #[pyo3(get)]
     height: u32,
 }
+
+// SAFETY: D3D11 devices and textures are free-threaded. `update` uses the
+// immediate context, and holds the interpreter's lock throughout.
+unsafe impl Send for TestTexture {}
+unsafe impl Sync for TestTexture {}
 
 #[pymethods]
 impl TestTexture {

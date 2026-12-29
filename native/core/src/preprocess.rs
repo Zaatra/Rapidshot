@@ -125,6 +125,11 @@ pub struct Preprocessor {
     staging: ID3D11Buffer,
 }
 
+// SAFETY: D3D11 devices, resources and views are free-threaded. The immediate
+// context is not, but releasing it is only a reference count, and `process` uses
+// it while the caller holds the captured frame, which keeps the camera off it.
+unsafe impl Send for Preprocessor {}
+
 fn compile_shader() -> windows::core::Result<ID3DBlob> {
     let mut code: Option<ID3DBlob> = None;
     let mut errors: Option<ID3DBlob> = None;

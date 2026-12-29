@@ -69,6 +69,21 @@ change by a bit (420 conversions). Checked on a real display turned by 90, 180 a
 degrees, with both capture APIs, against `grab()` and against where Windows says a
 window is.
 
+### Fixed — GPU objects tied to the thread that made them
+
+- **Any thread may now use and release** `GpuConverter`, `TensorTransfer`, and the
+  native `GpuPreprocessor`, `GpuPreprocessor12` and `CrossAdapterTransfer`. Released
+  on another thread they used to leak 24 to 49 MB of GPU memory each at 1024x1024,
+  with an error that no caller receives. Needs `rapidshot-native` 0.8.0.
+- **One thread at a time**: converting with, reading back or transferring from a
+  converter that another thread is using raises. It used to be refused on any thread
+  but the first.
+- **Releasing a cross-adapter transfer could hang the program** when its last copy
+  waited for a consumer that signals from another Python thread: the release kept
+  Python from running while it waited.
+- The CUDA mapping behind `to_cupy()` is undone on its own device whichever thread
+  does it. **Checked against a stand-in for the CUDA driver only.**
+
 ## [2.10.0] - 2026-12-29: Screen changes as a stream, with rapidshot-native 0.7.0
 
 Exact changed tiles now come from a running stream, for any number of consumers,

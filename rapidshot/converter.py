@@ -449,10 +449,10 @@ class _CudaView:
     holds this view and the array; the array's memory holds this view (its
     ``owner``); this view holds only the native converter. With no reference
     loop, the last owner to let go frees the mapping and then the D3D12
-    resource at once, on its own thread. Every native class is ``unsendable``,
-    and a loop left the drop to the cyclic collector, which runs on whichever
-    thread triggers it: PyO3 then refused the drop and skipped the destructor,
-    leaking the resource. Use :meth:`map` to build one.
+    resource at once. A loop left that to the cyclic collector, which runs
+    some time later on whichever thread triggers it -- where the native classes
+    before ``rapidshot-native`` 0.8.0 refuse to be dropped, and leak. Use
+    :meth:`map` to build one.
     """
 
     @classmethod
@@ -546,17 +546,21 @@ class _CudaView:
     def close(self) -> None:
         # Teardown carries on past a failure -- the handles are dropped either
         # way -- but says so, rather than leaking a mapping without a trace.
-        if self._device_ptr is not None:
-            self.sync()
-            code = self._cuda.cuMemFree(ctypes.c_ulonglong(self._device_ptr))
-            if code:
-                logger.warning(f"cuMemFree failed with CUDA error {code}")
-            self._device_ptr = None
-        if self._ext:
-            code = self._cuda.cuDestroyExternalMemory(self._ext)
-            if code:
-                logger.warning(f"cuDestroyExternalMemory failed with CUDA error {code}")
-            self._ext = ctypes.c_void_p()
+        if self._device_ptr is not None or self._ext:
+            # On its own device throughout: the driver calls use the calling
+            # thread's current context, and this may be any thread.
+            with self._cp.cuda.Device(self._device):
+                self._cp.cuda.runtime.deviceSynchronize()
+                if self._device_ptr is not None:
+                    code = self._cuda.cuMemFree(ctypes.c_ulonglong(self._device_ptr))
+                    if code:
+                        logger.warning(f"cuMemFree failed with CUDA error {code}")
+                    self._device_ptr = None
+                if self._ext:
+                    code = self._cuda.cuDestroyExternalMemory(self._ext)
+                    if code:
+                        logger.warning(f"cuDestroyExternalMemory failed with CUDA error {code}")
+                    self._ext = ctypes.c_void_p()
         # Unmapped first, then the resource may go.
         self._owner = None
 
@@ -837,6 +841,12 @@ class GpuConverter:
             through ``normalize``, ``mean``, ``std`` and ``bgr`` like a pixel, and is not tone
             mapped. ``fit="letterbox"`` only.
 
+    **Threads.** Any thread may use a converter and any may release it, one at a
+    time: ``process()`` during another thread's ``process()`` or ``numpy()``
+    raises. The output is one buffer, so give threads that work side by side a
+    converter each. Before rapidshot-native 0.8.0, only the thread that created
+    it may do either.
+
     **Boxes back to the screen:** :meth:`GpuTensor.to_screen` maps what a model
     found to desktop coordinates, whichever of the above was used.
 
@@ -1062,9 +1072,8 @@ class GpuConverter:
         self._layout = layout
         self._bgr = bool(bgr)
         # Held weakly: the tensor holds this converter, and a strong edge
-        # back made a loop only the cyclic collector could free -- on
-        # whichever thread ran it, where the unsendable native converter
-        # refused to drop and leaked its D3D12 resources.
+        # back made a loop only the cyclic collector could free, late and on
+        # whichever thread ran it; see _CudaView.
         self._tensor_ref = None
         # The CUDA import, cached here rather than on a tensor that may come
         # and go: see _CudaView for why neither points back at this object.
@@ -1113,14 +1122,17 @@ class GpuConverter:
         return self._cuda_array_cache
 
     def close(self) -> None:
-        """Release this converter's GPU memory now, on the calling thread.
+        """Release this converter's GPU memory now, on any thread.
 
         Optional: dropping the last reference to the converter and its tensors
-        frees the same things on the thread that drops it. Either way do it on
-        the thread that created the converter -- the native object refuses to
-        be dropped anywhere else, and its memory then leaks. A CuPy or Torch
-        array you still hold keeps the memory valid until you drop it too.
-        Idempotent; ``process()`` raises afterwards.
+        frees the same things. A CuPy or Torch array you still hold keeps the
+        memory valid until you drop it too, and a ``process()`` running on
+        another thread until it returns. Idempotent; ``process()`` raises
+        afterwards.
+
+        With ``rapidshot-native`` before 0.8.0, use and release a converter on
+        the thread that created it: anywhere else it is refused, and its memory
+        leaks.
         """
         self._cuda_array_cache = None
         self._cuda_view = None
@@ -1238,7 +1250,8 @@ class GpuConverter:
         you hold it — it describes a buffer that is reused, so holding two of
         them would imply two results that do not exist.
         """
-        if self._impl is None:
+        impl = self._impl       # which close() on another thread takes away
+        if impl is None:
             raise RuntimeError("this GpuConverter is closed")
         self._refuse_linear(frame, yuv=self._layout == "yuv420", dtype=self.dtype)
         if regions is not None:
@@ -1305,7 +1318,7 @@ class GpuConverter:
         lease = getattr(frame, "_ring_lease", None)     # of a frame bus
         if lease is not None:
             native_args["lease"] = lease
-        self._impl.process(
+        impl.process(
             native._texture_address(frame, leased=True),
             self._scale,
             self._bias,

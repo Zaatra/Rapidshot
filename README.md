@@ -818,6 +818,13 @@ mean that is plainly for the other range is refused. Values that differ between 
 colours need `rapidshot-native` 0.8.0. The resize stays bilinear, where CLIP's own
 preprocessing is bicubic and crops the middle: `crop=` does the second.
 
+**Threads.** Any thread may use and release a converter or a `TensorTransfer`, one
+at a time: converting with, reading or transferring from a converter that another
+thread is using raises. It has one output buffer, so give threads that work side by
+side a converter each. Before
+`rapidshot-native` 0.8.0, only the thread that created one may use or release it:
+released anywhere else, its GPU memory leaks.
+
 Payload sizes at 640², which is what crosses a bus if anything has to:
 
 | dtype | shape | bytes |

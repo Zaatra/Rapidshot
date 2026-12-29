@@ -1144,7 +1144,7 @@ Remaining work:
 
   **The GIL was the gap between the Rust measurement and what Python sees.** `wait_shared_fence` originally held the interpreter for the whole wait, so the calling thread it "returned" could not run Python: measured 2026-08-22, a second thread made **zero progress across a 7 ms wait**. Now armed under the GIL and waited with it released, which cut the longest stall to ~1 ms and let the other thread tick 17–18 times in the same window. Only a raw event handle crosses into the detached closure — `py.detach` needs a `Send` closure and this type holds `Cell`/`RefCell`, so a reference to it cannot, and that constraint is what keeps the release provably sound instead of asserted.
 
-  **`transfer()` still holds the GIL** for its whole copy (~2.7 ms measured, 0 ticks from another thread). Its wait is buried between COM calls on interior-mutable state and cannot be released the same way without restructuring resource lifetimes. Documented rather than hidden; the async path is the answer for anyone who needs other Python threads to run.
+  **`transfer()` still holds the GIL** for its whole copy (~2.7 ms measured, 0 ticks from another thread). Its wait is buried between COM calls on interior-mutable state and cannot be released the same way without restructuring resource lifetimes. Documented rather than hidden; the async path is the answer for anyone who needs other Python threads to run. **It can also hang** (reproduced 2026-12-29): after `wait_for_consumer(n)`, `transfer()` waits for a signal that the consumer's Python thread cannot send. Use `transfer_async()` and `wait_shared_fence()` there.
 
   **It pipelines to depth one, deliberately.** `Submitter::begin` resets the command allocator, and resetting one the GPU is still reading is corruption, so `transfer_async` waits for the *previous* submission before recording. Deeper pipelining needs multiple allocators and has not been measured to be worth it.
 
@@ -4231,6 +4231,26 @@ model, stays with the consumer.
 > compared with the published sources. Cost on Machine A: 0.014 ms from 1080p, 0.002
 > from 4K. It is the normalisation that matches: CLIP's bicubic resize is not here.
 
+> **GPU objects on any thread: built 2026-12-29.** `unsendable` is gone from all five
+> public classes and `TestTexture`. It was never needed: D3D12 objects, and D3D11
+> devices and resources, are free-threaded. The exception is the capture device's
+> immediate context, which is used only while the caller holds the frame, and
+> releasing it is a reference count. Before, 12 of 12 releases on another thread were
+> refused in every class, leaving 24 to 49 MB and up to 8 handles each; now they leave
+> what a release on the same thread does, which is nothing. Settled on the way:
+>
+> - **One thread at a time, refused and not queued.** A converter has one output
+>   buffer; a queued second call would overwrite what the first is about to read.
+> - **A release waits for the GPU without holding Python.** `CrossAdapterTransfer`'s
+>   deadlocked when its last copy waited for a consumer that signals from another
+>   Python thread. Reproduced, fixed, tested in a process of its own.
+> - **`GpuPreprocessor` frees late, on any thread.** D3D11 defers it until its context
+>   next runs, as the camera's does with every grab. The release cannot force that:
+>   the context is not free-threaded.
+>
+> **Not run:** the CUDA side, which only a stand-in for the driver has checked. **Still
+> open:** the blocking `transfer()` hangs in the same situation as the release did (§ 6).
+
 **The overlap item is an experiment because the nearest measurement went the
 other way.** On the hybrid laptop § 7.0's GPU-side semaphore wait bought no
 latency (35.96 ms p50 against 35.13 ms blocking) and cost more CPU. That was the
@@ -4826,7 +4846,7 @@ through the § 7.6 ABI.
     `examples/gpu_tensor_to_cupy.py` is the ~60 lines of ctypes that turn that handle into a `cupy.ndarray`. It lives in `examples/` deliberately: § 11 says RapidShot produces frames and does not own its consumers' bindings, and the same argument that keeps ONNX Runtime out of the core (§ 8) applies here. Verified byte-identical to `read_back()` for the same dispatch, with a CUDA kernel reading the tensor in place — shape and dtype would have agreed even if the import had mapped unrelated memory, so the pixel comparison is the whole check.
 
     `tests/test_cuda_interop.py` imports **the shipped example file** rather than a copy, so what ships is what is tested. § 5's rule — anything not run before a release is not verified for that release — otherwise puts an example verified by hand in the same category as one nobody ran.
-- **Every native pyclass is `unsendable`, and Python decides which thread drops them. Reproduced 2026-09-29; fixed for `GpuConverter`.** First seen once, in a full suite run on 2026-08-21:
+- ~~**Every native pyclass is `unsendable`, and Python decides which thread drops them.**~~ **Fixed 2026-12-29, unreleased (rapidshot-native 0.8.0): any thread may use and release them** (§ 7.7, 2.11). As it was, reproduced 2026-09-29 and then fixed for `GpuConverter`: first seen once, in a full suite run on 2026-08-21:
 
   ```
   RuntimeError: _rapidshot_native::TestTexture is unsendable, but is being
@@ -4850,7 +4870,7 @@ through the § 7.6 ABI.
 
   **Fixed** by removing every loop. The tensor holds its converter (a tensor you still hold keeps its memory valid) and the converter holds the tensor only weakly; the CUDA import is cached on the converter; the view holds the *native* converter, not the Python one, and never the array. The last owner to let go -- converter, tensor or a CuPy/Torch array -- now frees the mapping and then the D3D12 resource immediately, on its own thread. `GpuConverter.close()` (and `with`) releases them explicitly. `tests/test_converter_paths.py` runs these drops with the cyclic collector disabled, so a new loop shows up as a converter that is never freed.
 
-  **Still open.** The rule is still "drop on the creating thread": a converter built on one thread and released on another is refused either way, now visibly. The other native classes have not been audited for loops; `TensorTransfer` holds its converter one way only. Whether `unsendable` is required at all (D3D11 devices are free-threaded by default) is unasked.
+  **What that left open** was the rule itself: a converter released on another thread than its own was still refused. `unsendable` turned out not to be required, and is gone; a loop now delays a release and no longer loses it.
 
 - **A shared handle is an integer, and every lifetime mistake around it looks like a valid number.** `shared_output_handle` is borrowed: it is closed when the preprocessor is dropped, and the D3D12 resource it names goes with it. A consumer holding the integer, or a CuPy array pointing into that VRAM, has nothing that looks wrong afterwards.
 
