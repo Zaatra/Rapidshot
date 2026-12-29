@@ -169,8 +169,10 @@ def test_a_tensor_is_what_grab_returns(window, backend, display):
     marked = window()
     marked.move(bounds[0] + 211, bounds[1] + 133)
     crop = 215, 137, 500, 320       # inside the window, above the strip, with the mark off its middle
+    # A wait longer than one refresh. grab() returns right after one, so with the usual
+    # 10 ms grab_frame() gave up before the next, every time, on GitHub's still desktop.
     camera = rapidshot.create(source=rapidshot.Monitor(index), backend=backend, output_color="BGRA",
-                              pool_output=False)
+                              pool_output=False, timeout_ms=100)
     try:
         converter, seen = None, "no frame came"
         for _ in range(60):
