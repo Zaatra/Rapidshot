@@ -16,6 +16,12 @@ Loosening the bound to pass there (0.36, PR #15) left it level with the bug
 itself (0.34-0.36): it is skipped there instead, and the bound on a real GPU
 is 0.6 -- 0.34 with the bug, 1.0 without it -- loose enough that load on the
 machine does not make it flaky.
+
+A CI runner's display adapter can be emulated without DXGI calling it software,
+and the share there was 57% once and above 60% the other times (2026-12-29). So
+the CPU time is measured too: waiting for a real GPU costs none, and the process
+then uses the one core of the counting thread. The best of three tries counts,
+because the bug lowers every one of them.
 """
 
 import threading
@@ -40,6 +46,8 @@ def _held_frame(camera, tries=600):
 
 
 def _other_thread_progress(work, seconds=0.6):
+    """The other thread's progress beside ``work`` against its progress alone,
+    and how many cores this process kept busy meanwhile."""
     count, stop = [0], threading.Event()
 
     def spin():
@@ -58,11 +66,13 @@ def _other_thread_progress(work, seconds=0.6):
 
     try:
         idle = rate(lambda: time.sleep(0.005))
+        cpu, wall = time.process_time(), time.perf_counter()
         busy = rate(work)
+        cores = (time.process_time() - cpu) / (time.perf_counter() - wall)
     finally:
         stop.set()
         thread.join()
-    return busy / idle
+    return busy / idle, cores
 
 
 @pytest.mark.parametrize("readback", [False, True], ids=["process", "process+numpy"])
@@ -87,10 +97,17 @@ def test_another_thread_keeps_running_during_a_conversion(readback):
                 if readback:
                     tensor.numpy()
 
-            share = _other_thread_progress(work)
+            tries = []
+            while len(tries) < 3 and (not tries or tries[-1][0] <= 0.6):
+                tries.append(_other_thread_progress(work))
             converter.close()
     finally:
         camera.release()
+    share, cores = max(tries)
+    if share <= 0.6 and cores > 1.5:
+        pytest.skip(f"emulated GPU: {cores:.1f} cores busy while the other thread made "
+                    f"{share:.0%} of its idle progress, which is core contention")
     assert share > 0.6, (
-        f"another Python thread made {share:.0%} of its idle progress during "
-        "GpuConverter work: the GPU wait is holding the GIL")
+        f"another Python thread made {share:.0%} of its idle progress at best during "
+        f"GpuConverter work, with {cores:.1f} cores busy: the GPU wait is holding the "
+        f"GIL (progress and cores of each try: {tries})")
