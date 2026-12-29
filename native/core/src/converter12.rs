@@ -427,6 +427,9 @@ static Rect g_crop;
 // A rotated display's surface is stored unrotated. Turns brings it upright: the
 // crop is a rectangle of the surface, and the picture that is resized is that
 // rectangle turned. At 90 degrees its left column is the crop's bottom row.
+//
+// A kernel of its own (TURNED), not a branch on Turns: NV12 output fetches each
+// pixel several times, and the branch alone made it 58% slower on an RTX 4060.
 float4 fetch(uint x, uint y)
 {
 #if SAMPLING == 1
@@ -434,21 +437,19 @@ float4 fetch(uint x, uint y)
     // crop.x + (x+0.5)*C/O texels.
     float2 origin = float2(g_crop.x, g_crop.y);
     float2 extent = float2(g_crop.w, g_crop.h);
+#if TURNED == 1
+    float2 upright = (Turns == 2) ? extent : extent.yx;
+    float2 at = (float2(x, y) + 0.5f) * upright / float2(TARGET_WIDTH, TARGET_HEIGHT);
+    if (Turns == 1)
+        at = float2(at.y, extent.y - at.x);
+    else if (Turns == 2)
+        at = extent - at;
+    else
+        at = float2(extent.x - at.y, at.x);
+    float2 pos = origin + at;
+#else
     float2 pos = origin + (float2(x, y) + 0.5f) * extent / float2(TARGET_WIDTH, TARGET_HEIGHT);
-    // Apart, though the line above is the same sum for Turns == 0: folded into
-    // one, the compiler rounds differently and 1 value in 6000 changes. Hence [branch].
-    [branch] if (Turns != 0)
-    {
-        float2 upright = (Turns == 2) ? extent : extent.yx;
-        float2 at = (float2(x, y) + 0.5f) * upright / float2(TARGET_WIDTH, TARGET_HEIGHT);
-        if (Turns == 1)
-            at = float2(at.y, extent.y - at.x);
-        else if (Turns == 2)
-            at = extent - at;
-        else
-            at = float2(extent.x - at.y, at.x);
-        pos = origin + at;
-    }
+#endif
     // Clamp to the crop's outermost texel centres, so the filter never reaches
     // a texel outside the crop. Without this, upscaling a crop blends in the
     // row and column beyond its edge -- the sampler's own clamp only applies
@@ -456,7 +457,7 @@ float4 fetch(uint x, uint y)
     // resize with clamp-to-edge", which is what a crop means.
     pos = clamp(pos, origin + 0.5f, origin + extent - 0.5f);
     return Source.SampleLevel(LinearSampler, pos / float2(SrcWidth, SrcHeight), 0.0f);
-#else
+#elif TURNED == 1
     // In the upright picture first, so that a turned one is decimated exactly
     // like one that was turned before.
     uint2 upright = (Turns & 1) ? uint2(g_crop.h, g_crop.w) : uint2(g_crop.w, g_crop.h);
@@ -470,6 +471,10 @@ float4 fetch(uint x, uint y)
     else if (Turns == 3)
         at = uint2(g_crop.w - 1 - uy, ux);
     return Source.Load(int3(g_crop.x + at.x, g_crop.y + at.y, 0));
+#else
+    uint sx = g_crop.x + ((g_crop.w == TARGET_WIDTH ) ? x : (x * g_crop.w / TARGET_WIDTH ));
+    uint sy = g_crop.y + ((g_crop.h == TARGET_HEIGHT) ? y : (y * g_crop.h / TARGET_HEIGHT));
+    return Source.Load(int3(sx, sy, 0));
 #endif
 }
 
@@ -818,22 +823,46 @@ void CSMain(uint3 tid : SV_DispatchThreadID)
 #endif
 "#;
 
+fn pipeline(
+    device: &ID3D12Device,
+    root_signature: &ID3D12RootSignature,
+    bytecode: &ID3DBlob,
+) -> windows::core::Result<ID3D12PipelineState> {
+    unsafe {
+        let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
+            // Borrowed, as in `transition`: a clone into this ManuallyDrop was
+            // never released.
+            pRootSignature: std::mem::transmute_copy(root_signature),
+            CS: D3D12_SHADER_BYTECODE {
+                pShaderBytecode: bytecode.GetBufferPointer(),
+                BytecodeLength: bytecode.GetBufferSize(),
+            },
+            NodeMask: 0,
+            CachedPSO: D3D12_CACHED_PIPELINE_STATE::default(),
+            Flags: D3D12_PIPELINE_STATE_FLAG_NONE,
+        };
+        device.CreateComputePipelineState(&desc)
+    }
+}
+
 fn compile_variant(
     sampling: Sampling,
     output: OutputFormat,
     yuv: YuvOptions,
     letterbox: bool,
+    turned: bool,
 ) -> windows::core::Result<ID3DBlob> {
     // Prepending `#define`s rather than threading `D3D_SHADER_MACRO` through
     // FFI: same result, no CString lifetimes to get wrong.
     let source = format!(
         "#define SAMPLING {}\n#define OUTPUT {}\n#define MATRIX {}\n#define FULL_RANGE {}\n\
-         #define LETTERBOX {}\n{}",
+         #define LETTERBOX {}\n#define TURNED {}\n{}",
         if sampling == Sampling::Bilinear { 1 } else { 0 },
         output.define(),
         if yuv.matrix == Matrix::Bt601 { 1 } else { 0 },
         if yuv.full_range { 1 } else { 0 },
         if letterbox { 1 } else { 0 },
+        if turned { 1 } else { 0 },
         SHADER_BODY
     );
 
@@ -901,10 +930,10 @@ pub struct Converter12 {
     fence: ID3D12Fence,
     fence_value: std::cell::Cell<u64>,
     fence_event: HANDLE,
-    /// `fence` again, for another API to wait on; see `share_fence`.
-    shared_fence: std::cell::RefCell<Option<(ID3D12Fence, HANDLE)>>,
     root_signature: ID3D12RootSignature,
     pso: ID3D12PipelineState,
+    /// `pso` for a rotated display, built for the first frame that needs it.
+    turned_pso: std::cell::OnceCell<ID3D12PipelineState>,
     heap: ID3D12DescriptorHeap,
     output: ID3D12Resource,
     readback: ID3D12Resource,
@@ -1142,22 +1171,11 @@ impl Converter12 {
             device.CreateRootSignature(0, bytes)?
         };
 
-        let bytecode = compile_variant(sampling, format, yuv, pad.is_some())?;
-        let pso: ID3D12PipelineState = unsafe {
-            let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
-                // Borrowed, as in `transition`: a clone into this ManuallyDrop was
-                // never released.
-                pRootSignature: std::mem::transmute_copy(&root_signature),
-                CS: D3D12_SHADER_BYTECODE {
-                    pShaderBytecode: bytecode.GetBufferPointer(),
-                    BytecodeLength: bytecode.GetBufferSize(),
-                },
-                NodeMask: 0,
-                CachedPSO: D3D12_CACHED_PIPELINE_STATE::default(),
-                Flags: D3D12_PIPELINE_STATE_FLAG_NONE,
-            };
-            device.CreateComputePipelineState(&desc)?
-        };
+        let pso = pipeline(
+            &device,
+            &root_signature,
+            &compile_variant(sampling, format, yuv, pad.is_some(), false)?,
+        )?;
 
         let heap: ID3D12DescriptorHeap = unsafe {
             device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
@@ -1305,9 +1323,9 @@ impl Converter12 {
             fence_value: std::cell::Cell::new(0),
             texture_copy: std::cell::RefCell::new(None),
             fence_event,
-            shared_fence: std::cell::RefCell::new(None),
             root_signature,
             pso,
+            turned_pso: std::cell::OnceCell::new(),
             heap,
             output,
             readback,
@@ -1365,6 +1383,25 @@ impl Converter12 {
         Ok(())
     }
 
+    /// The kernel for a frame that needs `turns` quarter turns.
+    fn pipeline_for(&self, turns: u32) -> windows::core::Result<&ID3D12PipelineState> {
+        if turns == 0 {
+            return Ok(&self.pso);
+        }
+        if let Some(pso) = self.turned_pso.get() {
+            return Ok(pso);
+        }
+        let bytecode = compile_variant(
+            self.sampling,
+            self.format,
+            self.yuv,
+            self.pad.is_some(),
+            true,
+        )?;
+        let pso = pipeline(&self.device, &self.root_signature, &bytecode)?;
+        Ok(self.turned_pso.get_or_init(|| pso))
+    }
+
     fn wait_for_gpu(&self) -> windows::core::Result<()> {
         let value = self.signal()?;
         self.wait_until(value)
@@ -1374,51 +1411,8 @@ impl Converter12 {
     fn signal(&self) -> windows::core::Result<u64> {
         let value = self.fence_value.get() + 1;
         self.fence_value.set(value);
-        // First, so that whoever has waited for `fence` may release both.
-        if let Some((shared, _)) = self.shared_fence.borrow().as_ref() {
-            unsafe { self.queue.Signal(shared, value)? };
-        }
         unsafe { self.queue.Signal(&self.fence, value)? };
         Ok(value)
-    }
-
-    /// The handle of a fence that reaches `submitted()` when that work is done, so
-    /// that CUDA can wait for a conversion on the GPU. Made on the first call; a
-    /// converter that is never asked signals one fence, as before. Borrowed: closed
-    /// with the converter.
-    ///
-    /// For the experiment in `benchmarks/cuda_overlap.py` (ROADMAP 2.11). It goes
-    /// if that shows no gain.
-    pub fn share_fence(&self) -> windows::core::Result<HANDLE> {
-        if let Some((_, handle)) = self.shared_fence.borrow().as_ref() {
-            return Ok(*handle);
-        }
-        // Everything before is done, so the new fence starts where the old one is.
-        let submitted = self.fence_value.get();
-        self.wait_until(submitted)?;
-        let fence: ID3D12Fence = unsafe {
-            self.device
-                .CreateFence(submitted, D3D12_FENCE_FLAG_SHARED)?
-        };
-        let handle = unsafe {
-            self.device
-                .CreateSharedHandle(&fence, None, GENERIC_ALL, None)?
-        };
-        *self.shared_fence.borrow_mut() = Some((fence, handle));
-        Ok(handle)
-    }
-
-    /// The fence value of the newest work.
-    pub fn submitted(&self) -> u64 {
-        self.fence_value.get()
-    }
-
-    /// The value `share_fence`'s fence has reached, if there is one.
-    pub fn shared_fence_completed(&self) -> Option<u64> {
-        let shared = self.shared_fence.borrow();
-        shared
-            .as_ref()
-            .map(|(fence, _)| unsafe { fence.GetCompletedValue() })
     }
 
     fn wait_until(&self, value: u64) -> windows::core::Result<()> {
@@ -1491,9 +1485,6 @@ impl Converter12 {
     /// 2026-11-17 through Python: during `process` another Python thread made
     /// 36% of its idle progress, and an encoder thread's NVENC call went from
     /// 4.2 to 13.5 ms.
-    ///
-    /// Without `wait` there is no event, and the caller keeps the captured frame
-    /// until `unfinished` says that nothing is.
     #[allow(clippy::too_many_arguments)]
     pub fn process_deferred(
         &self,
@@ -1506,7 +1497,6 @@ impl Converter12 {
         turns: u32,
         regions: &[Crop],
         targets: &[Crop],
-        wait: bool,
     ) -> windows::core::Result<Option<HANDLE>> {
         self.submit_process(
             d3d11_texture,
@@ -1519,11 +1509,7 @@ impl Converter12 {
             regions,
             targets,
         )?;
-        if wait {
-            self.arm_gpu_wait()
-        } else {
-            self.signal().map(|_| None)
-        }
+        self.arm_gpu_wait()
     }
 
     /// Signal the queue, and return an event set when the GPU reaches the
@@ -1789,6 +1775,7 @@ impl Converter12 {
             self.regions.Unmap(0, None);
         }
         let count = regions.len() as u32;
+        let pso = self.pipeline_for(turns)?;
 
         match lease {
             Some(lease) => unsafe { self.queue.Wait(lease.fence(), lease.sequence())? },
@@ -1808,7 +1795,7 @@ impl Converter12 {
 
         unsafe {
             self.allocator.Reset()?;
-            self.list.Reset(&self.allocator, &self.pso)?;
+            self.list.Reset(&self.allocator, pso)?;
 
             // Several queues may be reading a leased texture at once, and none may
             // change its state under the others. For reading, it is promoted from
@@ -2254,11 +2241,6 @@ impl Drop for Converter12 {
                 let _ = CloseHandle(self.shared_output_handle);
             }
         }
-        if let Some((_, handle)) = self.shared_fence.borrow_mut().take() {
-            unsafe {
-                let _ = CloseHandle(handle);
-            }
-        }
         if !self.fence_event.is_invalid() {
             unsafe {
                 let _ = CloseHandle(self.fence_event);
@@ -2651,9 +2633,15 @@ mod tests {
                 for matrix in [Matrix::Bt709, Matrix::Bt601] {
                     for full_range in [false, true] {
                         let yuv = YuvOptions { matrix, full_range };
-                        for letterbox in [false, true] {
-                            if let Err(error) = compile_variant(sampling, format, yuv, letterbox) {
-                                panic!("{sampling:?} {format:?} {yuv:?} {letterbox}: {error}");
+                        for (letterbox, turned) in
+                            [(false, false), (false, true), (true, false), (true, true)]
+                        {
+                            if let Err(error) =
+                                compile_variant(sampling, format, yuv, letterbox, turned)
+                            {
+                                panic!(
+                                    "{sampling:?} {format:?} {yuv:?} {letterbox} {turned}: {error}"
+                                );
                             }
                         }
                     }

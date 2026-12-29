@@ -915,7 +915,7 @@ impl GpuConverter12 {
     /// layer decides from `Frame.color_space`.
     #[pyo3(signature = (
         texture_ptr, scale=PerColour::One(1.0), bias=PerColour::One(0.0), bgr=false, *, source_id=0, crop=None, regions=None,
-        tone_map=None, sdr_white=1.0, lease=None, wait=true, targets=None, rotation=0, held=false
+        tone_map=None, sdr_white=1.0, lease=None, wait=true, targets=None, rotation=0
     ))]
     #[allow(clippy::too_many_arguments)]
     fn process(
@@ -934,19 +934,15 @@ impl GpuConverter12 {
         wait: bool,
         targets: Option<Vec<(u32, u32, u32, u32)>>,
         rotation: u32,
-        held: bool,
     ) -> PyResult<()> {
         if !matches!(rotation, 0 | 90 | 180 | 270) {
             return Err(PyValueError::new_err(format!(
                 "rotation must be 0, 90, 180 or 270, got {rotation}"
             )));
         }
-        if lease.is_none() && !wait && !held {
+        if lease.is_none() && !wait {
             // Nothing would keep the captured surface as it is until then.
-            return Err(PyValueError::new_err(
-                "wait=False needs a lease, or held=True: the frame stays unreleased until \
-                 wait_submitted() returns",
-            ));
+            return Err(PyValueError::new_err("wait=False needs a lease"));
         }
         let _in_use = self.begin()?;
         // Work a call with wait=False left running, before taking the lock.
@@ -1031,7 +1027,6 @@ impl GpuConverter12 {
                             turns,
                             &rects,
                             &targets,
-                            wait,
                         )
                         .map_err(|e| PyRuntimeError::new_err(format!("D3D12 dispatch failed: {e}")))
                 })
@@ -1040,52 +1035,6 @@ impl GpuConverter12 {
         drop(inner);
         wait_detached(py, armed);
         Ok(())
-    }
-
-    /// Block until every conversion submitted so far is done.
-    fn wait_submitted(&self, py: Python<'_>) -> PyResult<()> {
-        let unfinished = self
-            .inner
-            .lock()
-            .map_err(|_| PyRuntimeError::new_err("converter lock poisoned"))?
-            .unfinished()
-            .map_err(|e| PyRuntimeError::new_err(format!("D3D12 fence failed: {e}")))?;
-        wait_detached(py, unfinished);
-        Ok(())
-    }
-
-    /// NT handle of a D3D12 fence for CUDA to wait on, made when first read. An
-    /// experiment (ROADMAP 2.11), not for applications. Borrowed: closed with the
-    /// converter.
-    #[getter]
-    fn shared_fence_handle(&self) -> PyResult<isize> {
-        let _in_use = self.begin()?;
-        self.inner
-            .lock()
-            .map_err(|_| PyRuntimeError::new_err("converter lock poisoned"))?
-            .share_fence()
-            .map(|handle| handle.0 as isize)
-            .map_err(|e| PyRuntimeError::new_err(format!("D3D12 shared fence failed: {e}")))
-    }
-
-    /// The value that fence reaches when the newest conversion is done.
-    #[getter]
-    fn shared_fence_submitted(&self) -> PyResult<u64> {
-        Ok(self
-            .inner
-            .lock()
-            .map_err(|_| PyRuntimeError::new_err("converter lock poisoned"))?
-            .submitted())
-    }
-
-    /// The value it has reached, or `None` if `shared_fence_handle` was never read.
-    #[getter]
-    fn shared_fence_completed(&self) -> PyResult<Option<u64>> {
-        Ok(self
-            .inner
-            .lock()
-            .map_err(|_| PyRuntimeError::new_err("converter lock poisoned"))?
-            .shared_fence_completed())
     }
 
     /// Raw output bytes. Interpret with the `dtype` and `shape` properties.

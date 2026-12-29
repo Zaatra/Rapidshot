@@ -126,8 +126,9 @@ pub struct Preprocessor {
 }
 
 // SAFETY: D3D11 devices, resources and views are free-threaded. The immediate
-// context is not, but releasing it is only a reference count, and `process` uses
-// it while the caller holds the captured frame, which keeps the camera off it.
+// context is not, but releasing it is only a reference count, and `new` and
+// `process` use it while the caller holds the captured frame, which keeps the
+// camera off it.
 unsafe impl Send for Preprocessor {}
 
 fn compile_shader() -> windows::core::Result<ID3DBlob> {
@@ -185,6 +186,10 @@ impl Preprocessor {
         out_height: u32,
     ) -> windows::core::Result<Self> {
         let context = unsafe { device.GetImmediateContext()? };
+        // Frees what a released one left. NVIDIA's driver keeps its buffers, 12 MB
+        // each at 1024x1024, until the next flush, and neither a dispatch nor a
+        // `Map` is one.
+        unsafe { context.Flush() };
 
         let bytecode = compile_shader()?;
         let shader = unsafe {
