@@ -1539,6 +1539,9 @@ From a shell, `rapidshot diagnose` prints the same report.
 For consumers that bind GPU resources directly, such as DirectML, ONNX Runtime
 or a custom CUDA kernel, the underlying handles are reachable:
 
+- [`rapidshot-ort`](ort/README.md), a package of its own, runs an ONNX model on a
+  converter's tensor through DirectML, on an Intel, AMD or NVIDIA GPU, without a copy
+  through the CPU. Not on PyPI yet.
 - `converter.output_resource_address`: the `ID3D12Resource` address, the
   vendor-neutral route for DirectML and ONNX Runtime. It is on the converter,
   not the tensor, and covers the whole buffer including every batch slot;

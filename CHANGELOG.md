@@ -54,6 +54,20 @@ Within 0.000002 of `(rgb / 255 - mean) / std` in `float32`. On an Intel GPU, 640
 FP16 took 0.373 ms from 1080p, against 0.359 without; from 4K 0.594 and 0.592. The
 resize is still bilinear, not the bicubic one of CLIP's own preprocessing.
 
+### Added — `rapidshot-ort`, ONNX models on any DirectX 12 GPU
+
+- **A package of its own, in [`ort/`](ort/README.md)**: `rapidshot_ort.Session(model,
+  converter)` makes an ONNX Runtime DirectML session whose input is the converter's
+  buffer, and `run(tensor)` returns NumPy arrays. RapidShot itself still does not
+  depend on ONNX Runtime. Not on PyPI yet.
+- **`benchmarks/ort_bridge.py`** compares it with reading the tensor back and with
+  preparing it on the CPU, for any model.
+
+On an Intel integrated GPU, with a very small model and a 640x640 FP16 tensor from
+1080p, a frame took 1.6-2.1 ms against 3.5-4.3 ms through a read-back, and 0.4 ms of
+CPU time against 3.5. The results equal those of a copy bit for bit. **Not tested:**
+NVIDIA, AMD, and a real detector.
+
 ### Fixed — tensors from rotated displays
 
 - **`GpuConverter` turns the picture of a display rotated by 90, 180 or 270 degrees**,

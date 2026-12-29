@@ -1144,7 +1144,7 @@ Remaining work:
 
   **The GIL was the gap between the Rust measurement and what Python sees.** `wait_shared_fence` originally held the interpreter for the whole wait, so the calling thread it "returned" could not run Python: measured 2026-08-22, a second thread made **zero progress across a 7 ms wait**. Now armed under the GIL and waited with it released, which cut the longest stall to ~1 ms and let the other thread tick 17–18 times in the same window. Only a raw event handle crosses into the detached closure — `py.detach` needs a `Send` closure and this type holds `Cell`/`RefCell`, so a reference to it cannot, and that constraint is what keeps the release provably sound instead of asserted.
 
-  **`transfer()` still holds the GIL** for its whole copy (~2.7 ms measured, 0 ticks from another thread). Its wait is buried between COM calls on interior-mutable state and cannot be released the same way without restructuring resource lifetimes. Documented rather than hidden; the async path is the answer for anyone who needs other Python threads to run. **It can also hang** (reproduced 2026-12-29): after `wait_for_consumer(n)`, `transfer()` waits for a signal that the consumer's Python thread cannot send. Use `transfer_async()` and `wait_shared_fence()` there.
+  **`transfer()` held the GIL too, and could hang; fixed 2026-12-29.** After `wait_for_consumer(n)` it waited for a signal that the consumer's Python thread could not send. So did the second `transfer_async()` in a row, `transfer_with_reference()`, both read-backs and the phase probe. The binding now waits for the last copy before it takes the lock, with the interpreter released, and the blocking calls submit as the async ones do and then wait the same way. The core's own blocking copies had no caller left and are gone. A test runs each call in a process of its own, because failing means hanging.
 
   **It pipelines to depth one, deliberately.** `Submitter::begin` resets the command allocator, and resetting one the GPU is still reading is corruption, so `transfer_async` waits for the *previous* submission before recording. Deeper pipelining needs multiple allocators and has not been measured to be worth it.
 
@@ -4220,8 +4220,10 @@ model, stays with the consumer.
 > than a level. An older extension does as before and warns. On Machine A's second
 > display, turned by 90, 180 and 270 degrees, `tests/test_letterbox_live.py` passes
 > with both capture APIs: tensors equal to `grab()`, boxes where Windows has the window.
-> Found on the way: `grab()` on a rotated display returns a plain array, as its
-> docstring allows, so `frame.release()` from the README's quick start fails there.
+> Found on the way, and fixed: `grab()` on a rotated display returned a plain array,
+> so `frame.release()` from the README's quick start failed there. So it did for a
+> `BGRA` region, and once every buffer was held. Those frames are now `OwnedFrame`,
+> an array with a `release()` that does nothing.
 
 > **Per-channel mean and std: built 2026-12-29.** `normalize="imagenet"` or
 > `"clip"`, or `mean=` and `std=`. The shader's one scale and bias became one per
@@ -4248,8 +4250,30 @@ model, stays with the consumer.
 >   next runs, as the camera's does with every grab. The release cannot force that:
 >   the context is not free-threaded.
 >
-> **Not run:** the CUDA side, which only a stand-in for the driver has checked. **Still
-> open:** the blocking `transfer()` hangs in the same situation as the release did (§ 6).
+> **Not run:** the CUDA side, which only a stand-in for the driver has checked.
+> The blocking `transfer()` hung as the release did; fixed the same day (§ 6).
+
+> **`rapidshot-ort`: rebuilt 2026-12-29, in `ort/`. Not published.**
+> `Session(model, converter)` and `run(tensor)`, in Python with `ctypes`. Its condition
+> in § 7.3a, stop if binding loses to an ordinary upload, is not met: on Machine A
+> 1.6-2.1 ms against 3.5-4.3, with a small FP16 model from 1080p
+> (`benchmarks/ort-bridge-machineA.json`). Settled on the way:
+>
+> - **It owns its session.** The `onnxruntime` package has ONNX Runtime built into its
+>   extension module, and the DLL beside it is a second copy that Python never loads.
+>   What is bound in one means nothing to the other, so § 7.3a's
+>   `tensor.run_ort(session)` cannot work.
+> - **Slot numbers come from a script**, not from counting by hand: every function used
+>   has the same place in the headers of 1.24.4, 1.30.0, 1.30.1 and 1.32.0. Each pointer
+>   must also lie inside the DLL (§ 8).
+> - **One ONNX Runtime package at a time.** Plain `onnxruntime` has no DirectML, 1.32.0
+>   included, and installed over one that has it leaves a mixture. Both are refused with
+>   what to install instead.
+> - **28 tests, no changing screen needed**, on 1.24.4 and 1.30.0. Of 11 mistakes
+>   planted in it, they caught all.
+>
+> **Open:** a real detector (YOLO), NVIDIA and AMD, a CI job, and publishing it, which
+> has to come after RapidShot 2.11, the oldest version it accepts.
 
 **The overlap item is an experiment because the nearest measurement went the
 other way.** On the hybrid laptop § 7.0's GPU-side semaphore wait bought no
@@ -4358,7 +4382,7 @@ comparison with readback, the adaptive idle wait and scroll tracking (§ 4), and
 Media Foundation as the encoder (§ 7.3a) were all in the proposals. None came
 with a measurement that contradicts the ones here.
 
-**Two loose ends that could lose work:**
+**Two loose ends that could lose work,** the second one tied up since:
 
 - **The RTX harness fixes are not in the pushed branch.**
   `docs/change-detection/rtx-4060-2.9.0.md` says the harness defects are fixed
@@ -4366,15 +4390,8 @@ with a measurement that contradicts the ones here.
   has no `capture_cost_probe.py` and no `preload_dlls()` call. **Push the fixes
   from the RTX laptop before deleting the branch or cleaning that machine**;
   2.12's measurements need them.
-- **The `rapidshot-ort` source was never committed, and has not been found.** A
-  0.1.0 existed on 2026-11-05. Development notes from that day record the
-  approach, and 1.47 ms p50 against 3.6-3.8 ms for reading back and uploading
-  again (640x640 FP16, a small convolutional model, Intel iGPU). No artifact
-  backs those figures here, so re-measure them with the rebuilt package. One
-  trap to keep: the `onnxruntime` Python package links ORT statically into its
-  extension module, so an allocation made through the `onnxruntime.dll` beside
-  it means nothing to a user's `InferenceSession`. The bridge has to own its
-  session, and § 7.3a's `run_ort(session)` sketch cannot work as drawn.
+- ~~**The `rapidshot-ort` source was never committed, and has not been found.**~~
+  Found 2026-12-29 in a development log, rebuilt and committed in `ort/` (§ 7.7).
 
 ### Priority order
 
@@ -4539,7 +4556,7 @@ Progress that exists and is worth keeping:
 - **Gotcha:** resolving `onnxruntime.dll` by name uses the DLL search path and can find an unrelated version (on Machine A, 1.17.1 rather than the package's 1.24.4). Struct layout is version-dependent, so this matters. Use `native.onnxruntime_dll_path()`.
 - **Never hardcode an unverified `OrtApi` offset.** If revisited: pin to a specific `ORT_API_VERSION` (the C API is append-only, so version N guarantees N's layout up to N) *and* validate at runtime that the pointer falls inside `onnxruntime.dll`'s address range.
 
-If demand appears: a separate `rapidshot-directml` package, or a Python-side `ctypes` binding — same fragility but patchable without a rebuild and auditable without a toolchain.
+The `ctypes` binding now exists, as a package of its own: `ort/`, § 7.7.
 
 ---
 
