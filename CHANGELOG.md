@@ -65,8 +65,9 @@ resize is still bilinear, not the bicubic one of CLIP's own preprocessing.
 
 With nearest sampling the result is byte for byte that of an unrotated display showing
 the same. It costs nothing measurable, and tensors from unrotated displays did not
-change by a bit (420 conversions). **Not run on a display that is really rotated**,
-only on rotated test pictures.
+change by a bit (420 conversions). Checked on a real display turned by 90, 180 and 270
+degrees, with both capture APIs, against `grab()` and against where Windows says a
+window is.
 
 ## [2.10.0] - 2026-12-29: Screen changes as a stream, with rapidshot-native 0.7.0
 

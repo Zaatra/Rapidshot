@@ -156,7 +156,8 @@ def test_a_tensor_is_what_grab_returns(window, backend, display):
     marked = window()
     marked.move(bounds[0] + 211, bounds[1] + 133)
     crop = 215, 137, 500, 320       # inside the window, with the mark off its middle
-    camera = rapidshot.create(source=rapidshot.Monitor(index), backend=backend, output_color="BGRA")
+    camera = rapidshot.create(source=rapidshot.Monitor(index), backend=backend, output_color="BGRA",
+                              pool_output=False)
     try:
         converter = None
         for _ in range(60):
@@ -164,8 +165,7 @@ def test_a_tensor_is_what_grab_returns(window, backend, display):
             image = camera.grab()
             if image is None:
                 continue
-            expected = np.array(image)[crop[1]:crop[3], crop[0]:crop[2]]
-            image.release()
+            expected = image[crop[1]:crop[3], crop[0]:crop[2]]
             marked.redraw()
             marked.redraw()         # back to the colour that grab() saw
             frame = camera.grab_frame()
