@@ -7,8 +7,9 @@
 
 **The Windows desktop, in Python, fresher than DXcam and mss on every PC we
 measured: a NumPy array when you want one, a model-ready GPU tensor when you
-don't, and only the tiles that actually changed, verified byte for byte and, new
-in 2.10, delivered as a stream, a callback or an `async for`. Python 3.9 to 3.15.**
+don't (letterboxed and normalized, with the model's boxes mapped back to the screen,
+new in 2.11), and only the tiles that actually changed, verified byte for byte and
+delivered as a stream, a callback or an `async for`. Python 3.9 to 3.15.**
 
 ```text
 Windows desktop ─┬─ native GPU frame → fused preprocessing → Torch / CuPy / DLPack
@@ -222,8 +223,10 @@ chroma left-sited, as H.264 and HEVC expect, 0.4.0 tone-maps HDR into NV12,
 0.5.0 adds NV12 written straight into a texture for a hardware encoder and
 stops `GpuConverter` blocking other Python threads while the GPU works,
 0.6.0 makes an idle poll of the optional native duplicator
-(`RAPIDSHOT_DUPLICATOR=native`) cheaper, and 0.7.0 has it name a locked PC or a
-sleeping display when capture is refused. With
+(`RAPIDSHOT_DUPLICATOR=native`) cheaper, 0.7.0 has it name a locked PC or a
+sleeping display when capture is refused, and 0.8.0 adds letterboxing, a mean and
+std per colour, upright tensors from rotated displays, and GPU objects that any
+thread may release. With
 an older extension, RapidShot names the version a feature needs instead of
 failing obscurely:
 
@@ -1386,7 +1389,7 @@ instead, so it can be tracked as a bug.
 ## Known limitations
 
 **Exact changed tiles: what the contract does and does not promise.** The
-feature is opt-in and still marked provisional in 2.10 — its evidence comes from one
+feature is opt-in and still marked provisional — its evidence comes from one
 Intel integrated GPU and one RTX 4060 laptop, and AMD capture is untested, so
 the API may still change before it is considered settled.
 
@@ -1541,7 +1544,7 @@ or a custom CUDA kernel, the underlying handles are reachable:
 
 - [`rapidshot-ort`](ort/README.md), a package of its own, runs an ONNX model on a
   converter's tensor through DirectML, on an Intel, AMD or NVIDIA GPU, without a copy
-  through the CPU. Not on PyPI yet.
+  through the CPU.
 - `converter.output_resource_address`: the `ID3D12Resource` address, the
   vendor-neutral route for DirectML and ONNX Runtime. It is on the converter,
   not the tensor, and covers the whole buffer including every batch slot;
@@ -1559,6 +1562,15 @@ worked, commented versions. You should not need any of this to use
 
 ## What's new
 
+- **2.11** (with rapidshot-native 0.8.0): **model-ready tensors.**
+  `GpuConverter(fit="letterbox")` keeps the shape and pads as Ultralytics does, and
+  `tensor.to_screen(boxes)` puts a model's boxes back on the desktop.
+  `normalize="imagenet"`, `"clip"` or your own `mean=` and `std=` are applied in the
+  same dispatch. Tensors from rotated displays are upright, any thread may use and
+  release a converter, and every `grab()` frame has a `release()`.
+  [`rapidshot-ort`](ort/README.md), a package of its own, runs ONNX models on the
+  tensor through DirectML. **Fixed:** a converter read with `to_cupy()` or
+  `to_torch()` never gave its CUDA memory back, in every release since 2.6.0.
 - **2.10** (with rapidshot-native 0.7.0): **screen changes as a stream.**
   `start(tiles=True)` streams exact changed tiles, and `camera.add_reader()`
   gives each consumer its own region, rate and change map from one capture.
@@ -1610,6 +1622,11 @@ worked, commented versions. You should not need any of this to use
 
 Every change, with the measurement behind it, is in
 [`CHANGELOG.md`](https://github.com/Zaatra/Rapidshot/blob/main/CHANGELOG.md).
+
+**Upgrading from 2.10:** no code needs to change unless you turned the tensors of a
+rotated display yourself: with `rapidshot-native` 0.8.0 they are upright already. The
+native floor is still `rapidshot-native >= 0.5.0`, so an installed older one stays
+until you run `pip install --upgrade rapidshot-native`.
 
 **Upgrading from 2.9:** no code needs to change, and the native floor is still
 `rapidshot-native >= 0.5.0`. While the display is asleep, the PC locked or the

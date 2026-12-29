@@ -10,8 +10,14 @@ This document is written to be read cold. It states where the project actually i
 
 **Current state.** Rapidshot captures the desktop via DXGI Desktop Duplication and can hand a frame to a GPU consumer as a **model-ready tensor that never touches the CPU** — `float16` or `float32`, NCHW or NHWC, produced by one fused dispatch and exported zero-copy to Torch, CuPy or DLPack (2.6). Since 2.7 it also captures single windows, and monitors through Windows.Graphics.Capture. Since 2.9 it can tell a consumer **exactly which 128x128 tiles changed**, verified byte for byte against a private history rather than trusted from the compositor's hint, and can stage only those tiles off the GPU (§ 7.4b). The CPU path for the same work costs ~8 ms per 1080p frame on a toolchain-free install. Core capture is pure Python; an *optional* Rust extension provides GPU interop **and byte-exact AVX2 conversion kernels** — with it, colour conversion drops to 0.26–0.36 ms and stops being the dominant CPU cost (§ 3, § 10).
 
-> **The current release is 2.10.0 with `rapidshot-native` 0.7.0
-> (2026-12-29).** 2.10 is § 7.7's "changes as a stream": exact changed tiles from
+> **The current release is 2.11.0 with `rapidshot-native` 0.8.0
+> (2026-12-29).** 2.11 is § 7.7's "model-ready tensors": letterboxing and
+> `to_screen()`, a mean and std per colour, rotated displays, GPU objects that any
+> thread may release, and `rapidshot-ort` as a package of its own. It ends a leak of
+> CUDA memory in every release since 2.6.0. AMD and displays with different scaling
+> are untested. **2.12 is next.**
+>
+> **2.10.0 (2026-12-29) with `rapidshot-native` 0.7.0.** 2.10 is § 7.7's "changes as a stream": exact changed tiles from
 > a running stream, several readers of one capture, `wait_for_change()`,
 > `on_change()`, `async for` and single windows, with capture that outlasts a
 > sleeping display. It contains the texture-release fix prepared as 2.9.1, which
@@ -4270,7 +4276,7 @@ model, stays with the consumer.
 > - **Intel's DirectML kernels move YOLO11n's boxes** by up to 1.4 tensor pixels where
 >   nothing was detected and 0.3 where something was, in plain onnxruntime as well.
 
-> **`rapidshot-ort`: rebuilt 2026-12-29, in `ort/`. Not published.**
+> **`rapidshot-ort`: rebuilt 2026-12-29, in `ort/`. Released by `release-ort.yml`.**
 > `Session(model, converter)` and `run(tensor)`, in Python with `ctypes`. Its condition
 > in § 7.3a, stop if binding loses to an ordinary upload, is not met: on Machine A
 > 1.6-2.1 ms against 3.5-4.3, with a small FP16 model from 1080p
@@ -4303,8 +4309,8 @@ model, stays with the consumer.
 > (`benchmarks/ort-bridge-rtx4060.json`). In hybrid mode it runs on the Intel GPU, 38 ms,
 > and reading back for the RTX is faster: 8 to 15 ms.
 >
-> **Open:** AMD, and publishing it, which
-> has to come after RapidShot 2.11, the oldest version it accepts.
+> **Open:** AMD. A release of it has to come after the oldest RapidShot it accepts,
+> 2.11, because its workflow installs that from PyPI.
 
 > **The overlap experiment: run 2026-12-29, and the answer is no.** Pixel age p50 in ms
 > on the RTX 4060 in NVIDIA-only mode, median of the passes

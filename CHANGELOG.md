@@ -10,6 +10,24 @@ each release can be traced back to the plan it implements.
 
 ## [Unreleased]
 
+## [2.11.0] - 2026-12-29: Model-ready tensors, with rapidshot-native 0.8.0
+
+A tensor from `GpuConverter` can now be exactly what a model was trained on:
+letterboxed, normalized per colour and upright on a rotated display. The boxes the
+model finds go back to the screen with one call. It also ends a leak of CUDA memory
+that every release since 2.6.0 has.
+
+The native floor stays at `rapidshot-native >= 0.5.0`; what needs 0.8.0 says so below,
+and `pip install --upgrade "rapidshot[native]" rapidshot-native` brings both. Three
+things differ for programs that do not use the new options:
+
+- With `rapidshot-native` 0.8.0, a tensor from a rotated display is upright. If you
+  turned it yourself, stop.
+- `normalize` with a text other than `"imagenet"` or `"clip"` is an error. It used to
+  count as `True`.
+- `grab()` returns an `OwnedFrame`, which is a NumPy array, in the few cases where it
+  returned a plain one.
+
 ### Added — letterboxing, and a model's boxes back on the screen
 
 - **`GpuConverter(..., fit="letterbox")`** keeps the shape of what it converts and
@@ -62,7 +80,7 @@ resize is still bilinear, not the bicubic one of CLIP's own preprocessing.
 - **A package of its own, in [`ort/`](ort/README.md)**: `rapidshot_ort.Session(model,
   converter)` makes an ONNX Runtime DirectML session whose input is the converter's
   buffer, and `run(tensor)` returns NumPy arrays. RapidShot itself still does not
-  depend on ONNX Runtime. Not on PyPI yet.
+  depend on ONNX Runtime. It has version numbers and releases of its own, from 0.1.0.
 - **`benchmarks/ort_bridge.py`** compares it with reading the tensor back and with
   preparing it on the CPU, for any model.
 - GitHub tests it on every change, with both ONNX Runtime packages it accepts, on
@@ -131,6 +149,14 @@ window is.
 - The error for one now says what is unusual about the window: hidden, part of another
   window, or a tool window, which Windows 11 captures and Windows Server 2025 seems not
   to. It used to be "invalid argument" only.
+
+### Changed — rapidshot-native 0.8.0
+
+- `GpuConverter12` letterboxes, takes a mean and std per colour, and turns the picture
+  of a rotated display, as above.
+- Any thread may use and release the GPU classes, and waiting for a copy lets other
+  Python threads run.
+- `GpuPreprocessor` gives back the memory of released ones on NVIDIA.
 
 ### Fixed — frames without `release()`
 
