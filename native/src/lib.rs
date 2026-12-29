@@ -1493,23 +1493,14 @@ impl CrossAdapterTransfer {
 
     /// Copy one frame across. Blocks until the source GPU has finished, so the
     /// frame is readable on the destination adapter when this returns.
+    ///
+    /// Submits as `transfer_async` does, and waits without the interpreter.
     #[pyo3(signature = (texture_ptr, source_id=0))]
-    fn transfer(&self, texture_ptr: usize, source_id: u64) -> PyResult<()> {
-        let inner = self.lock()?;
-        // NOTE: this holds the GIL for the whole copy (~6 ms at 2560x1600).
-        // The wait is buried between COM calls on interior-mutable state, so
-        // it cannot be released the way `wait_shared_fence` does without
-        // restructuring resource lifetimes. Use `transfer_async` +
-        // `wait_shared_fence` when other Python threads need to run.
-        {
-            unsafe {
-                with_texture(texture_ptr, |texture| {
-                    inner
-                        .transfer(texture, source_id)
-                        .map_err(|e| PyRuntimeError::new_err(format!("transfer failed: {e}")))
-                })
-            }
-        }
+    fn transfer(&self, py: Python<'_>, texture_ptr: usize, source_id: u64) -> PyResult<()> {
+        let value = self.submit(py, texture_ptr, "transfer", |inner, texture| {
+            inner.transfer_async(texture, source_id)
+        })?;
+        self.wait_shared_fence(py, value)
     }
 
     /// Transfer a frame and return a source-side copy of the same bytes, taken
@@ -1521,36 +1512,34 @@ impl CrossAdapterTransfer {
     /// CPU capture does not work either — Desktop Duplication reports only
     /// changed content, so consecutive frames differ by construction.
     #[pyo3(signature = (texture_ptr, source_id=0))]
-    fn transfer_with_reference(&self, texture_ptr: usize, source_id: u64) -> PyResult<Vec<u8>> {
-        let inner = self.lock()?;
-        unsafe {
-            with_texture(texture_ptr, |texture| {
-                inner
-                    .transfer_with_reference(texture, source_id)
-                    .map_err(|e| PyRuntimeError::new_err(format!("reference transfer failed: {e}")))
-            })
-        }
+    fn transfer_with_reference(
+        &self,
+        py: Python<'_>,
+        texture_ptr: usize,
+        source_id: u64,
+    ) -> PyResult<Vec<u8>> {
+        let value = self.transfer_async_with_reference(py, texture_ptr, source_id)?;
+        self.wait_shared_fence(py, value)?;
+        self.read_back_source(py)
     }
 
     /// Submit a diagnostic async transfer that writes the shared destination
     /// and a source-side reference from one frozen snapshot.
     #[pyo3(signature = (texture_ptr, source_id=0))]
-    fn transfer_async_with_reference(&self, texture_ptr: usize, source_id: u64) -> PyResult<u64> {
-        let inner = self.lock()?;
-        unsafe {
-            with_texture(texture_ptr, |texture| {
-                inner
-                    .transfer_async_with_reference(texture, source_id)
-                    .map_err(|e| {
-                        PyRuntimeError::new_err(format!("async reference transfer failed: {e}"))
-                    })
-            })
-        }
+    fn transfer_async_with_reference(
+        &self,
+        py: Python<'_>,
+        texture_ptr: usize,
+        source_id: u64,
+    ) -> PyResult<u64> {
+        self.submit(py, texture_ptr, "reference transfer", |inner, texture| {
+            inner.transfer_async_with_reference(texture, source_id)
+        })
     }
 
     /// Source-side bytes written by `transfer_async_with_reference`.
-    fn read_back_source(&self) -> PyResult<Vec<u8>> {
-        let inner = self.lock()?;
+    fn read_back_source(&self, py: Python<'_>) -> PyResult<Vec<u8>> {
+        let inner = self.settled(py)?;
         inner
             .read_back_source()
             .map_err(|e| PyRuntimeError::new_err(format!("source readback failed: {e}")))
@@ -1562,8 +1551,8 @@ impl CrossAdapterTransfer {
     /// `destination_resource_address` and never touches the CPU. Rows are
     /// `row_pitch` bytes apart, which is padded to D3D12's 256-byte alignment
     /// and so is not always `width * bytes_per_pixel`.
-    fn read_back_destination(&self) -> PyResult<Vec<u8>> {
-        let inner = self.lock()?;
+    fn read_back_destination(&self, py: Python<'_>) -> PyResult<Vec<u8>> {
+        let inner = self.settled(py)?;
         inner
             .read_back_destination()
             .map_err(|e| PyRuntimeError::new_err(format!("destination readback failed: {e}")))
@@ -1585,7 +1574,7 @@ impl CrossAdapterTransfer {
         use_cache: bool,
         source_id: u64,
     ) -> PyResult<Py<PyDict>> {
-        let inner = self.lock()?;
+        let inner = self.settled(py)?;
         let phases = unsafe {
             with_texture(frame_texture_ptr, |texture| {
                 inner
@@ -1652,20 +1641,10 @@ impl CrossAdapterTransfer {
     /// command allocator cannot be reset while the GPU is reading it. Pipelines
     /// to depth one.
     #[pyo3(signature = (texture_ptr, source_id=0))]
-    fn transfer_async(&self, texture_ptr: usize, source_id: u64) -> PyResult<u64> {
-        let inner = self.lock()?;
-        // Usually returns immediately; it waits for the *previous* submission
-        // before resetting the allocator, so on a saturated pipeline it can
-        // block with the GIL held. Same restructuring caveat as `transfer`.
-        {
-            unsafe {
-                with_texture(texture_ptr, |texture| {
-                    inner
-                        .transfer_async(texture, source_id)
-                        .map_err(|e| PyRuntimeError::new_err(format!("async transfer failed: {e}")))
-                })
-            }
-        }
+    fn transfer_async(&self, py: Python<'_>, texture_ptr: usize, source_id: u64) -> PyResult<u64> {
+        self.submit(py, texture_ptr, "async transfer", |inner, texture| {
+            inner.transfer_async(texture, source_id)
+        })
     }
 
     /// Block until the shared fence reaches `value`.
@@ -1685,17 +1664,10 @@ impl CrossAdapterTransfer {
                 .arm_shared_fence_wait(value)
                 .map_err(|e| PyRuntimeError::new_err(format!("fence wait failed: {e}")))?
         };
-        if let Some(raw) = event {
-            py.detach(|| unsafe {
-                let event = windows::Win32::Foundation::HANDLE(raw as *mut core::ffi::c_void);
-                let result = windows::Win32::System::Threading::WaitForSingleObject(
-                    event,
-                    windows::Win32::System::Threading::INFINITE,
-                );
-                let _ = windows::Win32::Foundation::CloseHandle(event);
-                result
-            });
-        }
+        wait_detached(
+            py,
+            event.map(|raw| windows::Win32::Foundation::HANDLE(raw as *mut _)),
+        );
         Ok(())
     }
 
@@ -1848,6 +1820,50 @@ impl CrossAdapterTransfer {
         self.inner
             .lock()
             .map_err(|_| PyRuntimeError::new_err("cross-adapter transfer lock poisoned"))
+    }
+
+    /// The core object, once its last copy has finished.
+    ///
+    /// Every call that touches what the copy uses has to wait for it. The core
+    /// does so itself, but with the interpreter held: a copy queued behind a
+    /// consumer that signals from another Python thread then never finishes
+    /// (reproduced 2026-12-29).
+    fn settled(
+        &self,
+        py: Python<'_>,
+    ) -> PyResult<std::sync::MutexGuard<'_, cross_adapter::CrossAdapterTransfer>> {
+        loop {
+            let inner = self.lock()?;
+            if inner.submission_quarantined() {
+                return Ok(inner); // which refuses the call
+            }
+            let event = inner
+                .arm_shared_fence_wait(inner.shared_fence_submitted())
+                .map_err(|e| PyRuntimeError::new_err(format!("fence wait failed: {e}")))?;
+            let Some(raw) = event else { return Ok(inner) };
+            drop(inner);
+            wait_detached(py, Some(windows::Win32::Foundation::HANDLE(raw as *mut _)));
+        }
+    }
+
+    /// Submit a copy and return its fence value.
+    fn submit(
+        &self,
+        py: Python<'_>,
+        texture_ptr: usize,
+        what: &str,
+        copy: impl FnOnce(
+            &cross_adapter::CrossAdapterTransfer,
+            &ID3D11Texture2D,
+        ) -> windows::core::Result<u64>,
+    ) -> PyResult<u64> {
+        let inner = self.settled(py)?;
+        unsafe {
+            with_texture(texture_ptr, |texture| {
+                copy(&inner, texture)
+                    .map_err(|e| PyRuntimeError::new_err(format!("{what} failed: {e}")))
+            })
+        }
     }
 }
 

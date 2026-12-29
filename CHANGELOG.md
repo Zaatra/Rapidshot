@@ -84,6 +84,23 @@ window is.
 - The CUDA mapping behind `to_cupy()` is undone on its own device whichever thread
   does it. **Checked against a stand-in for the CUDA driver only.**
 
+### Fixed — `CrossAdapterTransfer` could hang
+
+- **`transfer()`, and any call that waits for the last copy, now lets other Python
+  threads run.** A copy queued behind a consumer (`wait_for_consumer()`) that signals
+  from another Python thread never finished, because the wait kept that thread from
+  running. This also affected a second `transfer_async()`, `transfer_with_reference()`
+  and the two read-backs. Needs `rapidshot-native` 0.8.0.
+
+### Fixed — frames without `release()`
+
+- **Every frame of `grab()` has a `release()`.** On a rotated display, for a `BGRA`
+  region, and while every buffer was held, `grab()` returned a plain array, so the
+  README's own `frame.release()` raised `AttributeError`. It is now an `OwnedFrame`: a
+  NumPy array that is yours, with a `release()` that does nothing. The same goes for
+  `get_latest_frame_buffer()` and `get_next_frame_buffer()`. `pool_output=False` still
+  returns plain arrays.
+
 ## [2.10.0] - 2026-12-29: Screen changes as a stream, with rapidshot-native 0.7.0
 
 Exact changed tiles now come from a running stream, for any number of consumers,

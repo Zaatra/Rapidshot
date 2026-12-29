@@ -774,9 +774,27 @@ class CrossAdapterTransfer:
         """Copy one frame across.
 
         Blocks until the source GPU has finished, so the frame is readable from
-        the destination adapter when this returns.
+        the destination adapter when this returns. Other Python threads run
+        meanwhile, so the copy may be queued behind a consumer that signals
+        from one of them; see :meth:`wait_for_consumer`.
         """
-        self._inner.transfer(_texture_address(frame), _source_id(frame))
+        self._submit("transfer", frame)
+
+    def _submit(self, name: str, frame):
+        """Call the native method ``name`` with ``frame``."""
+        try:
+            return getattr(self._inner, name)(_texture_address(frame), _source_id(frame))
+        except Exception as exc:
+            # ExecuteCommandLists has no return value, so a later Signal failure
+            # can leave real GPU work with no completion marker. The native
+            # layer first tries a private fallback fence and checks for device
+            # removal. Only the remaining, genuinely untrackable case reports
+            # `submission_quarantined`.
+            if self.submission_quarantined:
+                quarantine = getattr(frame, "_quarantine_release", None)
+                if quarantine is not None:
+                    quarantine(str(exc))
+            raise
 
     def read_back_destination(self) -> bytes:
         """Read the frame back through the destination device.
@@ -796,8 +814,7 @@ class CrossAdapterTransfer:
         in a single command list, because the duplicated surface is live: copies
         submitted separately genuinely observe different pixels.
         """
-        return bytes(self._inner.transfer_with_reference(
-            _texture_address(frame), _source_id(frame)))
+        return bytes(self._submit("transfer_with_reference", frame))
 
     def transfer_async(self, frame) -> int:
         """Submit a transfer without blocking; returns the fence value to await.
@@ -844,24 +861,7 @@ class CrossAdapterTransfer:
             and :meth:`wait_for_consumer`. If it synchronises on the CPU
             between frames, you do not need them.
         """
-        try:
-            value = int(self._inner.transfer_async(
-                _texture_address(frame), _source_id(frame)))
-        except Exception as exc:
-            # ExecuteCommandLists has no return value, so a later Signal failure
-            # can leave real GPU work with no completion marker. The native
-            # layer first tries a private fallback fence and checks for device
-            # removal. Only the remaining, genuinely untrackable case reports
-            # `submission_quarantined`.
-            try:
-                quarantined = bool(self._inner.submission_quarantined)
-            except Exception:
-                quarantined = False
-            if quarantined:
-                quarantine = getattr(frame, "_quarantine_release", None)
-                if quarantine is not None:
-                    quarantine(str(exc))
-            raise
+        value = int(self._submit("transfer_async", frame))
         # Keep the captured surface acquired until this copy finishes.
         #
         # The duplicated surface is only valid between AcquireNextFrame and
@@ -899,15 +899,7 @@ class CrossAdapterTransfer:
         Verification only, and expensive: it adds a source-side readback that
         the normal path does not perform. Do not use it in a capture loop.
         """
-        try:
-            value = int(self._inner.transfer_async_with_reference(
-                _texture_address(frame), _source_id(frame)))
-        except Exception as exc:
-            if self.submission_quarantined:
-                quarantine = getattr(frame, "_quarantine_release", None)
-                if quarantine is not None:
-                    quarantine(str(exc))
-            raise
+        value = int(self._submit("transfer_async_with_reference", frame))
         # Same reasoning as `transfer_async`: the duplicated surface stays valid
         # only until ReleaseFrame, and this returns while the GPU is still
         # reading it. Without deferring, `with camera.grab_frame()` hands the

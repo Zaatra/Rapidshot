@@ -402,6 +402,9 @@ next capture. Reading it after release raises `BufferReleasedError` rather than
 returning stale pixels. To keep the data, use `frame.copy()` or
 `np.array(frame, copy=True)`.
 
+On a rotated display, and for a `BGRA` region, no reused buffer fits: you get an
+array of your own, whose `release()` does nothing. The same code handles both.
+
 Forgetting to release is never *corrupting*: the pool will not hand out a
 buffer someone is still reading. With a conversion (`RGB`, `BGR`, `RGBA`,
 `GRAY`) an exhausted pool falls back to allocating. `BGRA` converts nothing, so

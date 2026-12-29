@@ -264,6 +264,7 @@ def test_passed_around_between_threads(ext, make, refused):
 
 WAITS_FOR_ITS_CONSUMER = """
 import sys, threading, time
+call = sys.argv[1]
 from rapidshot import native
 ext = native.require()
 source = ext.TestTexture(64, 64, bytes(64 * 64 * 4), shared=True, keyed_mutex=False, unkeyed=True)
@@ -273,22 +274,36 @@ except RuntimeError as error:
     sys.exit(f"not on this machine: {error}")
 transfer.set_consumer_fence(consumer.shared_fence_handle)
 transfer.wait_for_consumer(1)
-transfer.transfer_async(source.pointer)
+if not call.startswith("transfer"):
+    transfer.transfer_async_with_reference(source.pointer)
 def signal():
     time.sleep(0.1)
     consumer.transfer_async(source.pointer)
 threading.Thread(target=signal).start()
-del transfer
-print("released")
+if call == "release":
+    del transfer
+elif call.startswith("read_back"):
+    getattr(transfer, call)()
+elif call == "probe_transfer_phases":
+    transfer.probe_transfer_phases(source.pointer, 1, True, 0)
+else:
+    getattr(transfer, call)(source.pointer)
+    if call == "transfer_async":        # the next one waits for this one
+        transfer.transfer_async(source.pointer)
+assert consumer.shared_fence_submitted == 1, "it did not wait"
+print("done")
 """
 
 
-def test_a_release_that_waits_for_the_gpu_lets_python_run(ext):
-    """Its last copy waits for a consumer that signals from another Python
-    thread. In a process of its own, because failing means hanging: the release
-    held the interpreter while it waited, so that thread never ran."""
-    done = subprocess.run([sys.executable, "-c", WAITS_FOR_ITS_CONSUMER], capture_output=True,
-                          text=True, timeout=30)
+@pytest.mark.parametrize("call", [
+    "release", "transfer", "transfer_with_reference", "transfer_async",
+    "read_back_source", "read_back_destination", "probe_transfer_phases"])
+def test_a_wait_for_the_gpu_lets_python_run(ext, call):
+    """The copy waits for a consumer that signals from another Python thread. In
+    a process of its own, because failing means hanging: these held the
+    interpreter while they waited, so that thread never ran."""
+    done = subprocess.run([sys.executable, "-c", WAITS_FOR_ITS_CONSUMER, call],
+                          capture_output=True, text=True, timeout=15)
     if "not on this machine" in done.stderr:
         pytest.skip(done.stderr.strip())
-    assert done.stdout.strip() == "released", done.stderr
+    assert done.stdout.strip() == "done", done.stderr
