@@ -100,6 +100,25 @@ _user32.IsWindow.restype = wintypes.BOOL
 _user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
 _user32.MonitorFromWindow.restype = wintypes.HMONITOR
 _MONITOR_DEFAULTTONEAREST = 2
+_user32.IsWindowVisible.argtypes = [wintypes.HWND]
+_user32.IsWindowVisible.restype = wintypes.BOOL
+_user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+_user32.GetWindowLongW.restype = wintypes.LONG
+_GWL_STYLE, _GWL_EXSTYLE = -16, -20
+_WS_CHILD, _WS_EX_TOOLWINDOW = 0x40000000, 0x80
+
+
+def _why_refused(hwnd: int) -> str:
+    """What about a window may have made Windows refuse to capture it: its error
+    is "invalid argument" whatever the reason."""
+    if _user32.GetWindowLongW(hwnd, _GWL_STYLE) & _WS_CHILD:
+        return "It is a part of another window; capture that one."
+    if not _user32.IsWindowVisible(hwnd):
+        return "It is hidden."
+    if _user32.GetWindowLongW(hwnd, _GWL_EXSTYLE) & _WS_EX_TOOLWINDOW:
+        return ("It is a tool window (WS_EX_TOOLWINDOW), which not every version of Windows "
+                "captures. Capture the part of the screen it is on instead, with Region.")
+    return ""
 _dwmapi = ctypes.WinDLL("dwmapi")
 _dwmapi.DwmGetWindowAttribute.argtypes = [
     wintypes.HWND, wintypes.DWORD, ctypes.POINTER(wintypes.RECT), wintypes.DWORD]
@@ -186,7 +205,12 @@ class WindowGeometry:
     def update_desc(self) -> None:
         if not _user32.IsWindow(self.hwnd):
             raise RapidShotSourceClosedError(f"Window 0x{self.hwnd:x} no longer exists.")
-        self._size = tuple(_require().wgc_item_size(window=self.hwnd))
+        try:
+            self._size = tuple(_require().wgc_item_size(window=self.hwnd))
+        except RuntimeError as error:
+            raise RuntimeError(
+                f"Windows refused to capture window 0x{self.hwnd:x}. "
+                f"{_why_refused(self.hwnd)} ({error})") from error
         if self._size[0] <= 0 or self._size[1] <= 0:
             raise RapidShotSourceClosedError(
                 f"Window 0x{self.hwnd:x} has no content to capture.")

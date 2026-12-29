@@ -26,6 +26,10 @@ pytestmark = pytest.mark.skipif(
     reason="native extension not built, or without letterboxing")
 
 MARK, OTHER = "#ff00ff", "#103010"
+GWL_EXSTYLE, WS_EX_TOOLWINDOW = -20, 0x80
+_user32 = ctypes.WinDLL("user32")
+_user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+_user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.LONG]
 
 
 def displays():
@@ -57,18 +61,27 @@ class MarkedWindow:
         self.top.attributes("-topmost", True)
         self.inner = tk.Frame(self.top, background=MARK, width=90, height=50)
         self.inner.place(x=61, y=37)
+        # What changes, at the lower edge. Not the background: captured a moment
+        # late, that is a picture in another colour.
+        self.strip = tk.Frame(self.top, background=OTHER)
+        self.strip.place(x=0, rely=1.0, relwidth=1.0, height=8, anchor="sw")
         self.shade = 0
+        self.bare = bare
 
     def move(self, x, y, width=300, height=200):
         self.top.geometry(f"{width}x{height}+{x}+{y}")
         for _ in range(5):
             self.top.update()
             time.sleep(0.02)
+        if self.bare:
+            # Tk makes these tool windows, which Windows Server 2025 seems not to capture.
+            style = _user32.GetWindowLongW(self.handle, GWL_EXSTYLE)
+            _user32.SetWindowLongW(self.handle, GWL_EXSTYLE, style & ~WS_EX_TOOLWINDOW)
 
     def redraw(self):
         """Something else changes, so that there is a new frame."""
         self.shade ^= 1
-        self.top.configure(background=("#103010", "#104010")[self.shade])
+        self.strip.configure(background=(OTHER, "#104010")[self.shade])
         self.top.update()
 
     @property
@@ -155,19 +168,18 @@ def test_a_tensor_is_what_grab_returns(window, backend, display):
     index, bounds = display
     marked = window()
     marked.move(bounds[0] + 211, bounds[1] + 133)
-    crop = 215, 137, 500, 320       # inside the window, with the mark off its middle
+    crop = 215, 137, 500, 320       # inside the window, above the strip, with the mark off its middle
     camera = rapidshot.create(source=rapidshot.Monitor(index), backend=backend, output_color="BGRA",
                               pool_output=False)
     try:
-        converter = None
+        converter, seen = None, "no frame came"
         for _ in range(60):
             marked.redraw()
             image = camera.grab()
             if image is None:
                 continue
             expected = image[crop[1]:crop[3], crop[0]:crop[2]]
-            marked.redraw()
-            marked.redraw()         # back to the colour that grab() saw
+            marked.redraw()         # for a new frame, the same inside the crop
             frame = camera.grab_frame()
             if frame is None:
                 continue
@@ -175,9 +187,12 @@ def test_a_tensor_is_what_grab_returns(window, backend, display):
                 converter = converter or rapidshot.GpuConverter(
                     frame, (crop[2] - crop[0], crop[3] - crop[1]), dtype="uint8", layout="nhwc", sampling="nearest")
                 got = converter.process(frame, crop=crop).numpy()[0]
-            if len(np.unique(expected.reshape(-1, 4), axis=0)) == 2 and np.array_equal(got[..., :3], expected[..., :3]):
+            colours = len(np.unique(expected.reshape(-1, 4), axis=0))
+            wrong = (got[..., :3] != expected[..., :3]).any(axis=2)
+            if colours == 2 and not wrong.any():
                 return
-        pytest.fail("never the same as grab()")
+            seen = f"{wrong.sum()} of {wrong.size} pixels differ, and grab() saw {colours} colours"
+        pytest.fail(f"never the same as grab(); last, {seen}")
     finally:
         camera.release()
 
@@ -221,6 +236,21 @@ def test_a_window_that_moves(window, bare):
                 check(camera, marked, convert, tolerance=1)
     finally:
         camera.release()
+
+
+@pytest.mark.skipif(not wgc.is_available(), reason="Windows.Graphics.Capture is not available")
+def test_a_refused_window_says_why(window):
+    marked = window()
+    marked.move(200, 200)
+    with pytest.raises(rapidshot.RapidshotError, match="part of another window"):
+        rapidshot.create(source=Window(marked.inner.winfo_id()))
+
+    style = _user32.GetWindowLongW(marked.handle, GWL_EXSTYLE)
+    _user32.SetWindowLongW(marked.handle, GWL_EXSTYLE, style | WS_EX_TOOLWINDOW)
+    try:        # Windows 11 captures it, Windows Server 2025 seems not to
+        rapidshot.create(source=Window(marked.handle)).release()
+    except rapidshot.RapidshotError as error:
+        assert "tool window" in str(error)
 
 
 @pytest.mark.skipif(not wgc.is_available(), reason="Windows.Graphics.Capture is not available")
