@@ -3806,6 +3806,70 @@ bundle = group.capture(target_time=qpc, tolerance_us=1500)
 > So regions cost 0.2-0.3 ms at the median; unlike whole-screen readers, each
 > has comparing of its own to do. **Not done:** `async`, full-screen 4K.
 >
+> **`wait_for_change()`: built 2026-12-28.** On a tile stream, with the frame to
+> compare with as a required argument. Settled on the way:
+>
+> - **`after` is a frame, not a time.** A frame settles by its pixels whether
+>   something changed before the call. It keeps its image until it is released,
+>   so it can be used with any region.
+> - **An interruption is not a change.** After a rebuild the pixels are compared,
+>   so a lock or a sign-in box in between does not end the wait.
+> - **"Now" is a poll that began after the call.** One that was under way may have
+>   looked before the last change.
+> - **A still screen needs a new duplication** if an earlier call had its last
+>   update. Without it a stream had no first image until something changed. The maps
+>   of one-shot calls go on across it.
+>
+> `tests/test_wait_for_change.py` compares random regions, moments, rebuilds and
+> rotations with a full scan. All 21 bugs planted to check it were caught. Live on
+> Machine B (NVIDIA only, 2560x1600), both duplicators, two runs of 25 rounds
+> each: a change made before the call was returned in 0.3-0.7 ms at the median
+> (8 ms at most), one made during it 8-12 ms after it was drawn (37 ms at most).
+> None of 480 changes was missed, and none of 240 waits on a part covered by a
+> still window ended early. The new duplication for a still screen took 40-48 ms.
+>
+> **Exact changes for single windows: built 2026-12-28, without the dirty
+> regions.** The plan was to use them where Windows offers them. Microsoft does
+> not document what they are relative to or what they leave out, so they were
+> measured first, with a native build that returned them raw (build 26300,
+> NVIDIA only). They are not a superset of what changed:
+>
+> | Source | Frames compared | With changed pixels outside the regions |
+> | --- | --- | --- |
+> | Tk window, drawing in it, read fast and slowly | 310 | 0 |
+> | The same, covered, minimised or resized | 587 | 0 |
+> | The same, being moved | 232 | **231**, all in the title bar |
+> | A whole display | 230 | **3** |
+>
+> So every image is compared in full, and no native release is needed. Cost of a
+> stream of exact tiles against `grab()`, CPU a frame: 4.4 against 2.4 ms at
+> 1482x1041, 6.2 against 4.3 ms at 2560x1528. Its maps on an animated Edge
+> window: 490 checked, none wrong.
+
+> **Recipes: built 2026-12-28.** `examples/read_changed_text.py` and
+> `examples/wait_until_it_appears.py`, run by `tests/test_recipes.py` against
+> the replay source.
+
+> **`async for` and `on_change(callback)`: built 2026-12-28.** Both are readers
+> underneath. Settled on the way:
+>
+> - **The event loop is woken by the capture thread**, once per wait, so a waiting
+>   task costs no thread and does not poll.
+> - **Each callback has its own thread.** One thread for all of them would let a
+>   slow one delay the others.
+> - **`policy="block"` is refused for callbacks.** It cannot be had together with
+>   "a slow callback never blocks capture".
+> - **A callback that raises is not retried for the same frame.** On a still
+>   screen that would be an endless loop.
+> - **A map is relative to the last call.** An update that changed nothing causes
+>   no call, so it must not become what the next map is relative to. The first
+>   version did that, and the random test found it.
+>
+> `tests/test_async_and_callbacks.py`: all 24 bugs planted to check it were
+> caught. Live on Machine B (NVIDIA only, 2560x1600), both duplicators, 120
+> changes each, with a third callback that took 0.5 s: none missed, no wrong map,
+> no call for a region that stayed still, and no thread left.
+>
 > **Memory accounting and a limit: built 2026-12-28.** `camera.memory_stats()`,
 > `reader.memory_stats()` and `start(tiles=True, max_memory_mb=...)`. On
 > Machine A with a busy 1080p screen and a reader that never reads: 257.1 MB
@@ -3906,6 +3970,30 @@ only when it must.
 > other GPU classes refuse these frames, since they order their reads through
 > the capture device's context, which a consumer's thread must not touch.
 > What to run on the NVIDIA laptop: [docs/NVIDIA_TESTS.md](docs/NVIDIA_TESTS.md).
+>
+> **Run there on 2026-12-28, in both MUX modes** (Machine B, 2560x1600 at 165 Hz,
+> driver 32.0.16.2140; Intel captures in hybrid). The 2.10 column has all of
+> 2.10's features, before they were merged. Suites with each duplicator:
+>
+> | | NVIDIA only | Hybrid |
+> | --- | --- | --- |
+> | 2.9.1, passed / skipped / failed | 2590 / 13 / 0 | 2585 / 18 / 0 |
+> | 2.10 | 3039 / 14 / 0 | 3034 / 19 / 0 |
+> | Bus frames in CUDA | Yes, its first run anywhere | Skips: CUDA is on the other GPU |
+> | 3 stalled consumers against `bus:1`, p95 of the age | inconclusive: the GPU changes its clock under light load | **-0.8%** (95% -4.1 to +6.7) over 36 pairs, limit 10% |
+> | `bus:1`, age of the tensor, p50 | 0.73 ms, of which the copy is about 0.19 | 3.8 ms, against 3.1 for `turn:1` |
+> | NVIDIA's Media Foundation encoder | **Activates.** 18.5 ms from screen to packet at 165 fps, against 28-30 ms for NVENC with a read-back | Refuses, as in November |
+> | 2.9.1's GPU memory after 20 WGC cameras | 24-56 MB, without forcing gc | 9 MB |
+>
+> So § 7.3a rejected Media Foundation for hybrid mode only.
+>
+> The 2.10 features on the real screen in hybrid, with each duplicator: 120
+> changes each through `async for`, `on_change()` and a window, none missed and no
+> wrong map; `wait_for_change()` 0.6-0.7 ms at the median for a change made before
+> the call and 6-7 ms for one during it, no false alarm; the dialog recipe 25 of 25.
+>
+> Still open: sleep, lock, unplugging and a mode change by hand, the 24-hour run,
+> and the HDR PC.
 
 **IPC is harder than it looks.** A Windows `HANDLE` cannot be put on a socket and
 used elsewhere — it needs `DuplicateHandle` or a named shared handle, plus

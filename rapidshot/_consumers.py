@@ -57,6 +57,7 @@ class _Snapshot(NamedTuple):
     updates: int            # screen updates up to here
     last: np.ndarray        # per tile, the step it last changed at
     before: np.ndarray      # and the time before that
+    origin: Tuple[int, int] = (0, 0)    # of the captured image on the screen
 
 
 def _tile_words(page, rect):
@@ -278,6 +279,21 @@ def _same_part(before, after, source, part) -> bool:
     return not (before != after).any()
 
 
+def _across_interruptions(base: _Snapshot, snapshot: _Snapshot) -> _Snapshot:
+    """``base``, made comparable with a snapshot from after capture was rebuilt.
+
+    What changed in between was not recorded, so every tile counts as one that
+    may have changed back, and its pixels decide. If the image has another size
+    or shows another part of the screen, it stays what cannot be compared.
+    """
+    if (base.epoch is snapshot.epoch
+            or (base.origin, base.changes.size) != (snapshot.origin, snapshot.changes.size)):
+        return base
+    # Before every step, but not the one right before the first.
+    return base._replace(epoch=snapshot.epoch, step=-1,
+                         updates=snapshot.updates - snapshot.changes.accumulated_frames)
+
+
 def _changes_between(base: Optional[_Snapshot], snapshot: _Snapshot, tight: bool = False,
                      view: Optional[RegionView] = None) -> ChangeSet:
     """The exact map of ``snapshot`` relative to ``base``, or a baseline."""
@@ -337,7 +353,7 @@ class ConsumerHistory:
         # Readers at the same frame get the same answer, worked out once.
         self._known: Dict[tuple, ChangeSet] = {}
 
-    def publish(self, frame: TiledFrame) -> _Snapshot:
+    def publish(self, frame: TiledFrame, origin: Tuple[int, int] = (0, 0)) -> _Snapshot:
         """Make a tiled frame the newest. It can be released afterwards."""
         pages, changes = frame._live_pages(), frame.changes
         if changes.frame_id is None:
@@ -361,7 +377,7 @@ class ConsumerHistory:
         else:
             epoch, rectangles = object(), _rectangles(*changes.size)
             last = before = np.full(len(rectangles), step, np.int64)
-        snapshot = _Snapshot(pages, changes, rectangles, epoch, step, updates, last, before)
+        snapshot = _Snapshot(pages, changes, rectangles, epoch, step, updates, last, before, origin)
         with self._lock:
             self.latest = snapshot
             self._known.clear()
@@ -436,7 +452,7 @@ class ChangeReader:
                 on_finish(taken)
 
         pages = snapshot.pages if view is None else view.pages(snapshot)
-        return TiledFrame(pages, changes, release_token=release_token, on_finish=finish)
+        return TiledFrame(pages, changes, release_token=release_token, on_finish=finish, snapshot=snapshot)
 
     def held(self) -> List[_Snapshot]:
         """What it keeps: the frame finished last and the one handed out."""

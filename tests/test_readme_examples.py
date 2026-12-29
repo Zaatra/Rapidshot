@@ -521,6 +521,69 @@ def test_several_consumers_block():
         camera.release()
 
 
+def test_wait_for_change_block():
+    """A frame of what is shown now, then what differs from it, or None."""
+    camera = _exact_camera()
+    try:
+        camera.start(tiles=True)
+        before = camera.wait_for_change(after=None, timeout=5)
+        assert before is not None, "on a still screen too"
+        dialog = camera.wait_for_change((0, 0, 600, 300), after=before, timeout=0.5)
+        if dialog is not None:
+            with dialog:
+                assert dialog.materialize().shape == (300, 600, 4)
+                assert dialog.changes.since == before.frame_id
+        before.release()
+    finally:
+        camera.release()
+
+
+def test_on_change_block():
+    """The first call has what the screen shows now, and close() ends it."""
+    import threading
+    camera, called, wrong = _exact_camera(), threading.Event(), []
+
+    def read_text(frame):
+        if len(frame.tiles) != len(frame.changes.rectangles) or not frame.tiles:
+            wrong.append(frame.changes)
+        called.set()
+    try:
+        camera.start(tiles=True)
+        text = camera.on_change(read_text, region=(0, 0, 600, 300), max_rate=5)
+        assert called.wait(5), "on a still screen too"
+        assert text.close() and text.closed and not wrong
+    finally:
+        camera.release()
+
+
+def test_asyncio_block():
+    """`share()` as printed, ended by `stop()`."""
+    import asyncio
+    camera, sent = _exact_camera(), []
+
+    async def send(rectangles, tiles):
+        sent.append(len(rectangles) == len(tiles) > 0)
+
+    async def share(camera, send):
+        with camera.add_reader(max_rate=30) as reader:
+            async for frame in reader:
+                with frame:
+                    await send(frame.changes.rectangles, frame.tiles)
+
+    async def main():
+        task = asyncio.ensure_future(share(camera, send))
+        while not sent:
+            await asyncio.sleep(0.01)
+        camera.stop()
+        await task
+    try:
+        camera.start(tiles=True)
+        asyncio.run(asyncio.wait_for(main(), 10))
+        assert all(sent)
+    finally:
+        camera.release()
+
+
 def test_exact_tiles_lease_raises_after_release():
     """The README promises `BufferReleasedError`, and the map staying readable."""
     camera = _exact_camera()

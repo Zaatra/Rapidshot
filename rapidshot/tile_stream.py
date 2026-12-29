@@ -9,19 +9,26 @@ from __future__ import annotations
 
 import time
 from collections import Counter, deque
-from threading import Condition, Lock
-from typing import Any, Deque, Optional, Tuple
+from threading import Condition, Lock, Thread, current_thread
+from typing import Any, AsyncIterator, Callable, Deque, List, Optional, Tuple
 from weakref import WeakSet
 
-from rapidshot._consumers import ChangeReader, ConsumerHistory, RegionView
+from rapidshot._consumers import (
+    ChangeReader, ConsumerHistory, RegionView, _across_interruptions, _changes_between,
+)
 from rapidshot.changes import (
     Rectangle, TiledFrame, _LeaseSlots, _page_sizes, _shared_bytes, _TiledHistory,
 )
+from rapidshot.util.errors import RapidShotError
+from rapidshot.util.logging import get_logger
 
-__all__ = ["TileReader"]
+logger = get_logger("tile_stream")
+
+__all__ = ["ChangeSubscription", "TileReader"]
 
 #: How long a reader waits for a frame, as for every stream.
 WAIT_S = 1.0
+_LOOP_TICK_S = time.get_clock_info("monotonic").resolution
 
 #: At most this many whole images are kept for reuse on a busy screen, whatever
 #: the readers could hold (32 MiB each at 4K).
@@ -32,6 +39,26 @@ def _clock() -> Tuple[int, float]:
     """Now, and how many milliseconds a count of that clock is."""
     from rapidshot import frame
     return frame._qpc_now(), 1000.0 / frame._qpc_freq()
+
+
+def _view_of(region: Rectangle, snapshot) -> Optional[RegionView]:
+    """How a region of the screen lies in a captured image, or None if it is not all in it."""
+    (x, y), (width, height) = snapshot.origin, snapshot.changes.size
+    left, top, right, bottom = region
+    left, top, right, bottom = left - x, top - y, right - x, bottom - y
+    if left < 0 or top < 0 or right > width or bottom > height:
+        return None
+    return RegionView((width, height), (left, top, right, bottom))
+
+
+def _not_on_screen(region: Rectangle, snapshot) -> str:
+    (x, y), (width, height) = snapshot.origin, snapshot.changes.size
+    return f"The region {region} is not on the captured screen, which is now {(x, y, x + width, y + height)}."
+
+
+def _settle(future) -> None:
+    if not future.done():
+        future.set_result(None)
 
 
 class _Captured:
@@ -47,6 +74,21 @@ class _Captured:
         self.confirmed_qpc = confirmed_qpc
         self.expired = False        # and counted as that
         self.handed_out = False     # and counted as consumed
+
+
+class _Arrivals(Condition):
+    """A condition that also wakes consumers that wait in an event loop."""
+
+    def __init__(self, lock):
+        super().__init__(lock)
+        self.wakers: List[Callable[[], None]] = []     # each is called once
+
+    def notify_all(self) -> None:
+        super().notify_all()
+        if self.wakers:
+            wakers, self.wakers = self.wakers, []
+            for wake in wakers:
+                wake()
 
 
 class _TileStream:
@@ -70,10 +112,16 @@ class _TileStream:
         self.closed = False
         #: Why the screen cannot be captured as tiles just now, or None.
         self.refused: Optional[str] = None
+        #: Why capture has ended for good, if it has. The stream is not closed by that.
+        self.failed: Optional[str] = None
         self.lock = Lock()
         self._published = ConsumerHistory()
-        self._origin = 0, 0     # of the captured image on the screen
         self._newest: Optional[_Captured] = None    # what the screen still shows
+        self._looked_qpc = 0    # when the poll began that is under way, or was the last
+        self._current_qpc = 0   # when the last one began that found the newest to be current
+        self.restarted = False  # duplication, to get the image of a still screen
+        # For wait_for_change(): there is another newest, or it was seen again.
+        self._delivered, self._confirmed = Condition(self.lock), Condition(self.lock)
         # Weak: a reader that was dropped without close() must not hold capture
         # back or keep frames.
         self._readers: "WeakSet[TileReader]" = WeakSet()
@@ -99,7 +147,7 @@ class _TileStream:
             if newest is not None:
                 # Windows sends nothing while the screen is still, so a late
                 # reader would otherwise wait for the next change to see it.
-                reader._put(newest.snapshot, self._origin, newest.pixels_qpc, newest.confirmed_qpc)
+                reader._put(newest.snapshot, newest.pixels_qpc, newest.confirmed_qpc)
         return reader
 
     def _least_bytes(self, readers: int) -> int:
@@ -124,11 +172,18 @@ class _TileStream:
             self._holders = holders
             self.history.expect_holders(holders)
 
+    def look(self) -> None:
+        """A poll begins. What it finds includes everything shown until now."""
+        self._looked_qpc, _ = _clock()
+
+    def lacks_an_image(self) -> bool:
+        """Whether there has been none yet. After an outage there is a new duplicator anyway."""
+        return self._published.latest is None and self.refused is None and not self.restarted
+
     def publish(self, frame: TiledFrame, region: Rectangle):
         """Make a frame the newest. ``region`` is the part of the screen it shows."""
-        self._origin = region[:2]
         self._image_bytes = frame.changes.size[0] * frame.changes.size[1] * 4
-        return self._published.publish(frame)
+        return self._published.publish(frame, region[:2])
 
     def deliver(self, snapshot, pixels_qpc: int, captured_qpc: int) -> None:
         """Queue a snapshot for every reader."""
@@ -136,8 +191,11 @@ class _TileStream:
             if self.closed:
                 return
             self._newest = _Captured(snapshot, None, pixels_qpc, captured_qpc)
+            self._current_qpc = self._looked_qpc
             for reader in self._readers:
-                reader._put(snapshot, self._origin, pixels_qpc, captured_qpc)
+                reader._put(snapshot, pixels_qpc, captured_qpc)
+            self._delivered.notify_all()
+            self._confirmed.notify_all()
 
     def confirm(self) -> None:
         """A poll found the screen unchanged: the newest frame is still current."""
@@ -145,8 +203,17 @@ class _TileStream:
         with self.lock:
             if self._newest is not None:
                 self._newest.confirmed_qpc = now
+                self._current_qpc = self._looked_qpc
+                self._confirmed.notify_all()
             for reader in self._readers:
                 reader._still(now)
+
+    def fail(self, reason: str) -> None:
+        """Capture ended, and not because it was stopped."""
+        with self.lock:
+            self.failed = reason
+            for arrival in (self._delivered, self._confirmed, *[reader._arrived for reader in self._readers]):
+                arrival.notify_all()
 
     def held_back(self) -> bool:
         """Whether a ``"block"`` reader has no room for another frame, or there
@@ -222,10 +289,68 @@ class _TileStream:
                     dropped = lost
         return dropped
 
+    # -- a consumer that waits once ----------------------------------------------
+
+    def wait_for_change(self, base, region: Optional[Rectangle], timeout: Optional[float],
+                        tight_rectangles: bool) -> Optional[TiledFrame]:
+        """See :meth:`ScreenCapture.wait_for_change <rapidshot.ScreenCapture.wait_for_change>`.
+
+        ``base`` is a snapshot, or None to be given what the screen shows now.
+        """
+        deadline = None if timeout is None else time.monotonic() + timeout
+        asked, _ = _clock()
+        news = self._confirmed if base is None else self._delivered
+        seen = view = view_for = outside = troubled_at = frame = None
+        release_slot = self.main._leases.take()
+        try:
+            while True:
+                with self.lock:
+                    while True:
+                        if self.closed:
+                            return None
+                        now, newest = time.monotonic(), self._newest
+                        late = deadline is not None and now >= deadline
+                        if (newest is not None and newest.snapshot is not seen
+                                and (base is not None or self._current_qpc >= asked)
+                                and not (late and seen is not None)):
+                            break
+                        # The clock decides, not whether news came: a busy
+                        # screen brings some all the time.
+                        trouble = self.refused or outside
+                        troubled_at = None if trouble is None else now if troubled_at is None else troubled_at
+                        if trouble is not None and (late or now - troubled_at >= WAIT_S):
+                            raise ValueError(trouble)
+                        if self.failed is not None:
+                            raise RapidShotError(self.failed)
+                        if late:
+                            return None
+                        # In steps, to notice what nobody announces, and Ctrl+C.
+                        news.wait(WAIT_S if deadline is None else min(WAIT_S, deadline - now))
+
+                seen = snapshot = newest.snapshot
+                if region is not None:
+                    if view_for != (snapshot.origin, snapshot.changes.size):
+                        view_for, view = (snapshot.origin, snapshot.changes.size), _view_of(region, snapshot)
+                        outside = None if view is not None else _not_on_screen(region, snapshot)
+                    if view is None:
+                        continue
+                changes = _changes_between(None if base is None else _across_interruptions(base, snapshot),
+                                           snapshot, tight_rectangles, view)
+                if not changes.indices:
+                    continue
+                pages = snapshot.pages if view is None else view.pages(snapshot)
+                frame = TiledFrame(pages, changes, release_token=release_slot, snapshot=snapshot)
+                return self.handed_out.note(self.main._leases.note(frame))
+        finally:
+            if frame is None:
+                release_slot()
+
     def close(self) -> None:
         with self.lock:
             self.closed = True
             self._newest = None
+            self._delivered.notify_all()
+            self._confirmed.notify_all()
             for reader in list(self._readers):
                 reader._shut()
             self._readers.clear()
@@ -244,6 +369,13 @@ class TileReader:
 
     A reader ends with :meth:`close`, with its ``with`` block, or with the
     stream's ``stop()``.
+
+    In a coroutine, iterate over it (see :meth:`frames`)::
+
+        with camera.add_reader(max_rate=10) as reader:
+            async for frame in reader:
+                with frame:
+                    await send(frame.changes.rectangles, frame.tiles)
     """
 
     def __init__(self, stream: _TileStream, changes: ChangeReader, *, policy: str, max_age_ms: Optional[float],
@@ -257,7 +389,7 @@ class TileReader:
         self._interval = 0.0 if max_rate is None else 1000.0 / max_rate / _clock()[1]
         self._leases = _LeaseSlots(stream.leases)
         # Everything below is read and written under the stream's lock.
-        self._arrived = Condition(stream.lock)
+        self._arrived = _Arrivals(stream.lock)
         self._queue: Deque[_Captured] = deque(maxlen=limit)
         self._next: Optional[_Captured] = None      # for the queue, once max_rate and its length allow
         self._showing: Optional[_Captured] = None   # the newest one, if the region still shows it
@@ -266,7 +398,7 @@ class TileReader:
         self._hand_out_at = 0.0     # and none is handed out, with "latest", or again
         self._looked_at = 0     # when the queue was last searched
         self._view: Optional[RegionView] = None
-        self._view_of: Any = None       # the epoch and origin that is for
+        self._view_for: Any = None      # the epoch and origin that is for
         self._outside: Optional[str] = None     # why the region cannot be shown
         self._closed = False
         self._counters = dict.fromkeys(("frames_consumed", "stale_frames_replaced", "consumer_drops",
@@ -275,8 +407,8 @@ class TileReader:
 
     # -- the capture side, under the stream's lock -----------------------------
 
-    def _put(self, snapshot, origin, pixels_qpc: int, captured_qpc: int) -> None:
-        view = self._view_on(snapshot, origin)
+    def _put(self, snapshot, pixels_qpc: int, captured_qpc: int) -> None:
+        view = self._view_on(snapshot)
         if self._outside is not None:
             self._showing = None
             self._counters["frames_unchanged"] += 1
@@ -353,21 +485,15 @@ class TileReader:
         self._changes = None
         self._arrived.notify_all()
 
-    def _view_on(self, snapshot, origin) -> Optional[RegionView]:
+    def _view_on(self, snapshot) -> Optional[RegionView]:
         """How this reader's region lies in the captured image."""
         if self._region is None:
             return None
-        if self._view_of != (snapshot.epoch, origin):
-            self._view_of = snapshot.epoch, origin
-            (x, y), (width, height) = origin, snapshot.changes.size
-            left, top, right, bottom = self._region
-            region = left - x, top - y, right - x, bottom - y
-            if region[0] >= 0 and region[1] >= 0 and region[2] <= width and region[3] <= height:
-                self._view, self._outside = RegionView((width, height), region), None
-            else:
-                self._view = None
-                self._outside = (f"The reader's region {self._region} is not on the captured screen, which is now "
-                                 f"{(x, y, x + width, y + height)}. It continues when it is again.")
+        if self._view_for != (snapshot.epoch, snapshot.origin):
+            self._view_for = snapshot.epoch, snapshot.origin
+            self._view = _view_of(self._region, snapshot)
+            self._outside = (None if self._view is not None
+                             else _not_on_screen(self._region, snapshot) + " The reader continues when it is again.")
         return self._view
 
     # -- the consumer ----------------------------------------------------------
@@ -483,30 +609,147 @@ class TileReader:
             while True:
                 changes = self._changes
                 captured = None if changes is None else self._wait(newest, deadline)
-                if captured is None:
+                if changes is None or captured is None:
                     refused = self._stream.refused or self._outside
                     if refused is not None and not self._closed:
                         raise ValueError(refused)
                     return None
-
-                def finished(_, captured=captured):
-                    with self._stream.lock:
-                        if self._unfinished is captured:
-                            self._unfinished = None
-
-                taken = changes.take(captured.snapshot, view=captured.view, tight_rectangles=tight_rectangles,
-                                     release_token=release_slot, on_finish=finished)
-                if captured.view is not None and taken.changes.reason == "identical":
-                    # Something changed beside the region, or in it and back.
-                    changes.give_up()
-                    self._handed_out(captured, unchanged=True)
-                    continue
-                self._handed_out(captured)
-                frame = self._stream.handed_out.note(self._leases.note(taken))
-                return frame
+                frame = self._frame_of(captured, changes, tight_rectangles, release_slot)
+                if frame is not None:
+                    return frame
         finally:
             if frame is None:
                 release_slot()
+
+    def _frame_of(self, captured: _Captured, changes: ChangeReader, tight_rectangles: bool,
+                  release_slot) -> Optional[TiledFrame]:
+        """What the consumer is given, or None if its region is the same after all."""
+        def finished(_):
+            with self._stream.lock:
+                if self._unfinished is captured:
+                    self._unfinished = None
+
+        taken = changes.take(captured.snapshot, view=captured.view, tight_rectangles=tight_rectangles,
+                             release_token=release_slot, on_finish=finished)
+        if captured.view is not None and taken.changes.reason == "identical":
+            # Something changed beside the region, or in it and back.
+            changes.give_up()
+            self._handed_out(captured, unchanged=True)
+            return None
+        self._handed_out(captured)
+        return self._stream.handed_out.note(self._leases.note(taken))
+
+    # -- a consumer in an event loop ---------------------------------------------
+
+    def frames(self, *, tight_rectangles: bool = False) -> "AsyncIterator[TiledFrame]":
+        """The frames for ``async for``, until the reader is closed or the stream
+        is stopped. ``async for frame in reader`` is the same without options.
+
+        They come in the order the policy means: the newest each time with
+        ``"latest"``, and every one that waits with the other two. Use each in a
+        ``with`` block, as with :meth:`get_latest_tiles`: one that was not
+        finished is offered again.
+
+        No thread is used. The capture thread wakes the event loop, and a task
+        that is cancelled leaves nothing behind but the reader, which the
+        ``with`` block around the loop closes. While the loop body awaits, the
+        reader's policy decides what happens to new frames, and capture goes on
+        unless that is ``"block"``.
+
+        The iteration raises ``ValueError`` if the screen cannot be captured as
+        BGRA8 SDR, or no longer has the region, for a second, and
+        ``RapidShotError`` when capture has failed for good.
+        """
+        return _AsyncFrames(self, tight_rectangles)
+
+    def __aiter__(self) -> "AsyncIterator[TiledFrame]":
+        return self.frames()
+
+    async def _next_frame(self, tight_rectangles: bool) -> TiledFrame:
+        import asyncio      # Costs too much to import for everybody
+        # Or a loop whose frames are always there would never let another task run.
+        await asyncio.sleep(0)
+        loop, newest = asyncio.get_running_loop(), self._policy == "latest"
+        troubled_at = frame = None
+        release_slot = self._leases.take()
+        try:
+            while True:
+                changes = self._changes
+                woken = loop.create_future()
+
+                def wake(woken=woken):      # On the capture thread
+                    try:
+                        loop.call_soon_threadsafe(_settle, woken)
+                    except RuntimeError:
+                        pass        # The loop was closed
+
+                with self._stream.lock:
+                    if self._closed or changes is None:
+                        raise StopAsyncIteration
+                    captured = self._pick(newest)
+                    if captured is None:
+                        if self._stream.failed is not None:
+                            raise RapidShotError(self._stream.failed)
+                        now, trouble = time.monotonic(), self._stream.refused or self._outside
+                        troubled_at = None if trouble is None else now if troubled_at is None else troubled_at
+                        if trouble is not None and now - troubled_at >= WAIT_S:
+                            raise ValueError(trouble)
+                        wait_s = self._until_allowed()
+                        self._arrived.wakers.append(wake)
+                if captured is not None:
+                    frame = self._frame_of(captured, changes, tight_rectangles, release_slot)
+                    if frame is not None:
+                        return frame
+                    continue
+                # The loop calls a timer up to one tick of its clock early.
+                timer = loop.call_later(wait_s + _LOOP_TICK_S, _settle, woken)
+                try:
+                    await woken
+                finally:
+                    timer.cancel()
+                    with self._stream.lock:
+                        if wake in self._arrived.wakers:
+                            self._arrived.wakers.remove(wake)
+        finally:
+            if frame is None:
+                release_slot()
+
+    # -- a consumer that is called -------------------------------------------------
+
+    def _call(self, callback: Callable[[TiledFrame], Any], tight_rectangles: bool) -> None:
+        """Call back with every frame that has a change, until the reader ends."""
+        refused = None
+        while not self._closed:
+            try:
+                frame = self._take(self._policy == "latest", tight_rectangles)
+            except ValueError as error:
+                if refused != str(error):       # Once, not every second
+                    refused = str(error)
+                    logger.error(f"on_change() waits: {refused}")
+                continue
+            if frame is None:
+                if self._stream.failed is not None:
+                    logger.error(f"on_change() ends. {self._stream.failed}")
+                    return
+                continue
+            refused, handled = None, False
+            try:
+                if frame.changes.indices and not self._closed:
+                    callback(frame)
+                    handled = True
+            except Exception:
+                logger.exception("The on_change() callback raised. The next change will include this one.")
+            finally:
+                if handled:
+                    frame.finish()
+                else:
+                    # An update without a difference is not finished either: a
+                    # map is relative to a frame that the callback was given.
+                    # Nor is either offered again. It would be the same, or most
+                    # likely fail again, for ever.
+                    with self._stream.lock:
+                        self._unfinished = None
+                frame.release()
 
     def _wait(self, newest: bool, deadline: float) -> Optional[_Captured]:
         """The next frame to hand out, or None if there was none in time."""
@@ -602,3 +845,79 @@ class TileReader:
         region = "" if self._region is None else f" region={self._region}"
         rate = "" if self._max_rate is None else f" max_rate={self._max_rate:g}"
         return f"<TileReader policy={self._policy!r}{region}{rate}{' closed' if self._closed else ''}>"
+
+
+class _AsyncFrames:
+    """What ``async for`` iterates over. It holds nothing that needs closing."""
+
+    def __init__(self, reader: TileReader, tight_rectangles: bool):
+        self._reader, self._tight = reader, tight_rectangles
+
+    def __aiter__(self) -> "_AsyncFrames":
+        return self
+
+    async def __anext__(self) -> TiledFrame:
+        return await self._reader._next_frame(self._tight)
+
+
+class ChangeSubscription:
+    """A callback that is called for each change, from
+    :meth:`ScreenCapture.on_change <rapidshot.ScreenCapture.on_change>`.
+
+    It ends with :meth:`close`, with its ``with`` block, or with the stream's
+    ``stop()``.
+    """
+
+    def __init__(self, reader: TileReader, callback: Callable[[TiledFrame], Any], tight_rectangles: bool):
+        self._reader = reader
+        self._thread = Thread(target=self._run, args=(callback, tight_rectangles), daemon=True,
+                              name="RapidShotOnChange")
+        self._thread.start()
+
+    def _run(self, callback, tight_rectangles) -> None:
+        try:
+            self._reader._call(callback, tight_rectangles)
+        finally:
+            self._reader.close()
+
+    @property
+    def closed(self) -> bool:
+        """True once it has ended. A callback that had begun may still be running."""
+        return self._reader.closed
+
+    @property
+    def region(self) -> Optional[Rectangle]:
+        """The part of the screen it is called for, or None for all of it."""
+        return self._reader.region
+
+    @property
+    def stream_stats(self) -> dict:
+        """As :attr:`TileReader.stream_stats`."""
+        return self._reader.stream_stats
+
+    def memory_stats(self) -> dict:
+        """As :meth:`TileReader.memory_stats`."""
+        return self._reader.memory_stats()
+
+    def close(self, timeout: Optional[float] = None) -> bool:
+        """End it, and wait for a callback that is running, ``timeout`` seconds
+        at most. No other one begins.
+
+        Returns:
+            True if none is running any more. False after the timeout, and when
+            called from the callback itself, which cannot wait for its own end.
+        """
+        self._reader.close()
+        if current_thread() is self._thread:
+            return False
+        self._thread.join(timeout)
+        return not self._thread.is_alive()
+
+    def __enter__(self) -> "ChangeSubscription":
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback) -> None:
+        self.close()
+
+    def __repr__(self) -> str:
+        return f"<ChangeSubscription {self._reader!r}>"

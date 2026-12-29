@@ -18,7 +18,7 @@ directly, as are `ChangedFrame`, `TiledFrame`, `ChangeSet` and
 
 ## Capture contract
 
-`camera.grab_with_changes(region=None, *, tight_rectangles=False) -> ChangedFrame | None` is an opt-in one-shot API for DXGI CPU BGRA8 SDR capture. The `region` argument follows `grab()`. An unsupported backend, GPU output, capture format, or active stream raises `ValueError`. A released camera raises `RuntimeError`. Each camera keeps its own history.
+`camera.grab_with_changes(region=None, *, tight_rectangles=False) -> ChangedFrame | None` is an opt-in one-shot API for CPU BGRA8 SDR capture. The `region` argument follows `grab()`. A GPU output, an unsupported capture format, or an active stream raises `ValueError`. A released camera raises `RuntimeError`. Each camera keeps its own history.
 
 | Outcome | Return value |
 | --- | --- |
@@ -39,7 +39,7 @@ Calls to `grab_with_changes()` on the same camera are serialized with capture an
 
 ## Tile snapshots and crops
 
-`camera.grab_tiles(region=None, *, tight_rectangles=False, audit_every=0)` returns a `TiledFrame` lease or `None`. It uses the same one-shot DXGI CPU BGRA8 SDR restrictions, region coordinates, and change reasons as `grab_with_changes()`. The two methods keep separate histories. Switching between them can retain two complete baselines and cause a full readback after a frame gap.
+`camera.grab_tiles(region=None, *, tight_rectangles=False, audit_every=0)` returns a `TiledFrame` lease or `None`. It uses the same one-shot CPU BGRA8 SDR restrictions, region coordinates, and change reasons as `grab_with_changes()`. The two methods keep separate histories. Switching between them can retain two complete baselines and cause a full readback after a frame gap.
 
 ```python
 frame = camera.grab_tiles(tight_rectangles=True, audit_every=120)
@@ -85,6 +85,38 @@ When most of the screen changes, `grab_tiles()` switches by itself to one whole-
 - `reader.memory_stats()` has `retained_bytes`, and `exclusive_bytes` for the part that closing the reader would free. `camera.memory_stats()` has the total and its parts, and works without a stream too.
 - `stop()` and `release()` close every reader. Waiting calls return `None` at once. `add_reader()` without a running tile stream raises `RuntimeError`.
 - One reader belongs to one thread at a time.
+
+**Waiting for one change.** `camera.wait_for_change(region=None, *, after, timeout=None, tight_rectangles=False)` returns the first `TiledFrame` whose region differs from the frame `after`, with a map relative to it (`since` is its id), or `None` after `timeout` seconds or `stop()`.
+
+- **`after` is required.** It is a frame that is not released yet, from this method or any reader of this camera's streams. The comparison is with that frame and not with the moment of the call, so a change made before the call is not missed. A frame of one region can be used to wait for another: it keeps the whole captured image until it is released.
+- `after=None` returns what the screen shows now, with every tile listed. It waits for a poll of the screen that began after the call, so everything shown before the call is in it.
+- Pixels decide. A change outside the region, one that was undone before capture looked, and an identical update do not end the wait.
+- An interruption is not a change either. After a rebuild, or in a stream started later, every pixel of the region is compared with `after`. A screen of another size cannot be compared, and is returned with `reason="reset"`.
+- It is not a reader: it takes no frames from the others and moves nobody's `since`. Its frames count against `pool_size_frames` together with those of the camera's own reader, `after` included.
+- It raises `ValueError` if for a second, or at the timeout, the screen is HDR or no longer has the region, and `RapidShotError` when capture has failed for good.
+
+**In an event loop.** `async for frame in reader`, or `reader.frames(tight_rectangles=True)`, gives the frames of a `TileReader` until it is closed or the stream stops: the newest each time with `"latest"`, and each one that waits with the other policies.
+
+- No thread is used. The capture thread wakes the event loop, and nothing polls while the region is still. A cancelled task gives its lease back at once, and the `with` block around the loop closes the reader.
+- Finish each frame, normally with a `with` block. One whose block was cancelled or raised is offered again.
+- Frames are compared in the event loop, as `get_latest_tiles()` does it in its thread. Other tasks get a turn between two frames even if one is always waiting.
+- It raises `ValueError` after a second in which the screen is HDR or no longer has the region, and `RapidShotError` when capture has failed for good.
+
+**A callback.** `camera.on_change(callback, *, region=None, max_rate=None, policy="latest", max_age_ms=None, max_buffer_len=None, tight_rectangles=False)` returns a `ChangeSubscription` with `close()`, `closed`, `stream_stats` and `memory_stats()`.
+
+- It is a reader with a thread of its own, so everything above about readers holds. Calls of one subscription never overlap.
+- The first call, and the first after an interruption, has every tile and `since=None`. Every other map is relative to the frame of the last call that did not raise. Screen updates without a difference cause no call.
+- A callback that raises is logged. It is not called again for the same frame, because that would most likely fail again and again on a still screen. Its changes are in the next map.
+- `policy="block"` raises `ValueError`, because a slow callback would then hold up capture for everyone.
+- `close(timeout=None)` waits for a call that is running, and returns whether it ended. No other call begins. From inside the callback it returns `False` at once. `stop()` ends subscriptions too, without waiting for running calls.
+
+**A single window.** Everything here also works with `create(source=Window(...))`, and with a display through `backend="wgc"`.
+
+- Every image is read and compared in full, and `fallback_reason` is `metadata_unavailable`. Windows 11 24H2 reports dirty regions for these too, but they are not complete: with a window being moved, 231 of 232 frames had changed pixels outside them, all in its title bar, and with a whole display 3 of 100 (build 26300). A map that trusted them would not be exact.
+- A resize is an interruption: the next map has every tile and the reason `reset`. A window that is closed ends capture: loops and `wait_for_change()` raise `rapidshot.util.errors.RapidShotError`, and subscriptions close. A minimised window has no new images.
+- `present_time_qpc` is when the image arrived from the compositor.
+
+**A stream's first image.** Windows delivers each screen update once. If an earlier `grab()` or stream already had the last one and nothing changes, the stream opens a new duplication, once, to get the whole image. That took about 40 ms on an RTX 4060 laptop.
 
 A stream keeps its own history, so `grab_tiles()` afterwards is still relative to the last frame `grab_tiles()` returned. Audits (`audit_every`) are for `grab_tiles()` only. On a busy screen every frame held is a whole image. Each reader holds what waits and the frame its changes are relative to, and readers at the same frame share it. The stream also keeps images for reuse, about as many as the readers can hold and at most eight.
 

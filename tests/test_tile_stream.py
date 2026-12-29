@@ -370,13 +370,6 @@ def test_what_cannot_be_streamed_as_tiles(replay, settings, options, message):  
     assert not camera.is_capturing
 
 
-def test_a_window_cannot_be_streamed_as_tiles(replay):  # noqa: F811
-    camera, _ = replay(Timeline())
-    camera._backend_name = "wgc"
-    with pytest.raises(ValueError, match="DXGI"):
-        camera.start(tiles=True)
-
-
 READERS = "get_latest_frame", "get_next_frame", "get_latest_frame_buffer", "get_next_frame_buffer"
 
 

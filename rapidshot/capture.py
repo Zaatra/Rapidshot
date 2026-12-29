@@ -9,13 +9,14 @@ import numpy as np
 import logging
 from rapidshot.util.logging import get_logger
 from rapidshot.memory_pool import (
+    BufferReleasedError,
     NumpyMemoryPool,
     CupyMemoryPool,
     PooledBuffer,
     PoolExhaustedError,
 )
 from rapidshot.changes import (
-    TILE_SIZE, ChangeAuditStats, ChangedFrame, TiledFrame, _ChangeHistory, _LeaseSlots, _merged_boxes,
+    TILE_SIZE, ChangeAuditStats, ChangedFrame, TiledFrame, _ChangeHistory, _LeaseSlots, _merged_boxes, _moved_to,
     _shared_bytes, _TiledHistory,
 )
 from rapidshot.util.errors import ( # Added for Phase 2
@@ -29,7 +30,7 @@ from rapidshot.util.errors import ( # Added for Phase 2
 )
 from rapidshot.identity import FrameId
 from rapidshot.recovery import CaptureGap, DuplicationLock
-from rapidshot.tile_stream import TileReader, _TileStream
+from rapidshot.tile_stream import ChangeSubscription, TileReader, _TileStream
 from rapidshot.util.desktop import describe_desktop_access
 from rapidshot.core.device import Device
 from rapidshot.core.output import Output
@@ -1096,8 +1097,8 @@ class ScreenCapture:
         self._ensure_no_live_frame(operation)
 
     def _require_exact_source(self):
-        if self._backend_name != "dxgi" or self.nvidia_gpu or self.output_color != "BGRA":
-            raise ValueError("Exact tiles require DXGI capture with CPU BGRA8 SDR output")
+        if self.nvidia_gpu or self.output_color != "BGRA":
+            raise ValueError("Exact tiles require CPU BGRA8 SDR output")
 
     def grab_tiles(
         self, region: Optional[Tuple[int, int, int, int]] = None, *,
@@ -2897,16 +2898,162 @@ class ScreenCapture:
             raise ValueError(f"max_rate must be a positive number of frames a second, got {max_rate!r}")
         if max_buffer_len is not None:
             _require_positive_int("max_buffer_len", max_buffer_len)
-        stream = self._tile_stream
-        if stream is None or stream.closed or not self.is_capturing:
-            raise RuntimeError("Readers need a running stream: call start(tiles=True) first.")
+        stream = self._running_tile_stream("add_reader()")
         if region is not None:
-            region = self._normalize_region(region)
-            left, top, right, bottom = self.region
-            if region[0] < left or region[1] < top or region[2] > right or region[3] > bottom:
-                raise ValueError(f"A reader's region must be inside the captured one, {self.region}; got {region}")
+            region = self._region_of_the_stream(region)
         return stream.add_reader(region=region, max_rate=max_rate, policy=policy, max_age_ms=None if max_age_ms is None else float(max_age_ms),
                                  limit=self._tile_queue_limit(policy, max_buffer_len))
+
+    def on_change(self, callback: Callable[[TiledFrame], Any], *, region: Optional[Tuple[int, int, int, int]] = None,
+                  max_rate: Optional[float] = None, policy: str = "latest", max_age_ms: Optional[float] = None,
+                  max_buffer_len: Optional[int] = None, tight_rectangles: bool = False) -> ChangeSubscription:
+        """
+        Call ``callback(frame)`` whenever the screen, or a region of it, changes.
+
+        Needs a running ``start(tiles=True)``, and ends with its ``stop()``. ::
+
+            def read(frame):
+                recognise(frame.changes.rectangles, frame.tiles)
+
+            camera.start(tiles=True)
+            text = camera.on_change(read, region=(0, 800, 600, 1080), max_rate=5)
+            ...
+            text.close()
+
+        **The first call is not a change:** it has what the screen shows now,
+        with every tile listed, and ``frame.changes.since`` is None. The same
+        goes for the first one after capture was interrupted.
+
+        Each subscription has its own thread, which makes one call at a time, and
+        its own :meth:`add_reader`. A slow callback therefore delays neither
+        capture nor other callbacks. With ``"latest"`` it is next called with the
+        newest frame, whose map covers everything since the last call.
+
+        The frame is released when the callback returns, so copy what is needed
+        longer. If the callback raises, that is logged and the subscription goes
+        on. It is not called again for that frame, but the map of the next one
+        includes its changes.
+
+        Args:
+            callback: Called with a :class:`~rapidshot.changes.TiledFrame`.
+            region, max_rate, max_age_ms, max_buffer_len: As for :meth:`add_reader`.
+            policy: ``"latest"``, or ``"drop_oldest"`` to be called for each frame
+                captured as long as no more than ``max_buffer_len`` wait. Not
+                ``"block"``, with which a slow callback would hold up capture. Use
+                :meth:`add_reader` for that.
+            tight_rectangles: As for :meth:`get_latest_tiles`.
+
+        Returns:
+            A :class:`~rapidshot.ChangeSubscription`, to close it.
+
+        Raises:
+            RuntimeError: If no ``start(tiles=True)`` stream is running.
+            ValueError: As :meth:`add_reader`, and for ``policy="block"``.
+        """
+        if not callable(callback):
+            raise TypeError(f"callback must be callable, got {type(callback).__name__}")
+        if policy == "block":
+            raise ValueError('policy="block" would let a slow callback hold up capture, for every reader. '
+                             "Use add_reader(policy=\"block\") if each frame is needed.")
+        reader = self.add_reader(region=region, max_rate=max_rate, policy=policy, max_age_ms=max_age_ms,
+                                 max_buffer_len=max_buffer_len)
+        return ChangeSubscription(reader, callback, tight_rectangles)
+
+    def wait_for_change(self, region: Optional[Tuple[int, int, int, int]] = None, *, after: Optional[TiledFrame],
+                        timeout: Optional[float] = None, tight_rectangles: bool = False) -> Optional[TiledFrame]:
+        """
+        Wait until the screen, or a region of it, differs from an earlier frame.
+
+        For scripts that act on the screen and then have to wait for the result,
+        instead of ``time.sleep()``. Needs a running ``start(tiles=True)``. ::
+
+            camera.start(tiles=True)
+            before = camera.wait_for_change(after=None)     # what it shows now
+            click_save()
+            dialog = camera.wait_for_change((600, 300, 1300, 800), after=before, timeout=5)
+            before.release()
+            if dialog is None:
+                raise TimeoutError("The dialog did not open")
+
+        ``after`` is what makes this reliable. The dialog may open before the
+        call does, and is then returned at once: the comparison is with that
+        frame, not with the moment of the call. It is exact, pixel by pixel, also
+        when capture was interrupted in between. Something that appeared and was
+        gone again before capture looked is not a difference.
+
+        Capture has to run for this to notice anything. If the camera's own
+        policy is ``"block"``, keep calling :meth:`get_latest_tiles` as well, or
+        a full queue holds capture back.
+
+        The first difference is returned, which can be the first step of an
+        animation. To go on waiting, call it again with the frame it returned.
+
+        Args:
+            region: The part of the screen to watch, ``(left, top, right,
+                bottom)`` inside the region captured. All of it by default.
+                What happens elsewhere does not end the wait.
+            after: The frame to compare with, from this method or from a reader
+                of a stream of this camera, and not released yet. It shows the
+                whole of what was captured, so ``region`` need not be the region
+                that frame is of. None means nothing was seen yet: what the
+                screen shows now is returned, with every tile listed.
+            timeout: Seconds to wait at most. None waits for as long as it takes,
+                and 0 only compares ``after`` with what capture has seen so far.
+            tight_rectangles: As for :meth:`get_latest_tiles`.
+
+        Returns:
+            The region as a :class:`~rapidshot.changes.TiledFrame`, whose map lists
+            the tiles that differ from ``after``. Release it, or use it in a
+            ``with`` block. None if nothing changed in time, or if the stream was
+            stopped. If the screen has another size than in ``after``, that counts
+            as a change of every tile, with the reason ``"reset"``.
+
+            It is independent of the readers: it does not take their frames, and
+            their next maps are not relative to it. It counts against
+            ``pool_size_frames`` together with the camera's own reader.
+
+        Raises:
+            RuntimeError: If no ``start(tiles=True)`` stream is running.
+            BufferReleasedError: If ``after`` was released already.
+            ValueError: If ``after`` is no frame of a stream of this camera, for
+                a region that is not inside the captured one, or if the screen
+                cannot be captured as BGRA8 SDR or no longer has the region.
+            PoolExhaustedError: If ``pool_size_frames`` tiled frames are out and
+                not released.
+            RapidShotError: If capture failed for good meanwhile.
+        """
+        if timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
+                                    or not 0 <= timeout < float("inf")):
+            raise ValueError(f"timeout must be a number of seconds, or None to wait forever; got {timeout!r}")
+        base = None
+        if after is not None:
+            if not isinstance(after, TiledFrame):
+                raise TypeError(f"after must be a TiledFrame or None, got {type(after).__name__}")
+            base = after._snapshot      # Before asking: another thread may release it
+            if after.released:
+                raise BufferReleasedError(
+                    "The frame given as `after` has been released, so there is nothing left to compare the screen "
+                    "with. Release it after wait_for_change(), not before.")
+            if base is None or after.frame_id.camera != self._camera_id:
+                raise ValueError("after must be a frame of a start(tiles=True) stream of this camera.")
+        stream = self._running_tile_stream("wait_for_change()")
+        if region is not None:
+            region = self._region_of_the_stream(region)
+        return stream.wait_for_change(base, region, timeout, tight_rectangles)
+
+    def _running_tile_stream(self, what: str) -> _TileStream:
+        stream = self._tile_stream
+        if stream is None or stream.closed or not self.is_capturing:
+            raise RuntimeError(f"{what} needs a running stream: call start(tiles=True) first.")
+        return stream
+
+    def _region_of_the_stream(self, region) -> Tuple[int, int, int, int]:
+        """A region for a consumer of the stream, which can only be a part of what is captured."""
+        region = self._normalize_region(region)
+        left, top, right, bottom = self.region
+        if region[0] < left or region[1] < top or region[2] > right or region[3] > bottom:
+            raise ValueError(f"The region must be inside the captured one, {self.region}; got {region}")
+        return region
 
     def stop(self):
         """
@@ -3544,6 +3691,8 @@ class ScreenCapture:
                 if tile_stream is not None:
                     if self._last_grab_unchanged:   # As below, for whichever reader has a limit
                         tile_stream.confirm()
+                        if tile_stream.lacks_an_image():
+                            self._show_the_still_screen(tile_stream)
                     continue
 
                 if (grab_result is None and self._max_age_ms is not None
@@ -3660,7 +3809,9 @@ class ScreenCapture:
         
         if capture_error is not None or self._capture_permanently_failed:
             logger.error(f"Capture thread terminated. Error: {capture_error}. Permanent failure: {self._capture_permanently_failed}. Last message: {self._last_capture_error_message}")
-            
+            if tile_stream is not None:
+                tile_stream.fail(f"Capture has failed for good: {self._last_capture_error_message}")
+
         capture_duration = time.perf_counter() - self._capture_start_time
         if capture_duration > 0 and self._frame_count > 0: 
             actual_fps = self._frame_count / capture_duration
@@ -3668,10 +3819,37 @@ class ScreenCapture:
         else:
             logger.info(f"ScreenCapture continuous mode stopped. No frames captured or capture time was zero.")
 
+    def _show_the_still_screen(self, stream: _TileStream) -> None:
+        """Get the stream its first image although nothing changes.
+
+        Windows delivers each update once. If an earlier grab() or stream had
+        the last one, a still screen would stay unknown until it changes. A new
+        duplication starts with the whole image.
+        """
+        with self._dup_lock():
+            if not _int_attr(self._duplicator, "frame_serial"):
+                return      # It has not delivered its first image yet, and will
+            stream.restarted, device, old = True, self._device, self._duplicator
+            old.release()
+            try:
+                self._duplicator = self._build_duplicator()
+                failure = None if self._device is device else "another adapter duplicates the display now"
+            except RapidShotError as error:
+                failure = str(error)
+            if failure is not None:     # Then everything is built again, with the usual retries
+                logger.warning(f"Could not restart duplication for the first image of a stream: {failure}")
+                self._note_recovery_needed("no image of a still screen")
+                return
+            # What grab_tiles() and grab_with_changes() return after the stream
+            # is still relative to what they returned before it.
+            for history in (self._tile_history, self._change_history):
+                _moved_to(history, getattr(old, "instance_id", None), getattr(self._duplicator, "instance_id", None))
+
     def _grab_for_tile_stream(self, stream: _TileStream):
         """The next tile snapshot and its id, or ``(None, None)``."""
         stream.prepare()
         with self._dup_lock():
+            stream.look()
             try:
                 frame = self._grab_tiled_locked(stream.history, lease=False)
             except _TileCaptureValueError as error:

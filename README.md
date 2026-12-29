@@ -182,6 +182,9 @@ Clone if you need one to outlive the next frame.
 | Only the changed tiles' pixels | `camera.grab_tiles()` | Yes | No |
 | The same, from a running stream | `camera.start(tiles=True)` | Yes | No |
 | Several consumers of one capture | `camera.add_reader()` on that stream | Yes | No |
+| Wait for the screen to change, instead of `sleep()` | `camera.wait_for_change()` on that stream | Yes | No |
+| Be called when the screen changes | `camera.on_change(callback)` on that stream | Yes | No |
+| The same in `asyncio` | `async for frame in camera.add_reader()` | Yes | No |
 | Remote desktop, screen sharing | `camera.grab_tiles()`; for long video, `grab_frame()` and a GPU encoder | Either | For the encoder path |
 | One window | `create(source=Window.find(...))` | Either | **Yes** (WGC) |
 | Which backend, measured | `rapidshot.plan(calibrate=True)` | -- | No |
@@ -409,7 +412,7 @@ Prefer plain arrays? `rapidshot.create(pool_output=False)`.
 ### Exact changed tiles
 
 Opt-in, new in 2.9, and the one thing here that no other Windows capture
-library we checked offers at all. Two methods, both DXGI CPU BGRA8 SDR, both
+library we checked offers at all. Two methods, both CPU BGRA8 SDR, both
 keeping a **private byte-for-byte history** so the change map is verified
 rather than trusted:
 
@@ -553,6 +556,79 @@ tight, the oldest waiting frames of `"drop_oldest"` readers go, and for a
 why, on any camera, and `reader.memory_stats()` how much of it one reader is
 responsible for. With 257 MB kept, that was within 6 MB of what Windows counted
 for the process.
+
+**`camera.wait_for_change()` replaces `time.sleep()` in a script** that acts on
+the screen and then needs the result:
+
+```python
+import rapidshot
+
+camera = rapidshot.create(output_color="BGRA")
+camera.start(tiles=True)
+
+before = camera.wait_for_change(after=None)          # what the screen shows now
+click_save()
+dialog = camera.wait_for_change((600, 300, 1300, 800), after=before, timeout=5)
+before.release()
+
+if dialog is None:
+    print("Nothing changed there within 5 seconds")
+else:
+    with dialog:
+        read(dialog.materialize())
+```
+
+It returns as soon as that region differs from the `before` frame, so a dialog
+that opened before the call is found at once, and changes elsewhere on the screen
+do not end the wait. Neither does the PC being locked in between, unless the
+region looks different afterwards. It returns the *first* difference, which can
+be the start of an animation: call it again with the frame it returned to go on
+waiting.
+
+**`camera.on_change(callback)` calls you instead.** Each callback has its own
+thread, so a slow one holds up neither capture nor the others: it is next called
+with the newest frame, whose map covers everything since its last call.
+
+```python
+import rapidshot
+
+camera = rapidshot.create(output_color="BGRA")
+camera.start(tiles=True)
+
+def read_text(frame):                    # released when this returns
+    recognise(frame.changes.rectangles, frame.tiles)
+
+text = camera.on_change(read_text, region=(0, 0, 600, 300), max_rate=5)
+...
+text.close()                             # waits for a call that is running
+```
+
+The first call has what the screen shows now, with every tile listed. If the
+callback raises, that is logged, and the next call includes the changes it
+missed.
+
+**In `asyncio`, iterate over a reader.** This uses no extra thread, and a task
+that is cancelled leaves nothing behind.
+
+```python
+import asyncio
+import rapidshot
+
+async def share(camera, send):
+    with camera.add_reader(max_rate=30) as reader:
+        async for frame in reader:                    # until stop()
+            with frame:
+                await send(frame.changes.rectangles, frame.tiles)
+```
+
+**It works for a single window too**, covered or not:
+`rapidshot.create(source=Window.find("Notepad"), output_color="BGRA")`. Every
+image of a window is read and compared whole, because the changed areas Windows
+reports for windows leave some changes out. That took about 2 ms of CPU a frame
+more than `grab()` at 1482x1041 and at 2560x1528 (RTX 4060 laptop).
+
+Two complete examples: `examples/read_changed_text.py` runs OCR only on the
+fields that changed, and `examples/wait_until_it_appears.py` waits for a dialog.
 
 **It adapts to the screen.** While little changes, `grab_tiles()` works tile by
 tile. When most of the screen changes, as in a game or full-screen video, it
@@ -1276,9 +1352,8 @@ the API may still change before it is considered settled.
   half-drawn screen, it must settle frames itself; a two-acquisition
   confirmation rule was measured and delivered 0 of 128 states at 100/s, which
   is why none ships.
-- **DXGI only, CPU BGRA8, SDR.** A GPU output, another colour mode, the WGC
-  backend or an HDR surface raises `ValueError`. So do the two one-shot methods
-  while a stream runs. The two methods and a `start(tiles=True)` stream each
+- **CPU BGRA8, SDR.** A GPU output, another colour mode or an HDR surface raises
+  `ValueError`. So do the two one-shot methods while a stream runs. The two methods and a `start(tiles=True)` stream each
   keep their own history.
 - **It costs a frame of memory** — 7.91 MiB of private history at 1080p,
   31.64 MiB at 4K — and `tight_rectangles=True` spends extra CPU finding which
@@ -1398,8 +1473,9 @@ From a shell, `rapidshot diagnose` prints the same report.
 | `None` forever in `BGRA` | Pool exhausted: release your frames, or raise `pool_size_frames`. |
 | `PoolExhaustedError` from `grab_tiles()` | Tiled snapshot slots are all leased: release a `TiledFrame`, or raise `pool_size_frames`. |
 | `BufferReleasedError` | A lease was read after `release()`. Copy with `pixels.copy()` or `materialize(rect)` before releasing. |
-| `ValueError` from `grab_with_changes()` / `grab_tiles()` | They are DXGI, CPU, BGRA8, SDR, one-shot only, and refuse an active `start()` stream. For a stream use `start(tiles=True)`. |
+| `ValueError` from `grab_with_changes()` / `grab_tiles()` | They are CPU, BGRA8, SDR, one-shot only, and refuse an active `start()` stream. For a stream use `start(tiles=True)`. |
 | The same tiles come back from `get_latest_tiles()` | The frame was released but not finished. Use `with`, or call `frame.finish()`. |
+| `wait_for_change()` never returns | Nothing changed in the region, and no `timeout` was given. Or `start(policy="block")` holds capture back because `get_latest_tiles()` is not called. |
 | `AttributeError` on `GpuConverter` | Native extension older than 0.2.0. Upgrade it. |
 | `CrossAdapterRequired` | Capture is on the iGPU and CUDA is on the dGPU: the hybrid case. |
 | `DXGI_ERROR_UNSUPPORTED` on every adapter of a laptop | Python is running on the discrete GPU of a muxless laptop; the error names the setting. See [Hybrid GPU laptops](#hybrid-gpu-laptops). |

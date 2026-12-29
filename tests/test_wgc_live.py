@@ -357,3 +357,88 @@ def test_a_slow_consumer_still_gets_the_current_frame(painted_window, tk_root):
         assert np.abs(centre.astype(int) - (255, 255, 0)).max() <= 2, centre    # BGR of #00ffff
     finally:
         camera.release()
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_exact_tiles_of_a_window(painted_window, tk_root, streaming):
+    """Each map against a full comparison of the images, through a resize."""
+    window, hwnd = painted_window
+    camera = rapidshot.create(source=Window(hwnd), output_color="BGRA")
+    last, reasons = None, []
+
+    def handled(colour, tries=200):
+        """Take frames until the window is seen in a colour."""
+        nonlocal last
+        for _ in range(tries):
+            tk_root.update()
+            frame = camera.get_latest_tiles() if streaming else camera.grab_tiles()
+            if frame is None:
+                time.sleep(0.01)
+                continue
+            with frame:
+                image, changes = frame.materialize(), frame.changes
+            if changes.reason in ("initial", "reset"):
+                assert changes.since is None
+            else:
+                differs = (image != last).any(axis=2)
+                assert changes.indices == tuple(
+                    index for index, (left, top, right, bottom) in enumerate(
+                        (x, y, x + 128, y + 128) for y in range(0, image.shape[0], 128)
+                        for x in range(0, image.shape[1], 128)) if differs[top:bottom, left:right].any())
+            last = image
+            reasons.append(changes.reason)
+            if tuple(int(c) for c in image[image.shape[0] // 2, image.shape[1] // 2, :3]) == colour:
+                return image.shape
+        raise AssertionError(f"never saw {colour}: {reasons}")
+
+    try:
+        if streaming:
+            camera.start(tiles=True)
+        before = handled(PAINT[::-1])
+        window.configure(background="#cc6633")
+        assert handled((0x33, 0x66, 0xCC)) == before
+        assert reasons[0] == "initial" and "changed" in reasons
+        window.geometry("600x400")
+        window.configure(background="#3366cc")
+        tk_root.update()
+        assert handled(PAINT[::-1]) != before
+        assert "reset" in reasons
+    finally:
+        camera.release()
+
+
+def test_a_stream_of_a_still_window_has_a_first_image(painted_window, tk_root):
+    """An earlier grab() took the only image Windows had to give."""
+    _, hwnd = painted_window
+    camera = rapidshot.create(source=Window(hwnd), output_color="BGRA")
+    try:
+        assert _grab(camera, tk_root) is not None
+        for _ in range(10):         # until nothing more comes
+            camera.grab()
+        camera.start(tiles=True)
+        with camera.get_latest_tiles() or camera.get_latest_tiles() as frame:
+            assert frame.changes.reason == "initial"
+    finally:
+        camera.release()
+
+
+def test_exact_tiles_of_a_display_through_wgc():
+    camera = rapidshot.create(source=Monitor(), backend="wgc", output_color="BGRA")
+    try:
+        last = None
+        for _ in range(30):
+            frame = camera.grab_tiles()
+            if frame is None:
+                continue
+            with frame:
+                image, changes = frame.materialize(), frame.changes
+            if last is None:
+                assert changes.reason == "initial"
+            else:
+                rows, columns = np.nonzero((image != last).any(axis=2))
+                across = (image.shape[1] + 127) // 128
+                assert set(changes.indices) == set((rows // 128 * across + columns // 128).tolist())
+            last = image
+        assert last is not None
+    finally:
+        camera.release()

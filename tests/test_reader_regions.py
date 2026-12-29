@@ -375,7 +375,7 @@ def test_a_frame_already_on_its_way_does_not_push_one_out_of_a_full_block_queue(
     assert camera._tile_stream.held_back()
     newest = camera._tile_stream._newest.snapshot
     with camera._tile_stream.lock:
-        reader.source._put(newest._replace(step=newest.step + 1), (0, 0), 0, player.qpc())
+        reader.source._put(newest._replace(step=newest.step + 1), 0, player.qpc())
     assert camera._tile_stream.held_back() and reader.source.stream_stats["consumer_drops"] == 0
     steps = []
     for _ in range(2):
@@ -469,7 +469,7 @@ def test_waiting_ends_when_the_rate_allows_the_next(replay, monkeypatch, policy)
     started = time.perf_counter()
     newest = camera._tile_stream._newest.snapshot
     with camera._tile_stream.lock:
-        reader._put(newest._replace(step=newest.step + 1), (0, 0), 0, frame_module._qpc_now())
+        reader._put(newest._replace(step=newest.step + 1), 0, frame_module._qpc_now())
     assert reader.get_latest_tiles() is not None
     assert 0.1 < time.perf_counter() - started < 0.5
 

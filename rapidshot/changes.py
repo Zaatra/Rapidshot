@@ -151,13 +151,14 @@ class _LeaseSlots:
 class TiledFrame:
     """A snapshot of BGRA tile pages and its exact change map."""
 
-    __slots__ = ("_pages", "_changes", "_release_token", "_on_finish", "__weakref__")
+    __slots__ = ("_pages", "_changes", "_release_token", "_on_finish", "_snapshot", "__weakref__")
 
-    def __init__(self, pages, changes, *, release_token=None, on_finish=None):
+    def __init__(self, pages, changes, *, release_token=None, on_finish=None, snapshot=None):
         self._pages = pages
         self._changes = changes
         self._release_token = release_token
         self._on_finish = on_finish
+        self._snapshot = snapshot   # of a stream: the whole image this shows, or shows a region of
 
     @property
     def changes(self) -> ChangeSet:
@@ -230,7 +231,7 @@ class TiledFrame:
         """
         token = self._release_token
         self._release_token = None
-        self._pages = None
+        self._pages = self._snapshot = None
         if token is not None:
             token()
 
@@ -454,6 +455,19 @@ def _valid_candidates(dirty_rects, region, output_size, width):
     except TypeError:
         # A malformed rectangle has no trustworthy candidate area.
         return None
+
+
+def _moved_to(history, old_instance, new_instance) -> None:
+    """The same screen is captured through another duplicator from now on.
+
+    Its first image is compared with the kept one in full. A serial that is not
+    known means the dirty rectangles cannot be used.
+    """
+    if history is None or history._identity is None or history._identity[0] is None:
+        return
+    (instance, *source), *rest = history._identity
+    if instance == old_instance:
+        history._identity, history._serial = ((new_instance, *source), *rest), None
 
 
 class _ChangeHistory:

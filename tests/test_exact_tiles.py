@@ -210,7 +210,6 @@ def test_pool_exhaustion_and_duplicate_release_cannot_recycle_a_new_lease():
 
 
 @pytest.mark.parametrize("updates,problem", [
-    ({"_backend_name": "wgc"}, "DXGI"),
     ({"nvidia_gpu": True}, "CPU"),
     ({"output_color": "RGB"}, "BGRA8"),
     ({"is_capturing": True}, "one-shot"),

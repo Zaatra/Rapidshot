@@ -50,6 +50,48 @@ frame it finished.
 
 CPU only. Measurements: `benchmarks/stream_readers.py`.
 
+### Added — wait for the screen to change
+
+`camera.wait_for_change(region, after=frame, timeout=5)` replaces `sleep()` in a
+script that acts on the screen and then needs the result. It needs a running
+`start(tiles=True)` stream, and returns the region as a `TiledFrame` as soon as
+it differs from `after`.
+
+- **A change made before the call is not missed**, because the comparison is with
+  a frame and not with the moment of the call. `after` has no default for that
+  reason; `after=None` returns what the screen shows now, to start from.
+- Changes elsewhere, changes that were undone and interruptions of capture do not
+  end the wait.
+- It takes nothing from the readers of the stream.
+
+### Added — changes as callbacks and in `asyncio`
+
+- **`camera.on_change(callback, region=..., max_rate=...)`** calls back for each
+  change, on a thread of its own. A slow callback delays neither capture nor
+  other callbacks, and its next map covers everything since its last call. It
+  returns a `rapidshot.ChangeSubscription` to close.
+- **`async for frame in camera.add_reader()`** does it in an event loop, without
+  a thread. `reader.frames(tight_rectangles=True)` takes the option. Cancelling
+  the task leaves no thread and no lease behind.
+
+### Added — exact changes for single windows
+
+- `grab_tiles()`, `grab_with_changes()` and `start(tiles=True)`, with everything
+  built on it, accept `source=Window(...)` and `backend="wgc"`. They raised
+  `ValueError`. Every image is compared in full, because the dirty regions
+  Windows reports there turned out to leave changes out.
+
+### Added — two examples
+
+- `examples/read_changed_text.py`: OCR only for the fields that changed.
+- `examples/wait_until_it_appears.py`: wait until a dialog is on the screen.
+
+### Fixed — a stream on a still screen could have no first image
+
+Windows delivers each screen update once. When a `grab()` or an earlier stream
+had taken the last one, `start(tiles=True)` delivered nothing until the screen
+changed. It now opens a new duplication, once, which starts with the whole image.
+
 ### Added — what a camera keeps in memory, and a limit on it
 
 - **`camera.memory_stats()`**: bytes kept now, by what they are for: staging
