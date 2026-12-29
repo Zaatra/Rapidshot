@@ -42,6 +42,7 @@ from rapidshot.util.topology import (
 from rapidshot.preprocess import to_nchw
 
 # Plain values with no OS dependency, so they import everywhere (§ 9).
+from rapidshot.geometry import TensorGeometry
 from rapidshot.identity import FrameId
 from rapidshot.recovery import CaptureGap
 from rapidshot.tile_stream import ChangeSubscription, TileReader
@@ -85,7 +86,7 @@ __all__ = [
     "RapidshotError", "HeadlessError", "get_version_info",
     "probe_topology", "GpuTopology", "AdapterInfo",
     "to_nchw",
-    "GpuConverter", "GpuTensor", "TensorTransfer", "CrossAdapterRequired",
+    "GpuConverter", "GpuTensor", "TensorTransfer", "CrossAdapterRequired", "TensorGeometry",
     "TensorStream", "HdrClippedWarning", "SoftwareGpuWarning",
     "Monitor", "Window", "Region", "plan", "ChangedFrame", "ChangeSet", "TiledFrame", "ChangeAuditStats",
     "CaptureGap", "FrameId", "TileReader", "ChangeSubscription",

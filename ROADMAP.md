@@ -4178,6 +4178,31 @@ model, stays with the consumer.
 | **`rapidshot-ort`**, § 7.3a's separate ONNX Runtime + DirectML package | Rebuilt, published, and checked numerically |
 | *Experiment:* **same-adapter overlap with CUDA** through a shared fence, where `GpuTensor.sync()` blocks the whole stream today | Ships only if pixel age improves, with 0 wrong frames in 10,000† |
 
+> **Letterbox and `to_screen()`: built 2026-12-29.** `GpuConverter(fit="letterbox",
+> pad_color=...)`, `tensor.to_screen(boxes)` and `tensor.geometry`. Settled on the way:
+>
+> - **The rectangle is decided in Python and passed to the shader**, so the picture
+>   and the way back use the same numbers. It is per region, because the regions of
+>   a batch differ in shape.
+> - **A shader variant of its own.** The stretch kernels compile to the same
+>   bytecode as before in 14 of 16 variants; the two `uint8` ones have the same
+>   length and another order.
+> - **Ultralytics' rounding**, since that is what models are trained with.
+> - **"Screen" is the virtual desktop in physical pixels**, as `Region` and
+>   `SetCursorPos` have it. A frame records where its surface was when it was
+>   captured. For a window that is asked of Windows each time (1.3-1.9 us).
+> - **Half-precision boxes come back wider.** `float16` has only even numbers above
+>   2048.
+> - **Boxes are clipped by default**, because padding is not on the screen, or is
+>   where something else is.
+>
+> Error against a CPU reference at most 0.72/255, on noise. Cost on Machine A, at
+> 640x640 FP16, p50: 0.34 ms against 0.35 for a stretch from 1080p, 0.47 against 0.56
+> from 4K. Marks drawn on two real displays, captured with both APIs, and in windows
+> that move came back within 1 pixel, and within 2.5 with a whole 1080p display in
+> 640x640, where a tensor pixel is three on the screen. **Not done:** Torch and CuPy boxes, NVIDIA, a
+> display that is really rotated, displays with different scaling.
+
 **The overlap item is an experiment because the nearest measurement went the
 other way.** On the hybrid laptop § 7.0's GPU-side semaphore wait bought no
 latency (35.96 ms p50 against 35.13 ms blocking) and cost more CPU. That was the
@@ -4264,7 +4289,7 @@ did.
 | Isolation | A paused consumer adds ≤10%† to the others' p95 | No bus yet |
 | Endurance | 24 hours, 1,000† camera create/destroy cycles, no unexplained growth | 1 hour, with unexplained drift |
 | Idle cost | Exact paths ≤5% above plain `grab()` | Passes on Intel and on NVIDIA capture; the hybrid-mode run was inconclusive for tiles |
-| Coordinates | Boxes map back within 1 pixel† | Not built |
+| Coordinates | Boxes map back within 1 pixel† | Built for 2.11; passes on Intel, not run on a rotated display |
 | Encoding | Beats the read-back path, or ships as a recipe | Read-back path: 25.7 ms, 80 fps, 5.0 ms CPU |
 | Recovery | Every row of the live table passes | Partly run |
 | Regressions | Nothing over 5%† slower than 2.9 | Harness exists |

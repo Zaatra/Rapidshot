@@ -730,6 +730,11 @@ impl TensorTransfer {
 /// `sampling` is `"nearest"` or `"bilinear"`. `dtype` is `"float32"`,
 /// `"float16"` or `"bgra8"` — the last being a *resized frame* rather than a
 /// tensor, which is the cheap payload § 6.1's ordering question needs.
+///
+/// `pad` makes it a letterbox: every `process` then says with `targets` which
+/// part of the output each region fills, and the rest holds `pad`, an RGB
+/// display value in 0..1. The Python layer decides the rectangles, because
+/// mapping a model's boxes back needs the same numbers.
 #[pyclass(name = "GpuConverter12", unsendable)]
 struct GpuConverter12 {
     inner: Mutex<converter12::Converter12>,
@@ -741,7 +746,7 @@ impl GpuConverter12 {
     #[pyo3(signature = (
         texture_ptr, out_width, out_height, *,
         sampling="bilinear", dtype="float32", matrix="bt709", full_range=false, batch=1,
-        layout=None
+        layout=None, pad=None
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -754,6 +759,7 @@ impl GpuConverter12 {
         full_range: bool,
         batch: u32,
         layout: Option<&str>,
+        pad: Option<(f32, f32, f32)>,
     ) -> PyResult<Self> {
         let sampling = match sampling {
             "nearest" => converter12::Sampling::Nearest,
@@ -808,7 +814,14 @@ impl GpuConverter12 {
         let inner = unsafe {
             with_texture(texture_ptr, |texture| {
                 converter12::Converter12::new(
-                    texture, out_width, out_height, sampling, format, yuv, batch,
+                    texture,
+                    out_width,
+                    out_height,
+                    sampling,
+                    format,
+                    yuv,
+                    batch,
+                    pad.map(|(r, g, b)| [r, g, b]),
                 )
                 .map_err(|e| PyRuntimeError::new_err(format!("D3D12 converter setup failed: {e}")))
             })?
@@ -832,7 +845,7 @@ impl GpuConverter12 {
     /// layer decides from `Frame.color_space`.
     #[pyo3(signature = (
         texture_ptr, scale=1.0, bias=0.0, bgr=false, *, source_id=0, crop=None, regions=None,
-        tone_map=None, sdr_white=1.0, lease=None, wait=true
+        tone_map=None, sdr_white=1.0, lease=None, wait=true, targets=None
     ))]
     #[allow(clippy::too_many_arguments)]
     fn process(
@@ -849,6 +862,7 @@ impl GpuConverter12 {
         sdr_white: f32,
         lease: Option<PyRef<'_, py_frame_ring::PyRingLease>>,
         wait: bool,
+        targets: Option<Vec<(u32, u32, u32, u32)>>,
     ) -> PyResult<()> {
         if lease.is_none() && !wait {
             // Nothing would keep the captured surface as it is until then.
@@ -876,7 +890,19 @@ impl GpuConverter12 {
             .inner
             .lock()
             .map_err(|_| PyRuntimeError::new_err("converter lock poisoned"))?;
-        let rects: Vec<converter12::Crop> = match (crop, regions) {
+        let to_crops = |rects: Vec<(u32, u32, u32, u32)>| -> Vec<converter12::Crop> {
+            rects
+                .into_iter()
+                .map(|(x, y, width, height)| converter12::Crop {
+                    x,
+                    y,
+                    width,
+                    height,
+                })
+                .collect()
+        };
+        let targets = to_crops(targets.unwrap_or_default());
+        let rects = to_crops(match (crop, regions) {
             (Some(_), Some(_)) => {
                 return Err(PyValueError::new_err("give crop or regions, not both"))
             }
@@ -888,15 +914,7 @@ impl GpuConverter12 {
                 many
             }
             (None, None) => Vec::new(),
-        }
-        .into_iter()
-        .map(|(x, y, width, height)| converter12::Crop {
-            x,
-            y,
-            width,
-            height,
-        })
-        .collect();
+        });
         // Submit under the lock, then drop it before waiting: the wait runs
         // with the interpreter released, and a thread holding the GIL while
         // blocked on this lock would otherwise deadlock against it.
@@ -911,6 +929,7 @@ impl GpuConverter12 {
                     channel_order,
                     tone_map,
                     &rects,
+                    &targets,
                     wait,
                 )
                 .map_err(|e| PyRuntimeError::new_err(format!("D3D12 dispatch failed: {e}")))
@@ -926,6 +945,7 @@ impl GpuConverter12 {
                             channel_order,
                             tone_map,
                             &rects,
+                            &targets,
                         )
                         .map_err(|e| PyRuntimeError::new_err(format!("D3D12 dispatch failed: {e}")))
                 })

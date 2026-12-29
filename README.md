@@ -769,6 +769,8 @@ time a frame waited for you.
 | `normalize` | `True` → 0..1, `False` → 0..255 |
 | `bgr` | channel order |
 | `crop` | `(left, top, right, bottom)`, frame coordinates, applied before resize |
+| `fit` | `"stretch"` (default), `"letterbox"`: keeps the shape and pads (2.11) |
+| `pad_color` | the padding, 0 to 255; 114 by default, black for encoder input |
 | `batch` / `regions=` | multi-ROI, **one dispatch**, returns `(N, …)` |
 | `pixel_format` | `"nv12"` / `"p010"` for encoder input |
 | `output` | `"buffer"` (default) or `"texture"`: NV12 written into a texture a hardware encoder reads |
@@ -781,6 +783,25 @@ tensor = converter.process(frame, regions=[
     (0, 0, 400, 300), (800, 40, 1000, 240),
 ])                                          # (2, 3, 224, 224)
 ```
+
+**Letterbox, and boxes back to the screen** (2.11; the letterbox needs
+`rapidshot-native` 0.8.0). `fit="letterbox"` resizes and pads as Ultralytics' YOLO
+does, in the same dispatch; on the Intel GPU it was measured on, at no extra cost. `to_screen()` maps what the model
+found back to desktop pixels, whichever way the tensor was made:
+
+```python
+converter = rapidshot.GpuConverter(frame, (640, 640), fit="letterbox")
+tensor = converter.process(frame)
+boxes = model(tensor.to_torch())            # (left, top, right, bottom, ...) in tensor pixels
+on_screen = tensor.to_screen(boxes)         # the same, in desktop pixels
+```
+
+It undoes the letterbox or stretch, the crop, the camera's region, the rotation of
+the display, and the position of the display or window. It takes lists, NumPy and
+CuPy arrays and Torch tensors, and leaves further columns such as the confidence
+alone. With a batch, say which region: `to_screen(boxes, 1)`. If the answer comes
+after the next frame was converted, keep `tensor.geometry` from before: it does not
+change, and has the scale, the padding and a `to_screen()` of its own.
 
 Payload sizes at 640², which is what crosses a bus if anything has to:
 

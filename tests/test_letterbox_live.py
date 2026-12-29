@@ -1,0 +1,197 @@
+"""Boxes mapped back to the real screen: a mark is drawn, captured, converted, found
+in the tensor, mapped back, and compared with where Windows says it is.
+
+Each capture API, a display and a window, on every display there is.
+"""
+import ctypes
+import time
+from ctypes import wintypes
+
+import pytest
+
+pytest.importorskip("comtypes", reason="COM is Windows-only")
+
+import rapidshot  # noqa: E402
+from rapidshot import Window, native  # noqa: E402
+from rapidshot.converter import _takes_letterbox  # noqa: E402
+from rapidshot.core import wgc  # noqa: E402
+from rapidshot.core.output import Output  # noqa: E402
+from rapidshot.util.io import enum_dxgi_adapters, enum_dxgi_outputs  # noqa: E402
+from test_letterbox import found  # noqa: E402
+
+pytestmark = pytest.mark.skipif(
+    not native.is_available() or not _takes_letterbox(native.require().GpuConverter12),
+    reason="native extension not built, or without letterboxing")
+
+MARK, OTHER = "#ff00ff", "#103010"
+
+
+def displays():
+    """The bounds of each, in the order of Monitor()."""
+    found = []
+    for adapter in enum_dxgi_adapters():
+        for output in enum_dxgi_outputs(adapter):
+            bounds = Output(output).desc.DesktopCoordinates
+            found.append((bounds.left, bounds.top, bounds.right, bounds.bottom))
+    return found
+
+
+@pytest.fixture(params=[0, 1], ids=["first", "second"])
+def display(request):
+    """(index, bounds)"""
+    every = displays()
+    if request.param >= len(every):
+        pytest.skip("there is no such display")
+    return request.param, every[request.param]
+
+
+class MarkedWindow:
+    """A window with a mark in it. ``mark`` is where that is, from Windows."""
+
+    def __init__(self, root, bare):
+        import tkinter as tk
+        self.top = tk.Toplevel(root, background=OTHER)
+        self.top.overrideredirect(bare)
+        self.top.attributes("-topmost", True)
+        self.inner = tk.Frame(self.top, background=MARK, width=90, height=50)
+        self.inner.place(x=61, y=37)
+        self.shade = 0
+
+    def move(self, x, y, width=300, height=200):
+        self.top.geometry(f"{width}x{height}+{x}+{y}")
+        for _ in range(5):
+            self.top.update()
+            time.sleep(0.02)
+
+    def redraw(self):
+        """Something else changes, so that there is a new frame."""
+        self.shade ^= 1
+        self.top.configure(background=("#103010", "#104010")[self.shade])
+        self.top.update()
+
+    @property
+    def handle(self):
+        return int(self.top.wm_frame(), 16)
+
+    @property
+    def mark(self):
+        rect = wintypes.RECT()
+        assert ctypes.WinDLL("user32").GetWindowRect(wintypes.HWND(self.inner.winfo_id()), ctypes.byref(rect))
+        return rect.left, rect.top, rect.right, rect.bottom
+
+
+@pytest.fixture
+def window(tk_root):
+    made = []
+
+    def make(bare=True):
+        made.append(MarkedWindow(tk_root, bare))
+        return made[-1]
+    yield make
+    for one in made:
+        one.top.destroy()
+    tk_root.update()
+
+
+def check(camera, window, convert, tolerance, tries=60):
+    """Frames can be from before the window was there or was moved, so it may take a
+    few; a wrong mapping is wrong in all of them."""
+    last = None
+    for _ in range(tries):
+        window.redraw()
+        frame = camera.grab_frame()
+        if frame is None:
+            continue
+        with frame:
+            tensor = convert(frame)
+        try:
+            box = found(tensor)
+        except ValueError:       # no such colour in it yet
+            continue
+        last = tensor.to_screen([box])[0]
+        if abs(last - window.mark).max() <= tolerance:
+            return
+    if last is None:
+        pytest.skip("the window was never captured: is something covering it?")
+    raise AssertionError(f"mapped to {last}, and it is at {window.mark}")
+
+
+@pytest.mark.parametrize("backend", ["dxgi", "wgc"])
+def test_on_a_display(window, backend, display):
+    index, bounds = display
+    if backend == "wgc" and not wgc.is_available():
+        pytest.skip("Windows.Graphics.Capture is not available")
+    marked = window()
+    marked.move(bounds[0] + 211, bounds[1] + 133)
+    camera = rapidshot.create(source=rapidshot.Monitor(index), backend=backend, output_color="BGRA")
+    try:
+        converters = {}
+
+        def convert(size, **options):
+            def run(frame):
+                key = size, tuple(options)
+                if key not in converters:
+                    converters[key] = rapidshot.GpuConverter(frame, size, fit="letterbox")
+                return converters[key].process(frame, **options)
+            return run
+        width = bounds[2] - bounds[0]
+        # The whole display in a model's input: half a tensor pixel, in screen pixels, and one.
+        check(camera, marked, convert((640, 640)), tolerance=1 + 0.5 * width / 640)
+        # A part of it, enlarged
+        check(camera, marked, convert((640, 640), crop=(200, 120, 540, 350)), tolerance=1)
+    finally:
+        camera.release()
+
+
+def test_with_a_region(window, display):
+    bounds = display[1]
+    marked = window()
+    marked.move(bounds[0] + 211, bounds[1] + 133)
+    camera = rapidshot.create(source=rapidshot.Region(
+        bounds[0] + 190, bounds[1] + 101, bounds[0] + 590, bounds[1] + 401), output_color="BGRA")
+    try:
+        converters = []
+
+        def convert(frame):
+            if not converters:
+                converters.append(rapidshot.GpuConverter(frame, (640, 640), fit="letterbox"))
+            return converters[0].process(frame)
+        check(camera, marked, convert, tolerance=1)
+    finally:
+        camera.release()
+
+
+@pytest.mark.skipif(not wgc.is_available(), reason="Windows.Graphics.Capture is not available")
+@pytest.mark.parametrize("bare", [True, False])
+def test_a_window_that_moves(window, bare):
+    """With a title bar and invisible borders, and without. On every display."""
+    marked = window(bare)
+    first = displays()[0]
+    marked.move(first[0] + 150, first[1] + 90)
+    camera = rapidshot.create(source=Window(marked.handle), output_color="BGRA")
+    try:
+        converters = {}
+
+        def convert(frame):
+            if frame.source_id not in converters:
+                converters[frame.source_id] = rapidshot.GpuConverter(frame, (640, 640), fit="letterbox")
+            return converters[frame.source_id].process(frame)
+        for bounds in displays():
+            for x, y in [(77, 55), (403, 211)]:
+                marked.move(bounds[0] + x, bounds[1] + y)
+                check(camera, marked, convert, tolerance=1)
+    finally:
+        camera.release()
+
+
+@pytest.mark.skipif(not wgc.is_available(), reason="Windows.Graphics.Capture is not available")
+def test_a_minimised_window_is_nowhere(window):
+    marked = window(bare=False)
+    marked.move(200, 200)
+    geometry = wgc.WindowGeometry(marked.handle)
+    assert geometry.screen_origin() is not None
+    marked.top.iconify()
+    marked.top.update()
+    time.sleep(0.3)
+    marked.top.update()
+    assert geometry.screen_origin() is None

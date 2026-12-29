@@ -169,7 +169,7 @@ class Frame:
         "_rects_coalesced", "_source_id", "_release_drains",
         "_release_quarantine", "_sequence", "_generation", "_cursor", "_lock",
         "_move_rects", "_dxgi_format", "_color", "_backend", "_source",
-        "_camera_id", "_ring_lease",
+        "_camera_id", "_ring_lease", "_surface",
     )
 
     def __init__(
@@ -194,6 +194,7 @@ class Frame:
         backend: str = "dxgi",
         source=None,
         camera_id: int = 0,
+        surface=None,
     ) -> None:
         # First, so __del__ can rely on it even if a later assignment raises.
         # Reentrant: __del__ and __exit__ both route through release(), and a
@@ -230,6 +231,8 @@ class Frame:
         self._source = source
         self._camera_id = camera_id
         self._ring_lease = None     # Set by _frame_bus.py for its own frames
+        # Where the texture was on the desktop: a rapidshot.geometry.Surface or None.
+        self._surface = surface
 
     def _clip_to_region(self, rects):
         """Translate desktop-coordinate rects into this frame's coordinates.

@@ -207,7 +207,8 @@ class FrameBus:
                     present_time_qpc=frame._present_time_qpc, accumulated_frames=frame.accumulated_frames,
                     protected_content=frame.protected_content, cursor_visible=frame.cursor_visible,
                     sequence=frame.sequence, generation=frame.generation, dxgi_format=frame.dxgi_format,
-                    color=frame._color, backend=frame.backend, source=frame.source, camera_id=frame._camera_id),
+                    color=frame._color, backend=frame.backend, source=frame.source, camera_id=frame._camera_id,
+                    surface=frame._surface),
             }
             self._changed.notify_all()
 

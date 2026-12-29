@@ -51,7 +51,7 @@ use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFIN
 
 const GENERIC_ALL: u32 = 0x1000_0000;
 /// Size of the shader's `Params` cbuffer, in 32-bit values.
-const CONSTANT_COUNT: usize = 10;
+const CONSTANT_COUNT: usize = 13;
 /// The shader's `Params` cbuffer, field by field, in register order. The
 /// tests pin it against the HLSL, so a field added to one and not the other
 /// fails there rather than shifting every later constant by one slot.
@@ -68,11 +68,21 @@ const CBUFFER_FIELDS: [&str; CONSTANT_COUNT] = [
     "Plane",
     "ToneMap",
     "SdrWhite",
+    "PadR",
+    "PadG",
+    "PadB",
 ];
 /// Index of `Plane`, the one constant rewritten between the two YUV passes.
 const PLANE_CONSTANT: usize = 7;
-/// `sizeof(Rect)` in the shader: four `uint`s.
-const RECT_BYTES: u64 = 16;
+/// `sizeof(Rect)` in the shader, in `uint`s: the source rectangle, and in a
+/// letterbox variant also the rectangle of the output it fills.
+const fn rect_words(letterbox: bool) -> usize {
+    if letterbox {
+        8
+    } else {
+        4
+    }
+}
 
 /// A source rectangle in texel coordinates of the captured surface.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -289,6 +299,7 @@ impl ToneMap {
 /// The root constants for one dispatch, in [`CBUFFER_FIELDS`] order. A
 /// function of its own so the tests can check where each value lands without
 /// a GPU.
+#[allow(clippy::too_many_arguments)]
 fn root_constants(
     out_size: (u32, u32),
     src_size: (u32, u32),
@@ -296,6 +307,7 @@ fn root_constants(
     bias: f32,
     channel_order: u32,
     tone_map: ToneMap,
+    pad: [f32; 3],
 ) -> [u32; CONSTANT_COUNT] {
     [
         out_size.0,
@@ -308,6 +320,9 @@ fn root_constants(
         0,
         tone_map.code(),
         tone_map.sdr_white().to_bits(),
+        pad[0].to_bits(),
+        pad[1].to_bits(),
+        pad[2].to_bits(),
     ]
 }
 
@@ -334,13 +349,28 @@ cbuffer Params : register(b0)
     uint  Plane;           // YUV outputs only: 0 = luma plane, 1 = chroma plane
     uint  ToneMap;         // 0 = none, 1 = clip, 2 = max-RGB; linear scRGB input only
     float SdrWhite;        // SDR white in scRGB units (nits / 80); tone map only
+    float PadR;            // LETTERBOX only: what the output holds outside the
+    float PadG;            // target rectangle, as a display value 0..1
+    float PadB;
 };
 
 // Source rectangles in texel coordinates, one per batch slot. A single crop is
 // Regions[0]; no crop is the whole surface there -- which is what makes nearest
 // output at full crop identical to the uncropped path. Multi-ROI dispatches
 // once with z = region count, so tid.z is both the rectangle and the slot.
+//
+// With LETTERBOX, tx..th is the part of the output the rectangle is resized to;
+// it differs per slot, because regions differ in shape. Without it that is the
+// whole output, and the kernel is the one from before letterboxing.
+#if LETTERBOX == 1
+struct Rect { uint x; uint y; uint w; uint h; uint tx; uint ty; uint tw; uint th; };
+#define TARGET_WIDTH g_crop.tw
+#define TARGET_HEIGHT g_crop.th
+#else
 struct Rect { uint x; uint y; uint w; uint h; };
+#define TARGET_WIDTH OutWidth
+#define TARGET_HEIGHT OutHeight
+#endif
 StructuredBuffer<Rect> Regions : register(t1);
 
 // The rectangle this invocation samples. A static rather than a parameter
@@ -351,6 +381,8 @@ static Rect g_crop;
 // The hardware swizzles BGRA formats, so .x is RED here despite blue being
 // first in memory. Getting this backwards produces BGR labelled RGB, which no
 // test of speed or shape would catch.
+//
+// (x, y) counts from the target rectangle's corner.
 float4 fetch(uint x, uint y)
 {
 #if SAMPLING == 1
@@ -358,7 +390,7 @@ float4 fetch(uint x, uint y)
     // crop.x + (x+0.5)*C/O texels.
     float2 origin = float2(g_crop.x, g_crop.y);
     float2 extent = float2(g_crop.w, g_crop.h);
-    float2 pos = origin + (float2(x, y) + 0.5f) * extent / float2(OutWidth, OutHeight);
+    float2 pos = origin + (float2(x, y) + 0.5f) * extent / float2(TARGET_WIDTH, TARGET_HEIGHT);
     // Clamp to the crop's outermost texel centres, so the filter never reaches
     // a texel outside the crop. Without this, upscaling a crop blends in the
     // row and column beyond its edge -- the sampler's own clamp only applies
@@ -367,8 +399,8 @@ float4 fetch(uint x, uint y)
     pos = clamp(pos, origin + 0.5f, origin + extent - 0.5f);
     return Source.SampleLevel(LinearSampler, pos / float2(SrcWidth, SrcHeight), 0.0f);
 #else
-    uint sx = g_crop.x + ((g_crop.w == OutWidth ) ? x : (x * g_crop.w / OutWidth ));
-    uint sy = g_crop.y + ((g_crop.h == OutHeight) ? y : (y * g_crop.h / OutHeight));
+    uint sx = g_crop.x + ((g_crop.w == TARGET_WIDTH ) ? x : (x * g_crop.w / TARGET_WIDTH ));
+    uint sy = g_crop.y + ((g_crop.h == TARGET_HEIGHT) ? y : (y * g_crop.h / TARGET_HEIGHT));
     return Source.Load(int3(sx, sy, 0));
 #endif
 }
@@ -400,10 +432,25 @@ float3 to_display(float4 texel)
     return (c <= 0.0031308f) ? c * 12.92f : 1.055f * pow(c, 1.0f / 2.4f) - 0.055f;
 }
 
-// Tone map, channel order and scale/bias applied. RGB when ChannelOrder == 0.
-float3 shade(float4 texel)
+// Output pixel (x, y) before channel order and scale: the resized source, tone
+// mapped, or the padding. Padding is a display value, so it is not tone mapped.
+float4 display_at(uint x, uint y)
 {
-    float3 rgb = to_display(texel);
+#if LETTERBOX == 1
+    // Unsigned, so a pixel left of or above the target wraps to a huge number.
+    x -= g_crop.tx;
+    y -= g_crop.ty;
+    if (x >= g_crop.tw || y >= g_crop.th)
+        return float4(PadR, PadG, PadB, 1.0f);
+#endif
+    float4 texel = fetch(x, y);
+    return float4(to_display(texel), (ToneMap == 0) ? texel.w : 1.0f);
+}
+
+// Channel order and scale/bias applied. RGB when ChannelOrder == 0.
+float3 shade(uint x, uint y)
+{
+    float3 rgb = display_at(x, y).xyz;
     float c0 = (ChannelOrder == 0) ? rgb.x : rgb.z;
     float c1 = rgb.y;
     float c2 = (ChannelOrder == 0) ? rgb.z : rgb.x;
@@ -423,8 +470,8 @@ void CSMain(uint3 tid : SV_DispatchThreadID)
         return;
     g_crop = Regions[tid.z];
 
-    float3 a = shade(fetch(x0,     tid.y));
-    float3 b = shade(fetch(x0 + 1, tid.y));
+    float3 a = shade(x0,     tid.y);
+    float3 b = shade(x0 + 1, tid.y);
 
     uint plane = OutWidth * OutHeight;
     uint idx   = tid.y * OutWidth + x0;
@@ -446,7 +493,7 @@ void CSMain(uint3 tid : SV_DispatchThreadID)
         return;
     g_crop = Regions[tid.z];
 
-    float3 v = shade(fetch(tid.x, tid.y));
+    float3 v = shade(tid.x, tid.y);
 
     uint base = ((tid.z * OutHeight + tid.y) * OutWidth + tid.x) * 3;
     [unroll] for (uint c = 0; c < 3; ++c)
@@ -466,8 +513,8 @@ void CSMain(uint3 tid : SV_DispatchThreadID)
         return;
     g_crop = Regions[tid.z];
 
-    float3 a = shade(fetch(x0,     tid.y));
-    float3 b = shade(fetch(x0 + 1, tid.y));
+    float3 a = shade(x0,     tid.y);
+    float3 b = shade(x0 + 1, tid.y);
 
     uint base = ((tid.z * OutHeight + tid.y) * OutWidth + x0) * 6;
     Output.Store(base,     f32tof16(a.x) | (f32tof16(a.y) << 16));
@@ -487,14 +534,12 @@ void CSMain(uint3 tid : SV_DispatchThreadID)
         return;
     g_crop = Regions[tid.z];
 
-    float4 t = fetch(tid.x, tid.y);
-    float3 rgb = to_display(t);
-    float alpha = (ToneMap == 0) ? saturate(t.w) : 1.0f;
+    float4 rgb = display_at(tid.x, tid.y);
 
     uint r = (uint)(saturate(rgb.x) * 255.0f + 0.5f);
     uint g = (uint)(saturate(rgb.y) * 255.0f + 0.5f);
     uint bl = (uint)(saturate(rgb.z) * 255.0f + 0.5f);
-    uint a = (uint)(alpha * 255.0f + 0.5f);
+    uint a = (uint)(saturate(rgb.w) * 255.0f + 0.5f);
 
     uint idx = (tid.z * OutHeight + tid.y) * OutWidth + tid.x;
     Output.Store(idx * 4, bl | (g << 8) | (r << 16) | (a << 24));
@@ -546,11 +591,12 @@ uint quantize(float v)
     return (uint)clamp(floor(v + 0.5f), 0.0f, MAXCODE);
 }
 
-// Through to_display, so a tone-mapped HDR frame reaches the matrix as sRGB;
-// with ToneMap == 0 that is the texel itself, exactly as before.
+// Through display_at, so a tone-mapped HDR frame reaches the matrix as sRGB;
+// with ToneMap == 0 that is the texel itself. At the edge of a letterbox the
+// chroma filter mixes picture and padding, as it would in a padded image.
 float3 rgb_at(uint x, uint y)
 {
-    return saturate(to_display(fetch(x, y)));
+    return saturate(display_at(x, y).xyz);
 }
 
 float luma_of(float3 c)
@@ -692,7 +738,7 @@ void CSMain(uint3 tid : SV_DispatchThreadID)
         return;
     g_crop = Regions[tid.z];
 
-    float3 v = shade(fetch(tid.x, tid.y));
+    float3 v = shade(tid.x, tid.y);
 
     uint plane = OutWidth * OutHeight;
     uint idx   = tid.y * OutWidth + tid.x;
@@ -707,15 +753,18 @@ fn compile_variant(
     sampling: Sampling,
     output: OutputFormat,
     yuv: YuvOptions,
+    letterbox: bool,
 ) -> windows::core::Result<ID3DBlob> {
     // Prepending `#define`s rather than threading `D3D_SHADER_MACRO` through
     // FFI: same result, no CString lifetimes to get wrong.
     let source = format!(
-        "#define SAMPLING {}\n#define OUTPUT {}\n#define MATRIX {}\n#define FULL_RANGE {}\n{}",
+        "#define SAMPLING {}\n#define OUTPUT {}\n#define MATRIX {}\n#define FULL_RANGE {}\n\
+         #define LETTERBOX {}\n{}",
         if sampling == Sampling::Bilinear { 1 } else { 0 },
         output.define(),
         if yuv.matrix == Matrix::Bt601 { 1 } else { 0 },
         if yuv.full_range { 1 } else { 0 },
+        if letterbox { 1 } else { 0 },
         SHADER_BODY
     );
 
@@ -788,7 +837,7 @@ pub struct Converter12 {
     heap: ID3D12DescriptorHeap,
     output: ID3D12Resource,
     readback: ID3D12Resource,
-    /// Upload-heap `StructuredBuffer<Rect>`, `batch` entries. Written from the
+    /// Upload-heap `StructuredBuffer<Rect>`, `batch` entries of [`rect_words`]. Written from the
     /// CPU before each dispatch; safe because `process` waits for the GPU
     /// before returning, so no dispatch is ever reading it during a write.
     regions: ID3D12Resource,
@@ -814,9 +863,13 @@ pub struct Converter12 {
     /// Most regions one `process` call can convert; the output buffer holds
     /// this many slots.
     pub batch: u32,
+    /// Letterbox: what fills the output around each target rectangle, as
+    /// display RGB 0..1. `None` stretches every region over its whole slot.
+    pub pad: Option<[f32; 3]>,
 }
 
 impl Converter12 {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         d3d11_texture: &ID3D11Texture2D,
         out_width: u32,
@@ -825,6 +878,7 @@ impl Converter12 {
         format: OutputFormat,
         yuv: YuvOptions,
         batch: u32,
+        pad: Option<[f32; 3]>,
     ) -> windows::core::Result<Self> {
         if out_width == 0 || out_height == 0 {
             return Err(windows::core::Error::new(
@@ -1017,7 +1071,7 @@ impl Converter12 {
             device.CreateRootSignature(0, bytes)?
         };
 
-        let bytecode = compile_variant(sampling, format, yuv)?;
+        let bytecode = compile_variant(sampling, format, yuv, pad.is_some())?;
         let pso: ID3D12PipelineState = unsafe {
             let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
                 // Borrowed, as in `transition`: a clone into this ManuallyDrop was
@@ -1091,9 +1145,10 @@ impl Converter12 {
         // emit f32, packed f16 or packed bytes.
         let heap_start = unsafe { heap.GetCPUDescriptorHandleForHeapStart() }.ptr;
 
+        let rect_bytes = rect_words(pad.is_some()) * std::mem::size_of::<u32>();
         let regions = super::preprocess12::create_buffer(
             &device,
-            batch as u64 * RECT_BYTES,
+            batch as u64 * rect_bytes as u64,
             D3D12_HEAP_TYPE_UPLOAD,
             D3D12_HEAP_FLAG_NONE,
             D3D12_RESOURCE_FLAG_NONE,
@@ -1108,7 +1163,7 @@ impl Converter12 {
         regions_desc.Anonymous.Buffer = D3D12_BUFFER_SRV {
             FirstElement: 0,
             NumElements: batch,
-            StructureByteStride: RECT_BYTES as u32,
+            StructureByteStride: rect_bytes as u32,
             Flags: D3D12_BUFFER_SRV_FLAG_NONE,
         };
         unsafe {
@@ -1198,7 +1253,44 @@ impl Converter12 {
             format,
             yuv,
             batch,
+            pad,
         })
+    }
+
+    /// One target per region for a letterbox, none otherwise, each of them
+    /// inside the output. One outside would only show as missing picture.
+    fn check_targets(&self, regions: usize, targets: &[Crop]) -> windows::core::Result<()> {
+        let expected = if self.pad.is_some() { regions } else { 0 };
+        if targets.len() != expected {
+            return Err(windows::core::Error::new(
+                windows::Win32::Foundation::E_INVALIDARG,
+                format!(
+                    "{} target rectangles given, but this converter needs {expected} here",
+                    targets.len()
+                ),
+            ));
+        }
+        for (index, target) in targets.iter().enumerate() {
+            let fits = target.width > 0
+                && target.height > 0
+                && target.x as u64 + target.width as u64 <= self.out_width as u64
+                && target.y as u64 + target.height as u64 <= self.out_height as u64;
+            if !fits {
+                return Err(windows::core::Error::new(
+                    windows::Win32::Foundation::E_INVALIDARG,
+                    format!(
+                        "target {index}: {}x{} at ({}, {}) does not fit inside the {}x{} output",
+                        target.width,
+                        target.height,
+                        target.x,
+                        target.y,
+                        self.out_width,
+                        self.out_height
+                    ),
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn wait_for_gpu(&self) -> windows::core::Result<()> {
@@ -1235,6 +1327,10 @@ impl Converter12 {
     /// rather than clamped — a clamped crop is a plausible image of the wrong
     /// region.
     ///
+    /// `targets` belong to a letterbox converter: for each region, the part of
+    /// its slot it is resized to, with the padding around it. Exactly one per
+    /// region there, and none for a converter without `pad`.
+    ///
     /// `tone_map` says whether this frame is linear scRGB to be brought into
     /// sRGB first. Refused for YUV output, for an SDR white that is not a
     /// positive number, and for an 8-bit surface, which is never linear.
@@ -1248,6 +1344,7 @@ impl Converter12 {
         channel_order: u32,
         tone_map: ToneMap,
         regions: &[Crop],
+        targets: &[Crop],
     ) -> windows::core::Result<()> {
         self.submit_process(
             d3d11_texture,
@@ -1257,6 +1354,7 @@ impl Converter12 {
             channel_order,
             tone_map,
             regions,
+            targets,
         )?;
         self.wait_for_gpu()
     }
@@ -1280,6 +1378,7 @@ impl Converter12 {
         channel_order: u32,
         tone_map: ToneMap,
         regions: &[Crop],
+        targets: &[Crop],
     ) -> windows::core::Result<Option<HANDLE>> {
         self.submit_process(
             d3d11_texture,
@@ -1289,6 +1388,7 @@ impl Converter12 {
             channel_order,
             tone_map,
             regions,
+            targets,
         )?;
         self.arm_gpu_wait()
     }
@@ -1332,6 +1432,7 @@ impl Converter12 {
         channel_order: u32,
         tone_map: ToneMap,
         regions: &[Crop],
+        targets: &[Crop],
         wait: bool,
     ) -> windows::core::Result<Option<HANDLE>> {
         // The command allocator and the region buffer are used once at a time.
@@ -1345,6 +1446,7 @@ impl Converter12 {
             channel_order,
             tone_map,
             regions,
+            targets,
         )?;
         let signalled = self.signal();
         // Also if signalling failed: the work was submitted.
@@ -1373,6 +1475,7 @@ impl Converter12 {
         channel_order: u32,
         tone_map: ToneMap,
         regions: &[Crop],
+        targets: &[Crop],
     ) -> windows::core::Result<()> {
         // Work of `process_leased` may still be running.
         self.wait_until(self.fence_value.get())?;
@@ -1385,6 +1488,7 @@ impl Converter12 {
             channel_order,
             tone_map,
             regions,
+            targets,
         )
     }
 
@@ -1399,6 +1503,7 @@ impl Converter12 {
         channel_order: u32,
         tone_map: ToneMap,
         regions: &[Crop],
+        targets: &[Crop],
     ) -> windows::core::Result<()> {
         if tone_map != ToneMap::None {
             // NV12 is 8-bit SDR for an encoder, so a tone map to sRGB is the
@@ -1509,6 +1614,7 @@ impl Converter12 {
                 ));
             }
         }
+        self.check_targets(regions.len(), targets)?;
         unsafe {
             let mut mapped: *mut std::ffi::c_void = std::ptr::null_mut();
             // An empty read range: the CPU never reads this buffer back.
@@ -1519,11 +1625,13 @@ impl Converter12 {
             )?;
             let rects = mapped as *mut u32;
             for (index, crop) in regions.iter().enumerate() {
-                let slot = rects.add(index * 4);
-                *slot = crop.x;
-                *slot.add(1) = crop.y;
-                *slot.add(2) = crop.width;
-                *slot.add(3) = crop.height;
+                let slot = rects.add(index * rect_words(self.pad.is_some()));
+                for (part, rect) in std::iter::once(crop).chain(targets.get(index)).enumerate() {
+                    *slot.add(part * 4) = rect.x;
+                    *slot.add(part * 4 + 1) = rect.y;
+                    *slot.add(part * 4 + 2) = rect.width;
+                    *slot.add(part * 4 + 3) = rect.height;
+                }
             }
             self.regions.Unmap(0, None);
         }
@@ -1541,6 +1649,7 @@ impl Converter12 {
             bias,
             channel_order,
             tone_map,
+            self.pad.unwrap_or_default(),
         );
 
         unsafe {
@@ -2248,6 +2357,7 @@ mod tests {
             -0.5,
             1,
             ToneMap::MaxRgb { sdr_white: 3.0 },
+            [0.25, 0.5, 0.75],
         );
         let at = |name: &str| {
             constants[CBUFFER_FIELDS
@@ -2274,11 +2384,13 @@ mod tests {
         );
         assert_eq!(at("ToneMap"), 2);
         assert_eq!(f32::from_bits(at("SdrWhite")), 3.0);
+        let pad = ["PadR", "PadG", "PadB"].map(|name| f32::from_bits(at(name)));
+        assert_eq!(pad, [0.25, 0.5, 0.75]);
     }
 
     #[test]
     fn no_tone_map_is_code_zero_with_a_white_the_shader_can_divide_by() {
-        let constants = root_constants((8, 8), (8, 8), 1.0, 0.0, 0, ToneMap::None);
+        let constants = root_constants((8, 8), (8, 8), 1.0, 0.0, 0, ToneMap::None, [0.0; 3]);
         assert_eq!(constants[8], 0);
         assert_eq!(f32::from_bits(constants[9]), 1.0);
         assert_eq!(ToneMap::Clip { sdr_white: 2.5 }.code(), 1);
@@ -2316,8 +2428,10 @@ mod tests {
                 for matrix in [Matrix::Bt709, Matrix::Bt601] {
                     for full_range in [false, true] {
                         let yuv = YuvOptions { matrix, full_range };
-                        if let Err(error) = compile_variant(sampling, format, yuv) {
-                            panic!("{sampling:?} {format:?} {yuv:?}: {error}");
+                        for letterbox in [false, true] {
+                            if let Err(error) = compile_variant(sampling, format, yuv, letterbox) {
+                                panic!("{sampling:?} {format:?} {yuv:?} {letterbox}: {error}");
+                            }
                         }
                     }
                 }
@@ -2326,9 +2440,14 @@ mod tests {
     }
 
     #[test]
-    fn a_region_record_is_four_uints() {
+    fn a_region_record_is_as_long_as_the_shader_reads_it() {
         assert!(SHADER_BODY.contains("struct Rect { uint x; uint y; uint w; uint h; };"));
-        assert_eq!(RECT_BYTES, 4 * std::mem::size_of::<u32>() as u64);
+        assert_eq!(rect_words(false), 4);
+        assert!(SHADER_BODY.contains(
+            "struct Rect { uint x; uint y; uint w; uint h; \
+             uint tx; uint ty; uint tw; uint th; };"
+        ));
+        assert_eq!(rect_words(true), 8);
     }
 
     #[test]
@@ -2545,10 +2664,11 @@ mod warp_tests {
             format,
             YuvOptions::default(),
             1,
+            None,
         )
         .expect("converter on WARP");
         converter
-            .process(&texture, 1, 1.0, 0.0, 0, tone_map, &[])
+            .process(&texture, 1, 1.0, 0.0, 0, tone_map, &[], &[])
             .expect("dispatch");
         Some(converter.read_back().expect("readback"))
     }
@@ -2577,8 +2697,9 @@ mod warp_tests {
                 format,
                 YuvOptions::default(),
                 1,
+                None,
             )?;
-            converter.process(&texture, 1, 1.0, 0.0, 0, ToneMap::None, &[])?;
+            converter.process(&texture, 1, 1.0, 0.0, 0, ToneMap::None, &[], &[])?;
             converter.read_back()
         };
         let buffer = run(OutputFormat::Nv12).expect("NV12 buffer on WARP");
@@ -2707,10 +2828,11 @@ mod warp_tests {
                     full_range: false,
                 },
                 1,
+                None,
             )
             .expect("converter on WARP");
             converter
-                .process(&texture, 1, 1.0, 0.0, 0, tone_map, &[])
+                .process(&texture, 1, 1.0, 0.0, 0, tone_map, &[], &[])
                 .expect("an NV12 tone map is accepted");
             let out = converter.read_back().expect("readback");
             let rgb: Vec<[f64; 3]> = row.iter().map(|&p| reference(p, max_rgb)).collect();
@@ -2787,6 +2909,7 @@ mod warp_tests {
             OutputFormat::Bgra8Nhwc,
             YuvOptions::default(),
             1,
+            None,
         )
         .expect("converter on WARP");
         converter
@@ -2797,6 +2920,7 @@ mod warp_tests {
                 0.0,
                 0,
                 ToneMap::Clip { sdr_white: WHITE },
+                &[],
                 &[],
             )
             .expect("dispatch");
@@ -2862,10 +2986,11 @@ mod warp_tests {
             format,
             YuvOptions::default(),
             1,
+            None,
         )
         .expect("converter on WARP");
         converter
-            .process(texture, 1, 1.0, 0.0, 0, tone_map, &[])
+            .process(texture, 1, 1.0, 0.0, 0, tone_map, &[], &[])
             .expect_err("refused")
             .message()
     }

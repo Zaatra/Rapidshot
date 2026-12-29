@@ -34,7 +34,10 @@ from typing import Optional, Sequence, Tuple
 import warnings
 import weakref
 
+import numpy as np
+
 from . import native
+from .geometry import TensorGeometry, letterbox_target
 # Region and crop translation is shared with native.GpuPreprocessor12, which
 # needs it for the same reason and must not drift from this path.
 from .native import _texture_crop, _validate_crop
@@ -63,6 +66,9 @@ _TONE_MAP_SINCE = "0.3.0"
 #: this version; older builds refuse it. Checked where it is asked for, not as
 #: an install floor: nothing else needs this version.
 _NV12_TONE_MAP_SINCE = "0.4.0"
+#: The native release whose GpuConverter12 takes `pad`, for letterboxing.
+_LETTERBOX_SINCE = "0.8.0"
+_FITS = ("stretch", "letterbox")
 
 
 def _takes_tone_map(gpu_converter) -> bool:
@@ -77,6 +83,29 @@ def _takes_tone_map(gpu_converter) -> bool:
     except (TypeError, ValueError):
         return True     # no signature to read; the call itself will say
     return any(p.name == "tone_map" or p.kind is p.VAR_KEYWORD for p in parameters)
+
+
+def _pad_rgb(pad_color, default: int) -> Tuple[float, float, float]:
+    """``pad_color`` as display RGB in 0..1."""
+    given = default if pad_color is None else pad_color
+    try:
+        values = [float(v) for v in ((given,) * 3 if np.ndim(given) == 0 else given)]
+    except (TypeError, ValueError):
+        values = []
+    if len(values) != 3 or not all(0 <= v <= 255 for v in values):
+        raise ValueError(
+            f"pad_color must be one value or (red, green, blue), each 0 to 255, got {pad_color!r}")
+    return values[0] / 255.0, values[1] / 255.0, values[2] / 255.0
+
+
+def _takes_letterbox(gpu_converter) -> bool:
+    """Whether this native build's converter accepts ``pad``. Asked of the
+    signature, as :func:`_takes_tone_map` does and for the same reason."""
+    try:
+        parameters = inspect.signature(gpu_converter).parameters.values()
+    except (TypeError, ValueError):
+        return True     # no signature to read; the call itself will say
+    return any(p.name == "pad" or p.kind is p.VAR_KEYWORD for p in parameters)
 
 
 def _sdr_white_scale(nits: float) -> float:
@@ -203,6 +232,56 @@ class GpuTensor:
     def adapter_luid(self) -> bytes:
         """LUID of the adapter holding this tensor, 8 little-endian bytes."""
         return bytes(self._converter._impl.adapter_luid())
+
+    # -- back to the screen -----------------------------------------------
+
+    @property
+    def geometry(self) -> Tuple[TensorGeometry, ...]:
+        """How the last :meth:`GpuConverter.process` placed the screen in this
+        tensor, one :class:`TensorGeometry` for each region: scale, padding, and
+        :meth:`TensorGeometry.to_screen`.
+
+        They do not change with the next frame. Keep them where the model's
+        answer comes later than that.
+        """
+        return self._converter._geometry()
+
+    def to_screen(self, boxes, index: Optional[int] = None, *, clip: bool = True):
+        """Map a model's boxes from tensor pixels to the desktop.
+
+        Undoes everything between the two: letterbox or stretch, crop, the
+        camera's region, the rotation of the display, and the position of the
+        display or window. The result is in physical pixels of the virtual
+        desktop, as :class:`rapidshot.Region` and ``SetCursorPos`` take them.
+
+        Args:
+            boxes: ``(left, top, right, bottom)`` in the last dimension, in
+                pixels of this tensor: a list, a NumPy or CuPy array, or a Torch
+                tensor. Further columns, such as confidence and class, are left
+                as they are.
+            index: which region of a batch the boxes are from. Only needed when
+                there is more than one.
+            clip: cut boxes off at the edge of what was converted (default). A
+                model's boxes can reach into the padding, which is not on the
+                screen, or is where another window or display is.
+
+        Returns:
+            A new array of the same kind, on the same device. Integers and half
+            precision come back as wider floats: ``float16`` cannot hold every
+            pixel above 2048.
+
+        It is about the **last** frame converted, like the tensor itself; see
+        :attr:`geometry`. A window is taken to be where it was when the frame was
+        captured.
+        """
+        geometry = self.geometry
+        if index is None:
+            if len(geometry) != 1:
+                raise ValueError(
+                    f"this tensor holds {len(geometry)} regions; say with index= which one "
+                    "the boxes are from")
+            index = 0
+        return geometry[index].to_screen(boxes, clip=clip)
 
     # -- CPU escape hatch -------------------------------------------------
 
@@ -674,6 +753,19 @@ class GpuConverter:
             :attr:`output_texture_address` hands the texture to native code.
             The CUDA exports refuse it. ``pixel_format="nv12"`` only; needs a
             GPU with typed UAV writes to NV12, refused clearly where missing.
+        fit: ``"stretch"`` (default) fills the output, and distorts whatever has
+            another shape. ``"letterbox"`` keeps the shape: the picture is made
+            as large as fits, centred, and padded. In the same dispatch, and for
+            each region of a batch on its own. Rounded as Ultralytics does it.
+            Needs rapidshot-native 0.8.0.
+        pad_color: what the padding holds: one value or ``(red, green, blue)``,
+            each 0 to 255 whatever the output's range is. 114 by default, as YOLO
+            models are trained with, and black for ``pixel_format``. It goes
+            through ``normalize`` and ``bgr`` like a pixel, and is not tone
+            mapped. ``fit="letterbox"`` only.
+
+    **Boxes back to the screen:** :meth:`GpuTensor.to_screen` maps what a model
+    found to desktop coordinates, whichever of the above was used.
 
     **Multi-ROI.** ``process(frame, regions=[...])`` converts every region to
     the same output size in **one** GPU dispatch and returns an
@@ -741,8 +833,14 @@ class GpuConverter:
         tone_map: Optional[str] = None,
         output_color_space: str = "srgb",
         output: str = "buffer",
+        fit: str = "stretch",
+        pad_color=None,
     ) -> None:
         gpu_converter = native.require_feature("GpuConverter12")
+        if fit not in _FITS:
+            raise ValueError(f"fit must be one of {_FITS}, got {fit!r}")
+        if pad_color is not None and fit != "letterbox":
+            raise ValueError("pad_color needs fit='letterbox'; a stretched picture has no padding")
         if output not in ("buffer", "texture"):
             raise ValueError(f"output must be 'buffer' or 'texture', got {output!r}")
         if output == "texture" and (pixel_format or "").lower() != "nv12":
@@ -847,6 +945,19 @@ class GpuConverter:
             native_layout = layout
         self._refuse_linear(frame, yuv=layout == "yuv420", dtype=dtype)
 
+        letterbox = {}      # an older extension does not know the argument
+        if fit == "letterbox":
+            letterbox["pad"] = _pad_rgb(pad_color, 114 if pixel_format is None else 0)
+            if not _takes_letterbox(gpu_converter):
+                installed = native.extension_version() or "an unknown version"
+                raise RuntimeError(
+                    f"fit='letterbox' requires rapidshot-native >= {_LETTERBOX_SINCE}; the "
+                    f"installed extension is {installed}. Upgrade it, or rebuild it if you "
+                    "build it yourself.")
+        self._fit = fit
+        # (surface, source rectangles, targets) of the last process()
+        self._placed = None
+
         self._impl = gpu_converter(
             native._texture_address(frame, leased=True),
             width,
@@ -857,6 +968,7 @@ class GpuConverter:
             full_range=bool(full_range),
             batch=batch,
             layout=native_layout,
+            **letterbox,
         )
         self.out_width = width
         self.out_height = height
@@ -1066,14 +1178,28 @@ class GpuConverter:
                     raise ValueError(f"regions[{index}]: {error}") from None
                 texture_regions.append(_texture_crop(frame, checked))
             native_args = dict(regions=texture_regions)
+            sources = texture_regions
             count = len(regions)
         else:
-            native_args = dict(
-                crop=_texture_crop(
-                    frame, self._crop if crop is None else _validate_crop(frame, crop)
-                )
+            source = _texture_crop(
+                frame, self._crop if crop is None else _validate_crop(frame, crop)
             )
+            native_args = dict(crop=source)
+            sources = [source]
             count = 1
+        surface = getattr(frame, "_surface", None)
+        if sources[0] is None and surface is not None:
+            sources = [(0, 0, surface.width, surface.height)]   # all of it
+        size = (self.out_width, self.out_height)
+        if self._fit == "letterbox":
+            if sources[0] is None:
+                raise ValueError(
+                    "fit='letterbox' needs to know the size of the captured surface, which "
+                    "this frame of a rotated display does not say")
+            targets = [letterbox_target(source[2:], size) for source in sources]
+            native_args["targets"] = targets
+        else:
+            targets = [(0, 0) + size] * count
         # The SRV is B8G8R8A8_UNORM, so the texture fetch *already* returns
         # 0..1 — the hardware normalises on read. Dividing by 255 here would
         # normalise twice and hand the model a tensor 255x too dark, which is
@@ -1098,7 +1224,30 @@ class GpuConverter:
         # Only after the dispatch succeeded: a refused call must not shrink
         # the shape describing the result that is still in the buffer.
         self._count = count
+        self._placed = surface, sources, targets
         return self._tensor
+
+    def _geometry(self) -> Tuple[TensorGeometry, ...]:
+        if self._placed is None:
+            raise RuntimeError("nothing has been converted yet; call process() first")
+        surface, sources, targets = self._placed
+        if sources[0] is None:
+            raise RuntimeError(
+                "this frame of a rotated display does not say how large its surface is")
+        return tuple(
+            TensorGeometry(
+                size=(self.out_width, self.out_height),
+                content=(tx, ty, tx + tw, ty + th),
+                source=(x, y, x + w, y + h),
+                surface=surface,
+            )
+            for (x, y, w, h), (tx, ty, tw, th) in zip(sources, targets)
+        )
+
+    @property
+    def fit(self) -> str:
+        """``"stretch"`` or ``"letterbox"``."""
+        return self._fit
 
     @property
     def crop(self) -> Optional[Tuple[int, int, int, int]]:
@@ -1125,8 +1274,6 @@ class GpuConverter:
 
     def _slots(self, raw):
         """Whole-buffer bytes -> the slots the last call filled, as NumPy."""
-        import numpy as np
-
         array = np.frombuffer(raw, dtype=np.dtype(self.dtype)).reshape(self._capacity_shape)
         return array if self.pixel_format is not None else array[: self._count]
 

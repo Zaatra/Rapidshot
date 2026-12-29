@@ -293,6 +293,25 @@ def test_multi_roi_block_returns_the_documented_shape():
 
 
 @needs_native
+def test_letterbox_block():
+    from rapidshot.converter import _takes_letterbox
+    if not _takes_letterbox(native.require().GpuConverter12):
+        pytest.skip("the installed extension has no letterbox")
+    camera = _camera()
+    try:
+        with _frame(camera) as frame:
+            converter = rapidshot.GpuConverter(frame, (640, 640), fit="letterbox")
+            tensor = converter.process(frame)
+            assert tensor.numpy().shape == (1, 3, 640, 640)
+            whole = tensor.to_screen([[0, 0, 640, 640, 0.9, 3]])
+            assert whole.shape == (1, 6)
+            assert whole[0, 2] - whole[0, 0] == frame.width and whole[0, 3] - whole[0, 1] == frame.height
+            assert tensor.geometry[0].to_screen([[0, 0, 640, 640]]).shape == (1, 4)
+    finally:
+        camera.release()
+
+
+@needs_native
 def test_payload_sizes_in_the_readme_table():
     """The README publishes three byte counts at 640². They come from here.
 

@@ -100,6 +100,12 @@ _user32.IsWindow.restype = wintypes.BOOL
 _user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
 _user32.MonitorFromWindow.restype = wintypes.HMONITOR
 _MONITOR_DEFAULTTONEAREST = 2
+_dwmapi = ctypes.WinDLL("dwmapi")
+_dwmapi.DwmGetWindowAttribute.argtypes = [
+    wintypes.HWND, wintypes.DWORD, ctypes.POINTER(wintypes.RECT), wintypes.DWORD]
+_dwmapi.DwmGetWindowAttribute.restype = ctypes.c_long
+_DWMWA_EXTENDED_FRAME_BOUNDS = 9
+_MINIMISED = -32000     # Where Windows puts a minimised window
 
 
 class _MONITORINFOEXW(ctypes.Structure):
@@ -142,6 +148,9 @@ class WgcMonitorGeometry:
     def connected(self) -> bool:
         return self.output.connected
 
+    def screen_origin(self) -> Tuple[int, int]:
+        return self.output.screen_origin()
+
     def update_desc(self) -> None:
         self.output.update_desc()
         self._size = tuple(_require().wgc_item_size(monitor=self.hmonitor))
@@ -183,6 +192,17 @@ class WindowGeometry:
                 f"Window 0x{self.hwnd:x} has no content to capture.")
         monitor = _user32.MonitorFromWindow(self.hwnd, _MONITOR_DEFAULTTONEAREST)
         self._devicename = _monitor_device_name(monitor) if monitor else ""
+
+    def screen_origin(self) -> Optional[Tuple[int, int]]:
+        """Desktop position of the window now, or ``None`` if it is minimised or
+        gone. Of its frame without the drop shadow, which is what WGC captures."""
+        bounds = wintypes.RECT()
+        if _dwmapi.DwmGetWindowAttribute(self.hwnd, _DWMWA_EXTENDED_FRAME_BOUNDS,
+                                         ctypes.byref(bounds), ctypes.sizeof(bounds)) != 0:
+            return None
+        if bounds.left <= _MINIMISED or bounds.top <= _MINIMISED:
+            return None
+        return bounds.left, bounds.top
 
     @property
     def resolution(self) -> Tuple[int, int]:

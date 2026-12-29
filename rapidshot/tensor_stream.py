@@ -72,8 +72,8 @@ class TensorStream:
             Turn off only when you synchronise yourself.
         **options: passed to :class:`GpuConverter` — ``dtype``, ``layout``,
             ``sampling``, ``normalize``, ``bgr``, ``crop``, ``batch``,
-            ``pixel_format``, ``matrix``, ``full_range``. ``batch`` defaults
-            to ``len(regions)``.
+            ``pixel_format``, ``matrix``, ``full_range``, ``fit``,
+            ``pad_color``. ``batch`` defaults to ``len(regions)``.
 
     Each yielded :class:`GpuTensor` is valid until the next iteration. It is the
     same object every time — unless the converter had to be rebuilt, which

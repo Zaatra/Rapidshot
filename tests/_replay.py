@@ -84,6 +84,9 @@ class FakeOutput:
     def surface_size(self):
         return self._native
 
+    def screen_origin(self):
+        return 0, 0
+
     @property
     def resolution(self):
         width, height = self._native

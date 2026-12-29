@@ -28,6 +28,7 @@ from rapidshot.util.errors import ( # Added for Phase 2
     RapidShotProtectedContentError,
     RapidShotSourceClosedError,
 )
+from rapidshot.geometry import Surface
 from rapidshot.identity import FrameId
 from rapidshot.recovery import CaptureGap, DuplicationLock
 from rapidshot.tile_stream import ChangeSubscription, TileReader, _TileStream
@@ -1640,9 +1641,18 @@ class ScreenCapture:
             backend=self._backend_name,
             source=self._source,
             camera_id=self._camera_id,
+            surface=self._surface_on_screen(),
         )
         self._live_frame = frame
         return frame
+
+    def _surface_on_screen(self) -> Optional[Surface]:
+        """Where the captured surface is on the desktop. A window's position is
+        asked for with each frame, because windows move without a rebuild."""
+        origin = self._output.screen_origin()
+        if origin is None:
+            return None
+        return Surface(*origin, *self._output.surface_size, self.rotation_angle)
 
     def _identify_frame(self) -> FrameId:
         """Number the image just acquired. Called once for each, by every path.

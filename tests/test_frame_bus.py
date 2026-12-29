@@ -26,6 +26,7 @@ pytestmark = pytest.mark.skipif(
 
 from rapidshot._frame_bus import FrameBus, _texture_at  # noqa: E402
 from rapidshot.frame import Frame  # noqa: E402
+from rapidshot.geometry import Surface  # noqa: E402
 from rapidshot.memory_pool import PoolExhaustedError  # noqa: E402
 
 WIDTH, HEIGHT = 256, 128
@@ -68,7 +69,8 @@ class Screen:
         self._waiting, self._live, self.grabs = False, True, self.grabs + 1
         return Frame(texture=_texture_at(self.pointer), on_release=self._back,
                      region=(0, 0, *self.size), rotation_angle=0, present_time_qpc=self.number,
-                     sequence=self.number, generation=self.generation, source_id=1000 + self.generation)
+                     sequence=self.number, generation=self.generation, source_id=1000 + self.generation,
+                     surface=Surface(-300, 40, *self.size))
 
     def _back(self):
         self._live = False
@@ -640,6 +642,14 @@ def test_bus_frames_reach_cuda(screen, bus):
                 except CrossAdapterRequired:
                     pytest.skip("no CUDA device on the adapter that captures")
                 assert int(cp.min(tensor)) == int(cp.max(tensor)) == number
+
+
+def test_boxes_from_a_bus_frame_go_back_to_the_screen(screen, bus):
+    consumer = bus.add_consumer()
+    show(screen, bus)
+    with consumer.latest() as frame:
+        tensor = rapidshot.GpuConverter(frame, (64, 64), crop=(20, 10, 84, 74)).process(frame)
+    assert tensor.to_screen([[1, 2, 3, 4]]).tolist() == [[-279, 52, -277, 54]]
 
 
 def test_paths_that_need_the_capture_context_refuse_these_frames(screen, bus):

@@ -10,6 +10,33 @@ each release can be traced back to the plan it implements.
 
 ## [Unreleased]
 
+### Added — letterboxing, and a model's boxes back on the screen
+
+- **`GpuConverter(..., fit="letterbox")`** keeps the shape of what it converts and
+  pads the rest, in the same dispatch. Layout and rounding are Ultralytics', and
+  each region of a batch gets its own. `pad_color` is 114 by default, and black for
+  NV12 and P010. Works with every output format, `TensorStream` included. Needs
+  `rapidshot-native` 0.8.0; everything else goes on working with 0.5.0.
+- **`tensor.to_screen(boxes)`** maps boxes from tensor pixels to physical pixels of
+  the desktop: through letterbox or stretch, crop, the camera's region, rotation,
+  and the position of the display or window. Lists, NumPy, CuPy and Torch; further
+  columns are kept. Boxes are cut off where the picture ends, unless `clip=False`.
+- **`tensor.geometry`** has the same for each region, with `scale` and `padding`,
+  and stays valid after the next frame.
+
+Against a CPU reference the picture is at most 0.72 of one 8-bit level off, on
+random noise, as a stretched one is. On an Intel GPU a letterboxed 640x640 tensor
+took 0.34 ms from 1080p and 0.47 ms from 4K, a stretched one 0.35 and 0.56 ms. On
+two real displays, with both capture APIs, and for windows that move, a mark found
+in the tensor was mapped to within one pixel of where Windows says it is. With a
+whole 1080p display in 640x640, where one tensor pixel is three on the screen, the
+test allows 2.5.
+
+**Not tested:** Torch tensors and CuPy arrays in `to_screen()`, NVIDIA and AMD,
+displays with different scaling, and a display that is really rotated. The rotation
+was tested with rotated test pictures. On a rotated display a tensor still shows the
+picture unrotated, as before; its boxes are mapped back to the rotated desktop.
+
 ## [2.10.0] - 2026-12-29: Screen changes as a stream, with rapidshot-native 0.7.0
 
 Exact changed tiles now come from a running stream, for any number of consumers,
