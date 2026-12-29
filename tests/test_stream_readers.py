@@ -42,8 +42,8 @@ def test_readers_coming_going_and_failing_each_get_exact_maps(replay, monkeypatc
     camera, player, _ = stream(replay, timeline, pool=int(rng.integers(2, 5)))
     seen, readers, pending = Counter(), [], {}
 
-    def join():
-        options = {"policy": QUEUE_POLICIES[rng.integers(3)]}
+    def join(policy=None):
+        options = {"policy": policy or QUEUE_POLICIES[rng.integers(3)]}
         if rng.random() < 0.5:
             options["max_buffer_len"] = int(rng.integers(1, 5))
         consumer = add(camera, player, **options)
@@ -51,13 +51,16 @@ def test_readers_coming_going_and_failing_each_get_exact_maps(replay, monkeypatc
         readers.append(consumer)
         seen[options["policy"]] += 1
 
-    for _ in range(3):
-        join()
+    # One of each. Left to chance, a policy was missing now and then: what is drawn
+    # also depends on how far the capture thread has got, so a seed repeats no run.
+    for policy in rng.permutation(QUEUE_POLICIES):
+        join(str(policy))
     while player.now < end:
         advance(camera, player, min(end, player.now + int(rng.integers(1, 60))))
-        if rng.random() < 0.15:
+        # The first step always has one join and one close, for the same reason.
+        if rng.random() < 0.15 or not seen["closed"]:
             join()
-        if len(readers) > 3 and rng.random() < 0.2:
+        if len(readers) > 3 and (rng.random() < 0.2 or not seen["closed"]):
             readers.pop(rng.integers(len(readers))).source.close()
             seen["closed"] += 1
         for consumer in readers:
