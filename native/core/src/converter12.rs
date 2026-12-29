@@ -901,6 +901,8 @@ pub struct Converter12 {
     fence: ID3D12Fence,
     fence_value: std::cell::Cell<u64>,
     fence_event: HANDLE,
+    /// `fence` again, for another API to wait on; see `share_fence`.
+    shared_fence: std::cell::RefCell<Option<(ID3D12Fence, HANDLE)>>,
     root_signature: ID3D12RootSignature,
     pso: ID3D12PipelineState,
     heap: ID3D12DescriptorHeap,
@@ -1303,6 +1305,7 @@ impl Converter12 {
             fence_value: std::cell::Cell::new(0),
             texture_copy: std::cell::RefCell::new(None),
             fence_event,
+            shared_fence: std::cell::RefCell::new(None),
             root_signature,
             pso,
             heap,
@@ -1371,8 +1374,51 @@ impl Converter12 {
     fn signal(&self) -> windows::core::Result<u64> {
         let value = self.fence_value.get() + 1;
         self.fence_value.set(value);
+        // First, so that whoever has waited for `fence` may release both.
+        if let Some((shared, _)) = self.shared_fence.borrow().as_ref() {
+            unsafe { self.queue.Signal(shared, value)? };
+        }
         unsafe { self.queue.Signal(&self.fence, value)? };
         Ok(value)
+    }
+
+    /// The handle of a fence that reaches `submitted()` when that work is done, so
+    /// that CUDA can wait for a conversion on the GPU. Made on the first call; a
+    /// converter that is never asked signals one fence, as before. Borrowed: closed
+    /// with the converter.
+    ///
+    /// For the experiment in `benchmarks/cuda_overlap.py` (ROADMAP 2.11). It goes
+    /// if that shows no gain.
+    pub fn share_fence(&self) -> windows::core::Result<HANDLE> {
+        if let Some((_, handle)) = self.shared_fence.borrow().as_ref() {
+            return Ok(*handle);
+        }
+        // Everything before is done, so the new fence starts where the old one is.
+        let submitted = self.fence_value.get();
+        self.wait_until(submitted)?;
+        let fence: ID3D12Fence = unsafe {
+            self.device
+                .CreateFence(submitted, D3D12_FENCE_FLAG_SHARED)?
+        };
+        let handle = unsafe {
+            self.device
+                .CreateSharedHandle(&fence, None, GENERIC_ALL, None)?
+        };
+        *self.shared_fence.borrow_mut() = Some((fence, handle));
+        Ok(handle)
+    }
+
+    /// The fence value of the newest work.
+    pub fn submitted(&self) -> u64 {
+        self.fence_value.get()
+    }
+
+    /// The value `share_fence`'s fence has reached, if there is one.
+    pub fn shared_fence_completed(&self) -> Option<u64> {
+        let shared = self.shared_fence.borrow();
+        shared
+            .as_ref()
+            .map(|(fence, _)| unsafe { fence.GetCompletedValue() })
     }
 
     fn wait_until(&self, value: u64) -> windows::core::Result<()> {
@@ -1445,6 +1491,9 @@ impl Converter12 {
     /// 2026-11-17 through Python: during `process` another Python thread made
     /// 36% of its idle progress, and an encoder thread's NVENC call went from
     /// 4.2 to 13.5 ms.
+    ///
+    /// Without `wait` there is no event, and the caller keeps the captured frame
+    /// until `unfinished` says that nothing is.
     #[allow(clippy::too_many_arguments)]
     pub fn process_deferred(
         &self,
@@ -1457,6 +1506,7 @@ impl Converter12 {
         turns: u32,
         regions: &[Crop],
         targets: &[Crop],
+        wait: bool,
     ) -> windows::core::Result<Option<HANDLE>> {
         self.submit_process(
             d3d11_texture,
@@ -1469,7 +1519,11 @@ impl Converter12 {
             regions,
             targets,
         )?;
-        self.arm_gpu_wait()
+        if wait {
+            self.arm_gpu_wait()
+        } else {
+            self.signal().map(|_| None)
+        }
     }
 
     /// Signal the queue, and return an event set when the GPU reaches the
@@ -2198,6 +2252,11 @@ impl Drop for Converter12 {
         if !self.shared_output_handle.is_invalid() {
             unsafe {
                 let _ = CloseHandle(self.shared_output_handle);
+            }
+        }
+        if let Some((_, handle)) = self.shared_fence.borrow_mut().take() {
+            unsafe {
+                let _ = CloseHandle(handle);
             }
         }
         if !self.fence_event.is_invalid() {
