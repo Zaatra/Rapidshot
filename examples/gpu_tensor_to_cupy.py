@@ -110,7 +110,7 @@ class CudaTensor:
 
     def __init__(self, preprocessor, shape, device=None):
         self._cuda = ctypes.WinDLL("nvcuda.dll")
-        self._cuda.cuMemFree.argtypes = [ctypes.c_ulonglong]
+        self._cuda.cuMemFree_v2.argtypes = [ctypes.c_ulonglong]
         # Set before anything can fail, so close() on a partial construction
         # still knows which device to synchronise.
         self._device = 0
@@ -202,7 +202,7 @@ class CudaTensor:
             # owner is None and the caller can drop everything keeping its
             # storage mapped while still holding a normal-looking array.
             #
-            # CUDA requires this pointer be released with cuMemFree *before*
+            # CUDA requires this pointer be released with cuMemFree_v2 *before*
             # the external-memory object is destroyed; destroying the object
             # does not release the mapping. Held so close() can order that.
             self._device_ptr = ptr.value
@@ -279,7 +279,7 @@ class CudaTensor:
         # Never unmap while CUDA work is still queued against the pointer.
         self.sync()  # On failure retain the mapping; freeing in-flight memory is unsafe.
         if self._device_ptr is not None:
-            self._cuda.cuMemFree(ctypes.c_ulonglong(self._device_ptr))
+            self._cuda.cuMemFree_v2(ctypes.c_ulonglong(self._device_ptr))
             self._device_ptr = None
         if self._ext:
             self._cuda.cuDestroyExternalMemory(self._ext)

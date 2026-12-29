@@ -480,7 +480,9 @@ class _CudaView:
         self._cuda = _load_cuda_driver()
         # Declared so ctypes converts each argument to the width the driver
         # reads, instead of guessing from the Python value.
-        self._cuda.cuMemFree.argtypes = [ctypes.c_ulonglong]
+        # _v2: the plain name is still exported, for programs from before 64-bit
+        # device pointers, and always fails with 201 in a context of today's.
+        self._cuda.cuMemFree_v2.argtypes = [ctypes.c_ulonglong]
         self._cuda.cuImportExternalMemory.argtypes = [
             ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(_ExternalMemoryHandleDesc)
         ]
@@ -552,9 +554,9 @@ class _CudaView:
             with self._cp.cuda.Device(self._device):
                 self._cp.cuda.runtime.deviceSynchronize()
                 if self._device_ptr is not None:
-                    code = self._cuda.cuMemFree(ctypes.c_ulonglong(self._device_ptr))
+                    code = self._cuda.cuMemFree_v2(ctypes.c_ulonglong(self._device_ptr))
                     if code:
-                        logger.warning(f"cuMemFree failed with CUDA error {code}")
+                        logger.warning(f"cuMemFree_v2 failed with CUDA error {code}")
                     self._device_ptr = None
                 if self._ext:
                     code = self._cuda.cuDestroyExternalMemory(self._ext)
