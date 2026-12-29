@@ -4279,8 +4279,27 @@ model, stays with the consumer.
 >   both APIs, edges were up to 16 pixels from those of the same photo seen close up.
 >   PyTorch moves them as much (8 to 17), so that is the model at a third of the size.
 >
-> **Open:** NVIDIA and AMD, a CI job, and publishing it, which
+> - **A CI job** (`ort` in `ci.yml`): both ONNX Runtime packages, at both ends of their
+>   Python versions, on WARP. It uses the native wheel the job before it built.
+>
+> **Open:** NVIDIA and AMD, and publishing it, which
 > has to come after RapidShot 2.11, the oldest version it accepts.
+
+> **The overlap experiment: ready 2026-12-29, not run.** It needs the RTX laptop in
+> NVIDIA-only mode: `benchmarks/cuda_overlap.py`, one command, about 10 minutes. Its
+> last line is the decision. Settled while building it:
+>
+> - **Only the conversion's fence is needed**, for CUDA to wait on. The other direction,
+>   the GPU waiting for CUDA to leave the buffer, would hold a frame chosen before the
+>   buffer was free, which is older than one chosen afterwards.
+> - **Taking the next frame early makes it older when CUDA is the bottleneck**: it waits
+>   its turn. With a stand-in for CUDA, busy for 12 ms, eager overlap added 16 to 25 ms.
+>   So a fifth way takes the frame just before CUDA finishes; the most that can save is
+>   the conversion, about 0.3 ms, and the CPU's wake-ups.
+> - **Two converters in turn already overlap**, with no new code. A fence has to beat
+>   that too.
+> - The shared fence is in the extension for this only: made when first asked for,
+>   reachable from no public Python class, and to be removed if the answer is no.
 
 **The overlap item is an experiment because the nearest measurement went the
 other way.** On the hybrid laptop § 7.0's GPU-side semaphore wait bought no

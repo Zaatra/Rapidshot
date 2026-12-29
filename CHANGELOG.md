@@ -62,6 +62,8 @@ resize is still bilinear, not the bicubic one of CLIP's own preprocessing.
   depend on ONNX Runtime. Not on PyPI yet.
 - **`benchmarks/ort_bridge.py`** compares it with reading the tensor back and with
   preparing it on the CPU, for any model.
+- GitHub tests it on every change, with both ONNX Runtime packages it accepts, on
+  Windows' software renderer.
 
 On an Intel integrated GPU, YOLO11n took 15.8-17.2 ms a frame from 1080p against
 17.9-19.8 ms through a read-back, and 1.0-2.6 ms of CPU time against 17. It found what
@@ -96,7 +98,8 @@ window is.
   waited for a consumer that signals from another Python thread: the release kept
   Python from running while it waited.
 - The CUDA mapping behind `to_cupy()` is undone on its own device whichever thread
-  does it. **Checked against a stand-in for the CUDA driver only.**
+  does it. **Checked against a stand-in for the CUDA driver only**;
+  `tests/test_cuda_model_ready.py` is ready for an NVIDIA PC.
 
 ### Fixed — `CrossAdapterTransfer` could hang
 
