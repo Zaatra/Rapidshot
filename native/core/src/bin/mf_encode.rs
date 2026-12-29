@@ -604,7 +604,16 @@ fn encode(args: &[String]) -> Res<()> {
                 .expect("updated frames carry a texture");
             unsafe { context.CopyResource(&shared_src, &frame) };
             dup.release_frame();
-            converter.process(&shared_src, 1, 1.0, 0.0, 0, ToneMap::None, &region, &[])?;
+            converter.process(
+                &shared_src,
+                1,
+                [1.0; 3],
+                [0.0; 3],
+                0,
+                ToneMap::None,
+                &region,
+                &[],
+            )?;
             converted_once = true;
         }
         let ready = qpc();

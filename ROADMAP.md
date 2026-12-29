@@ -4203,6 +4203,14 @@ model, stays with the consumer.
 > 640x640, where a tensor pixel is three on the screen. **Not done:** Torch and CuPy boxes, NVIDIA, a
 > display that is really rotated, displays with different scaling.
 
+> **Per-channel mean and std: built 2026-12-29.** `normalize="imagenet"` or
+> `"clip"`, or `mean=` and `std=`. The shader's one scale and bias became one per
+> colour; what is the same for all three is still passed as one number, so older
+> extensions go on working. Given as red, green, blue even with `bgr=True`, as
+> `pad_color` is. Within 2e-6 of the CPU recipe in FP32, and the constants were
+> compared with the published sources. Cost on Machine A: 0.014 ms from 1080p, 0.002
+> from 4K. It is the normalisation that matches: CLIP's bicubic resize is not here.
+
 **The overlap item is an experiment because the nearest measurement went the
 other way.** On the hybrid laptop § 7.0's GPU-side semaphore wait bought no
 latency (35.96 ms p50 against 35.13 ms blocking) and cost more CPU. That was the

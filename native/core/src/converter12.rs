@@ -51,7 +51,7 @@ use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFIN
 
 const GENERIC_ALL: u32 = 0x1000_0000;
 /// Size of the shader's `Params` cbuffer, in 32-bit values.
-const CONSTANT_COUNT: usize = 13;
+const CONSTANT_COUNT: usize = 17;
 /// The shader's `Params` cbuffer, field by field, in register order. The
 /// tests pin it against the HLSL, so a field added to one and not the other
 /// fails there rather than shifting every later constant by one slot.
@@ -62,8 +62,12 @@ const CBUFFER_FIELDS: [&str; CONSTANT_COUNT] = [
     "OutHeight",
     "SrcWidth",
     "SrcHeight",
-    "Scale",
-    "Bias",
+    "ScaleR",
+    "ScaleG",
+    "ScaleB",
+    "BiasR",
+    "BiasG",
+    "BiasB",
     "ChannelOrder",
     "Plane",
     "ToneMap",
@@ -73,7 +77,7 @@ const CBUFFER_FIELDS: [&str; CONSTANT_COUNT] = [
     "PadB",
 ];
 /// Index of `Plane`, the one constant rewritten between the two YUV passes.
-const PLANE_CONSTANT: usize = 7;
+const PLANE_CONSTANT: usize = 11;
 /// `sizeof(Rect)` in the shader, in `uint`s: the source rectangle, and in a
 /// letterbox variant also the rectangle of the output it fills.
 const fn rect_words(letterbox: bool) -> usize {
@@ -303,8 +307,8 @@ impl ToneMap {
 fn root_constants(
     out_size: (u32, u32),
     src_size: (u32, u32),
-    scale: f32,
-    bias: f32,
+    scale: [f32; 3],
+    bias: [f32; 3],
     channel_order: u32,
     tone_map: ToneMap,
     pad: [f32; 3],
@@ -314,8 +318,12 @@ fn root_constants(
         out_size.1,
         src_size.0,
         src_size.1,
-        scale.to_bits(),
-        bias.to_bits(),
+        scale[0].to_bits(),
+        scale[1].to_bits(),
+        scale[2].to_bits(),
+        bias[0].to_bits(),
+        bias[1].to_bits(),
+        bias[2].to_bits(),
         channel_order,
         0,
         tone_map.code(),
@@ -343,8 +351,12 @@ cbuffer Params : register(b0)
     uint OutHeight;
     uint SrcWidth;
     uint SrcHeight;
-    float Scale;
-    float Bias;
+    float ScaleR;          // value * scale + bias, per colour whatever ChannelOrder
+    float ScaleG;          // is: this is where a mean and std go
+    float ScaleB;
+    float BiasR;
+    float BiasG;
+    float BiasB;
     uint  ChannelOrder;   // 0 = RGB, 1 = BGR
     uint  Plane;           // YUV outputs only: 0 = luma plane, 1 = chroma plane
     uint  ToneMap;         // 0 = none, 1 = clip, 2 = max-RGB; linear scRGB input only
@@ -447,14 +459,15 @@ float4 display_at(uint x, uint y)
     return float4(to_display(texel), (ToneMap == 0) ? texel.w : 1.0f);
 }
 
-// Channel order and scale/bias applied. RGB when ChannelOrder == 0.
+// Scale/bias and channel order applied. RGB when ChannelOrder == 0.
 float3 shade(uint x, uint y)
 {
-    float3 rgb = display_at(x, y).xyz;
+    float3 rgb = display_at(x, y).xyz * float3(ScaleR, ScaleG, ScaleB)
+        + float3(BiasR, BiasG, BiasB);
     float c0 = (ChannelOrder == 0) ? rgb.x : rgb.z;
     float c1 = rgb.y;
     float c2 = (ChannelOrder == 0) ? rgb.z : rgb.x;
-    return float3(c0, c1, c2) * Scale + Bias;
+    return float3(c0, c1, c2);
 }
 
 #if OUTPUT == 1
@@ -523,7 +536,7 @@ void CSMain(uint3 tid : SV_DispatchThreadID)
 }
 
 #elif OUTPUT == 2
-// BGRA8 NHWC -- a resized frame. Deliberately ignores Scale, Bias and
+// BGRA8 NHWC -- a resized frame. Deliberately ignores scale, bias and
 // ChannelOrder: this output is meant to be indistinguishable from what grab()
 // hands back, only smaller, so a consumer can treat it as an ordinary frame.
 // That includes the tone map, and grab()'s opaque alpha when one is applied.
@@ -1331,6 +1344,9 @@ impl Converter12 {
     /// its slot it is resized to, with the padding around it. Exactly one per
     /// region there, and none for a converter without `pad`.
     ///
+    /// `scale` and `bias` are red, green, blue: `value * scale + bias` of the
+    /// 0..1 value, before `channel_order`. The byte and YUV outputs ignore them.
+    ///
     /// `tone_map` says whether this frame is linear scRGB to be brought into
     /// sRGB first. Refused for YUV output, for an SDR white that is not a
     /// positive number, and for an 8-bit surface, which is never linear.
@@ -1339,8 +1355,8 @@ impl Converter12 {
         &self,
         d3d11_texture: &ID3D11Texture2D,
         source_id: u64,
-        scale: f32,
-        bias: f32,
+        scale: [f32; 3],
+        bias: [f32; 3],
         channel_order: u32,
         tone_map: ToneMap,
         regions: &[Crop],
@@ -1373,8 +1389,8 @@ impl Converter12 {
         &self,
         d3d11_texture: &ID3D11Texture2D,
         source_id: u64,
-        scale: f32,
-        bias: f32,
+        scale: [f32; 3],
+        bias: [f32; 3],
         channel_order: u32,
         tone_map: ToneMap,
         regions: &[Crop],
@@ -1427,8 +1443,8 @@ impl Converter12 {
     pub fn process_leased(
         &self,
         lease: &super::frame_ring::Lease,
-        scale: f32,
-        bias: f32,
+        scale: [f32; 3],
+        bias: [f32; 3],
         channel_order: u32,
         tone_map: ToneMap,
         regions: &[Crop],
@@ -1470,8 +1486,8 @@ impl Converter12 {
         &self,
         d3d11_texture: &ID3D11Texture2D,
         source_id: u64,
-        scale: f32,
-        bias: f32,
+        scale: [f32; 3],
+        bias: [f32; 3],
         channel_order: u32,
         tone_map: ToneMap,
         regions: &[Crop],
@@ -1498,8 +1514,8 @@ impl Converter12 {
         d3d11_texture: &ID3D11Texture2D,
         source_id: u64,
         lease: Option<&super::frame_ring::Lease>,
-        scale: f32,
-        bias: f32,
+        scale: [f32; 3],
+        bias: [f32; 3],
         channel_order: u32,
         tone_map: ToneMap,
         regions: &[Crop],
@@ -2353,8 +2369,8 @@ mod tests {
         let constants = root_constants(
             (640, 480),
             (2560, 1600),
-            255.0,
-            -0.5,
+            [255.0, 254.0, 253.0],
+            [-0.5, -0.25, 0.125],
             1,
             ToneMap::MaxRgb { sdr_white: 3.0 },
             [0.25, 0.5, 0.75],
@@ -2374,8 +2390,9 @@ mod tests {
             ),
             (640, 480, 2560, 1600)
         );
-        assert_eq!(f32::from_bits(at("Scale")), 255.0);
-        assert_eq!(f32::from_bits(at("Bias")), -0.5);
+        let three = |names: [&str; 3]| names.map(|name| f32::from_bits(at(name)));
+        assert_eq!(three(["ScaleR", "ScaleG", "ScaleB"]), [255.0, 254.0, 253.0]);
+        assert_eq!(three(["BiasR", "BiasG", "BiasB"]), [-0.5, -0.25, 0.125]);
         assert_eq!(at("ChannelOrder"), 1);
         assert_eq!(
             at("Plane"),
@@ -2384,15 +2401,24 @@ mod tests {
         );
         assert_eq!(at("ToneMap"), 2);
         assert_eq!(f32::from_bits(at("SdrWhite")), 3.0);
-        let pad = ["PadR", "PadG", "PadB"].map(|name| f32::from_bits(at(name)));
-        assert_eq!(pad, [0.25, 0.5, 0.75]);
+        assert_eq!(three(["PadR", "PadG", "PadB"]), [0.25, 0.5, 0.75]);
     }
 
     #[test]
     fn no_tone_map_is_code_zero_with_a_white_the_shader_can_divide_by() {
-        let constants = root_constants((8, 8), (8, 8), 1.0, 0.0, 0, ToneMap::None, [0.0; 3]);
-        assert_eq!(constants[8], 0);
-        assert_eq!(f32::from_bits(constants[9]), 1.0);
+        let constants = root_constants(
+            (8, 8),
+            (8, 8),
+            [1.0; 3],
+            [0.0; 3],
+            0,
+            ToneMap::None,
+            [0.0; 3],
+        );
+        let at =
+            |name: &str| constants[CBUFFER_FIELDS.iter().position(|f| *f == name).expect(name)];
+        assert_eq!(at("ToneMap"), 0);
+        assert_eq!(f32::from_bits(at("SdrWhite")), 1.0);
         assert_eq!(ToneMap::Clip { sdr_white: 2.5 }.code(), 1);
         assert_eq!(ToneMap::Clip { sdr_white: 2.5 }.sdr_white(), 2.5);
     }
@@ -2668,7 +2694,7 @@ mod warp_tests {
         )
         .expect("converter on WARP");
         converter
-            .process(&texture, 1, 1.0, 0.0, 0, tone_map, &[], &[])
+            .process(&texture, 1, [1.0; 3], [0.0; 3], 0, tone_map, &[], &[])
             .expect("dispatch");
         Some(converter.read_back().expect("readback"))
     }
@@ -2699,7 +2725,7 @@ mod warp_tests {
                 1,
                 None,
             )?;
-            converter.process(&texture, 1, 1.0, 0.0, 0, ToneMap::None, &[], &[])?;
+            converter.process(&texture, 1, [1.0; 3], [0.0; 3], 0, ToneMap::None, &[], &[])?;
             converter.read_back()
         };
         let buffer = run(OutputFormat::Nv12).expect("NV12 buffer on WARP");
@@ -2832,7 +2858,7 @@ mod warp_tests {
             )
             .expect("converter on WARP");
             converter
-                .process(&texture, 1, 1.0, 0.0, 0, tone_map, &[], &[])
+                .process(&texture, 1, [1.0; 3], [0.0; 3], 0, tone_map, &[], &[])
                 .expect("an NV12 tone map is accepted");
             let out = converter.read_back().expect("readback");
             let rgb: Vec<[f64; 3]> = row.iter().map(|&p| reference(p, max_rgb)).collect();
@@ -2916,8 +2942,8 @@ mod warp_tests {
             .process(
                 &texture,
                 1,
-                1.0,
-                0.0,
+                [1.0; 3],
+                [0.0; 3],
                 0,
                 ToneMap::Clip { sdr_white: WHITE },
                 &[],
@@ -2990,7 +3016,7 @@ mod warp_tests {
         )
         .expect("converter on WARP");
         converter
-            .process(texture, 1, 1.0, 0.0, 0, tone_map, &[], &[])
+            .process(texture, 1, [1.0; 3], [0.0; 3], 0, tone_map, &[], &[])
             .expect_err("refused")
             .message()
     }

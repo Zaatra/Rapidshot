@@ -720,6 +720,22 @@ impl TensorTransfer {
     }
 }
 
+/// One number for all three colours, or red, green and blue.
+#[derive(FromPyObject)]
+enum PerColour {
+    One(f32),
+    Rgb(f32, f32, f32),
+}
+
+impl PerColour {
+    fn rgb(&self) -> [f32; 3] {
+        match *self {
+            Self::One(value) => [value; 3],
+            Self::Rgb(red, green, blue) => [red, green, blue],
+        }
+    }
+}
+
 /// `GpuConverter12` — the 2.6 transform path (ROADMAP § 7.2).
 ///
 /// Separate from `GpuPreprocessor12` on purpose; `converter12.rs` explains
@@ -832,7 +848,9 @@ impl GpuConverter12 {
     }
 
     /// `scale`/`bias` are ignored for `dtype="bgra8"`, which reproduces the
-    /// captured pixels rather than normalising them.
+    /// captured pixels rather than normalising them. Each is one number, or
+    /// `(red, green, blue)`, whatever `bgr` is. `value * scale + bias` of 0..1.
+    ///
     /// `crop` is one `(x, y, width, height)` and `regions` a list of them, in
     /// texels of the captured surface — *not* frame coordinates; the Python
     /// layer translates a frame's region. Give at most one of the two. All
@@ -844,7 +862,7 @@ impl GpuConverter12 {
     /// per call because whether a frame is linear is per frame; the Python
     /// layer decides from `Frame.color_space`.
     #[pyo3(signature = (
-        texture_ptr, scale=1.0, bias=0.0, bgr=false, *, source_id=0, crop=None, regions=None,
+        texture_ptr, scale=PerColour::One(1.0), bias=PerColour::One(0.0), bgr=false, *, source_id=0, crop=None, regions=None,
         tone_map=None, sdr_white=1.0, lease=None, wait=true, targets=None
     ))]
     #[allow(clippy::too_many_arguments)]
@@ -852,8 +870,8 @@ impl GpuConverter12 {
         &self,
         py: Python<'_>,
         texture_ptr: usize,
-        scale: f32,
-        bias: f32,
+        scale: PerColour,
+        bias: PerColour,
         bgr: bool,
         source_id: u64,
         crop: Option<(u32, u32, u32, u32)>,
@@ -919,6 +937,7 @@ impl GpuConverter12 {
         // with the interpreter released, and a thread holding the GIL while
         // blocked on this lock would otherwise deadlock against it.
         let channel_order = if bgr { 1 } else { 0 };
+        let (scale, bias) = (scale.rgb(), bias.rgb());
         let armed = if let Some(lease) = lease {
             // The texture is the lease's, and its ring is what identifies it.
             inner

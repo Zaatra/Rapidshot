@@ -312,6 +312,23 @@ def test_letterbox_block():
 
 
 @needs_native
+def test_mean_and_std_block():
+    from rapidshot.converter import _takes_letterbox
+    if not _takes_letterbox(native.require().GpuConverter12):
+        pytest.skip("the installed extension has no scale per colour")
+    camera = _camera()
+    try:
+        with _frame(camera) as frame:
+            converter = rapidshot.GpuConverter(frame, (224, 224), normalize="imagenet")
+            assert converter.process(frame).numpy().shape == (1, 3, 224, 224)
+            converter = rapidshot.GpuConverter(frame, (224, 224), mean=0.5, std=0.5)
+            values = converter.process(frame).numpy()
+            assert values.min() >= -1 and values.max() <= 1
+    finally:
+        camera.release()
+
+
+@needs_native
 def test_payload_sizes_in_the_readme_table():
     """The README publishes three byte counts at 640². They come from here.
 

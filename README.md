@@ -766,7 +766,8 @@ time a frame waited for you.
 | `dtype` | `"float32"`, `"float16"`, `"uint8"` |
 | `layout` | `"nchw"` (default), `"nhwc"` |
 | `sampling` | `"bilinear"` (default), `"nearest"` |
-| `normalize` | `True` → 0..1, `False` → 0..255 |
+| `normalize` | `True` → 0..1, `False` → 0..255, `"imagenet"` / `"clip"` → 0..1 with that mean and std (2.11) |
+| `mean`, `std` | any others: one number, or `(red, green, blue)` whatever `bgr` is (2.11) |
 | `bgr` | channel order |
 | `crop` | `(left, top, right, bottom)`, frame coordinates, applied before resize |
 | `fit` | `"stretch"` (default), `"letterbox"`: keeps the shape and pads (2.11) |
@@ -802,6 +803,18 @@ CuPy arrays and Torch tensors, and leaves further columns such as the confidence
 alone. With a batch, say which region: `to_screen(boxes, 1)`. If the answer comes
 after the next frame was converted, keep `tensor.geometry` from before: it does not
 change, and has the scale, the padding and a `to_screen()` of its own.
+
+**Mean and std** (2.11) are applied in the same dispatch, and to the padding too:
+
+```python
+converter = rapidshot.GpuConverter(frame, (224, 224), normalize="imagenet")
+converter = rapidshot.GpuConverter(frame, (224, 224), mean=0.5, std=0.5)    # -1..1
+```
+
+They are in the range `normalize` gives, so 0..1, or 0..255 with `normalize=False`; a
+mean that is plainly for the other range is refused. Values that differ between the
+colours need `rapidshot-native` 0.8.0. The resize stays bilinear, where CLIP's own
+preprocessing is bicubic and crops the middle: `crop=` does the second.
 
 Payload sizes at 640², which is what crosses a bus if anything has to:
 

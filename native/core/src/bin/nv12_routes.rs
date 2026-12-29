@@ -347,12 +347,30 @@ fn main() -> Res<()> {
         )?;
         let with_copy = time_it(iterations, || {
             unsafe { context.CopyResource(&shared_src, &frame) };
-            converter.process(&shared_src, 1, 1.0, 0.0, 0, ToneMap::None, &regions, &[])?;
+            converter.process(
+                &shared_src,
+                1,
+                [1.0; 3],
+                [0.0; 3],
+                0,
+                ToneMap::None,
+                &regions,
+                &[],
+            )?;
             Ok(())
         })?;
         unsafe { context.CopyResource(&shared_src, &frame) };
         let process_only = time_it(iterations, || {
-            converter.process(&shared_src, 1, 1.0, 0.0, 0, ToneMap::None, &regions, &[])?;
+            converter.process(
+                &shared_src,
+                1,
+                [1.0; 3],
+                [0.0; 3],
+                0,
+                ToneMap::None,
+                &regions,
+                &[],
+            )?;
             Ok(())
         })?;
         let converter_bytes = converter.read_back()?;

@@ -37,6 +37,21 @@ displays with different scaling, and a display that is really rotated. The rotat
 was tested with rotated test pictures. On a rotated display a tensor still shows the
 picture unrotated, as before; its boxes are mapped back to the rotated desktop.
 
+### Added — a mean and std per colour
+
+- **`GpuConverter(..., normalize="imagenet")`** and `"clip"`, with the numbers
+  torchvision and OpenAI publish, and **`mean=`, `std=`** for any others: one number,
+  or `(red, green, blue)` whatever `bgr` is. Applied in the same dispatch, in both
+  float types and both layouts, to every region of a batch, and to the padding.
+  Values that differ between the colours need `rapidshot-native` 0.8.0.
+- A mean for 0 to 255 with `normalize=True`, or one for 0 to 1 with
+  `normalize=False`, is refused.
+- `normalize` with any other text is now an error. It used to count as `True`.
+
+Within 0.000002 of `(rgb / 255 - mean) / std` in `float32`. On an Intel GPU, 640x640
+FP16 took 0.373 ms from 1080p, against 0.359 without; from 4K 0.594 and 0.592. The
+resize is still bilinear, not the bicubic one of CLIP's own preprocessing.
+
 ## [2.10.0] - 2026-12-29: Screen changes as a stream, with rapidshot-native 0.7.0
 
 Exact changed tiles now come from a running stream, for any number of consumers,

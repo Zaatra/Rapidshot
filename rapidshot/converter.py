@@ -30,7 +30,8 @@ from __future__ import annotations
 import ctypes
 import inspect
 import logging
-from typing import Optional, Sequence, Tuple
+import math
+from typing import Optional, Sequence, Tuple, Union
 import warnings
 import weakref
 
@@ -66,9 +67,16 @@ _TONE_MAP_SINCE = "0.3.0"
 #: this version; older builds refuse it. Checked where it is asked for, not as
 #: an install floor: nothing else needs this version.
 _NV12_TONE_MAP_SINCE = "0.4.0"
-#: The native release whose GpuConverter12 takes `pad`, for letterboxing.
+#: The native release whose GpuConverter12 takes `pad`, for letterboxing, and a
+#: `scale` and `bias` per colour, for a mean and std.
 _LETTERBOX_SINCE = "0.8.0"
 _FITS = ("stretch", "letterbox")
+#: ``normalize="..."``: (mean, std) of 0..1 red, green, blue, as torchvision's
+#: weights and OpenAI's CLIP publish them.
+_NORMALIZATIONS = {
+    "imagenet": ((0.485, 0.456, 0.406), (0.229, 0.224, 0.225)),
+    "clip": ((0.48145466, 0.4578275, 0.40821073), (0.26862954, 0.26130258, 0.27577711)),
+}
 
 
 def _takes_tone_map(gpu_converter) -> bool:
@@ -85,14 +93,53 @@ def _takes_tone_map(gpu_converter) -> bool:
     return any(p.name == "tone_map" or p.kind is p.VAR_KEYWORD for p in parameters)
 
 
-def _pad_rgb(pad_color, default: int) -> Tuple[float, float, float]:
-    """``pad_color`` as display RGB in 0..1."""
-    given = default if pad_color is None else pad_color
+def _rgb(given) -> Sequence[float]:
+    """One value or three as three floats, or nothing if it is neither."""
     try:
         values = [float(v) for v in ((given,) * 3 if np.ndim(given) == 0 else given)]
     except (TypeError, ValueError):
-        values = []
-    if len(values) != 3 or not all(0 <= v <= 255 for v in values):
+        return []
+    return values if len(values) == 3 else []
+
+
+def _scale_and_bias(normalize, mean, std, linear: bool):
+    """What ``normalize``, ``mean`` and ``std`` make of a 0..1 value: ``value *
+    scale + bias``, each one float, or red, green and blue where they differ.
+    Extensions before 0.8.0 only take one."""
+    if isinstance(normalize, str):
+        if normalize not in _NORMALIZATIONS:
+            raise ValueError(
+                f"normalize must be True, False or one of {tuple(_NORMALIZATIONS)}, got {normalize!r}")
+        if mean is not None or std is not None:
+            raise ValueError(f"normalize={normalize!r} has a mean and std of its own; drop mean and std")
+        mean, std = _NORMALIZATIONS[normalize]
+    top = 1.0 if normalize else 255.0
+    means = _rgb(0.0 if mean is None else mean)
+    stds = _rgb(1.0 if std is None else std)
+    if not means or not all(map(math.isfinite, means)):
+        raise ValueError(f"mean must be one number or (red, green, blue), got {mean!r}")
+    if not stds or not all(0 < v < math.inf for v in stds):
+        raise ValueError(f"std must be one number above 0 or (red, green, blue), got {std!r}")
+    # The mistake that nothing else would show: the model runs, and is worse.
+    if normalize and max(means) > 1 and not linear:
+        raise ValueError(
+            f"mean={mean!r} is for 0 to 255, and normalize=True gives 0 to 1. Divide mean "
+            "and std by 255, or pass normalize=False")
+    if not normalize and 0 < max(means) <= 1:
+        raise ValueError(
+            f"mean={mean!r} is for 0 to 1, and normalize=False gives 0 to 255. Drop "
+            "normalize=False, or multiply mean and std by 255")
+    scale = tuple(top / s for s in stds)
+    bias = tuple(0.0 - m / s for m, s in zip(means, stds))
+    if len(set(scale)) == len(set(bias)) == 1:
+        return scale[0], bias[0]
+    return scale, bias
+
+
+def _pad_rgb(pad_color, default: int) -> Tuple[float, float, float]:
+    """``pad_color`` as display RGB in 0..1."""
+    values = _rgb(default if pad_color is None else pad_color)
+    if not values or not all(0 <= v <= 255 for v in values):
         raise ValueError(
             f"pad_color must be one value or (red, green, blue), each 0 to 255, got {pad_color!r}")
     return values[0] / 255.0, values[1] / 255.0, values[2] / 255.0
@@ -100,12 +147,21 @@ def _pad_rgb(pad_color, default: int) -> Tuple[float, float, float]:
 
 def _takes_letterbox(gpu_converter) -> bool:
     """Whether this native build's converter accepts ``pad``. Asked of the
-    signature, as :func:`_takes_tone_map` does and for the same reason."""
+    signature, as :func:`_takes_tone_map` does and for the same reason. The same
+    release brought ``scale`` and ``bias`` per colour, which no signature shows."""
     try:
         parameters = inspect.signature(gpu_converter).parameters.values()
     except (TypeError, ValueError):
         return True     # no signature to read; the call itself will say
     return any(p.name == "pad" or p.kind is p.VAR_KEYWORD for p in parameters)
+
+
+def _require_0_8(gpu_converter, what: str) -> None:
+    if not _takes_letterbox(gpu_converter):
+        installed = native.extension_version() or "an unknown version"
+        raise RuntimeError(
+            f"{what} requires rapidshot-native >= {_LETTERBOX_SINCE}; the installed "
+            f"extension is {installed}. Upgrade it, or rebuild it if you build it yourself.")
 
 
 def _sdr_white_scale(nits: float) -> float:
@@ -700,7 +756,14 @@ class GpuConverter:
         normalize: emit 0..1 (the default). ``False`` emits 0..255 instead.
             Note this is not a division: the capture format is UNORM, so the
             GPU hands the shader 0..1 already and the byte range is what has
-            to be reconstructed.
+            to be reconstructed. ``"imagenet"`` and ``"clip"`` emit 0..1 with the
+            mean and std of torchvision's ImageNet weights, or of OpenAI's CLIP.
+        mean, std: ``(value - mean) / std``, in the same dispatch: each one
+            number, or ``(red, green, blue)`` **whatever ``bgr`` is**. In the
+            range that ``normalize`` gives: 0..1, or 0..255 with ``False``; a
+            mean that is plainly for the other range is refused. ``mean=0.5,
+            std=0.5`` gives -1..1. Values that differ between the colours need
+            rapidshot-native 0.8.0. Not for ``uint8`` or ``pixel_format``.
         bgr: emit BGR instead of RGB. Ignored for ``uint8``.
         pixel_format: ``"nv12"`` or ``"p010"`` for a 4:2:0 frame an encoder
             accepts, instead of a tensor. Mutually exclusive with ``dtype``,
@@ -761,7 +824,7 @@ class GpuConverter:
         pad_color: what the padding holds: one value or ``(red, green, blue)``,
             each 0 to 255 whatever the output's range is. 114 by default, as YOLO
             models are trained with, and black for ``pixel_format``. It goes
-            through ``normalize`` and ``bgr`` like a pixel, and is not tone
+            through ``normalize``, ``mean``, ``std`` and ``bgr`` like a pixel, and is not tone
             mapped. ``fit="letterbox"`` only.
 
     **Boxes back to the screen:** :meth:`GpuTensor.to_screen` maps what a model
@@ -822,7 +885,7 @@ class GpuConverter:
         dtype: Optional[str] = None,
         layout: Optional[str] = None,
         sampling: str = "bilinear",
-        normalize: bool = True,
+        normalize: Union[bool, str] = True,
         bgr: bool = False,
         pixel_format: Optional[str] = None,
         crop: Optional[Tuple[int, int, int, int]] = None,
@@ -835,6 +898,8 @@ class GpuConverter:
         output: str = "buffer",
         fit: str = "stretch",
         pad_color=None,
+        mean=None,
+        std=None,
     ) -> None:
         gpu_converter = native.require_feature("GpuConverter12")
         if fit not in _FITS:
@@ -920,6 +985,8 @@ class GpuConverter:
                     ("dtype", dtype is not None),
                     ("layout", layout is not None),
                     ("normalize", normalize is not True),
+                    ("mean", mean is not None),
+                    ("std", std is not None),
                     ("bgr", bgr),
                 )
                 if given
@@ -945,15 +1012,18 @@ class GpuConverter:
             native_layout = layout
         self._refuse_linear(frame, yuv=layout == "yuv420", dtype=dtype)
 
+        if dtype == "uint8" and (isinstance(normalize, str) or mean is not None or std is not None):
+            raise ValueError(
+                "dtype='uint8' is a resized frame, which has no room for a mean and std; use "
+                "'float32' or 'float16'")
+        self._scale, self._bias = _scale_and_bias(normalize, mean, std, self._allow_linear)
+        if isinstance(self._scale, tuple):
+            _require_0_8(gpu_converter, "a mean and std that differ between the colours")
+
         letterbox = {}      # an older extension does not know the argument
         if fit == "letterbox":
             letterbox["pad"] = _pad_rgb(pad_color, 114 if pixel_format is None else 0)
-            if not _takes_letterbox(gpu_converter):
-                installed = native.extension_version() or "an unknown version"
-                raise RuntimeError(
-                    f"fit='letterbox' requires rapidshot-native >= {_LETTERBOX_SINCE}; the "
-                    f"installed extension is {installed}. Upgrade it, or rebuild it if you "
-                    "build it yourself.")
+            _require_0_8(gpu_converter, "fit='letterbox'")
         self._fit = fit
         # (surface, source rectangles, targets) of the last process()
         self._placed = None
@@ -977,7 +1047,6 @@ class GpuConverter:
         # since nothing narrower has been asked for.
         self._count = batch
         self._layout = layout
-        self._normalize = bool(normalize)
         self._bgr = bool(bgr)
         # Held weakly: the tensor holds this converter, and a strong edge
         # back made a loop only the cyclic collector could free -- on
@@ -1205,8 +1274,7 @@ class GpuConverter:
         # normalise twice and hand the model a tensor 255x too dark, which is
         # a plausible-looking array that no shape or dtype check would catch.
         # So 0..1 is scale=1.0, and the un-normalised 0..255 range is the one
-        # that costs a multiply.
-        scale = 1.0 if self._normalize else 255.0
+        # that costs a multiply. See _scale_and_bias().
         # The texture address alone is not an identity (COM addresses get
         # recycled), so the frame's source_id goes with it.
         lease = getattr(frame, "_ring_lease", None)     # of a frame bus
@@ -1214,8 +1282,8 @@ class GpuConverter:
             native_args["lease"] = lease
         self._impl.process(
             native._texture_address(frame, leased=True),
-            scale,
-            0.0,
+            self._scale,
+            self._bias,
             self._bgr,
             source_id=getattr(frame, "source_id", 0),
             **native_args,
