@@ -23,6 +23,7 @@
 //! changed the design, and would otherwise have to be rediscovered.
 
 mod py_duplicator;
+mod py_encoder;
 mod py_frame_ring;
 mod py_kernels;
 
@@ -810,7 +811,7 @@ impl GpuConverter12 {
     #[pyo3(signature = (
         texture_ptr, out_width, out_height, *,
         sampling="bilinear", dtype="float32", matrix="bt709", full_range=false, batch=1,
-        layout=None, pad=None
+        layout=None, pad=None, watch_changes=false
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -824,6 +825,7 @@ impl GpuConverter12 {
         batch: u32,
         layout: Option<&str>,
         pad: Option<(f32, f32, f32)>,
+        watch_changes: bool,
     ) -> PyResult<Self> {
         let sampling = match sampling {
             "nearest" => converter12::Sampling::Nearest,
@@ -887,7 +889,13 @@ impl GpuConverter12 {
                     batch,
                     pad.map(|(r, g, b)| [r, g, b]),
                 )
-                .map_err(|e| PyRuntimeError::new_err(format!("D3D12 converter setup failed: {e}")))
+                .and_then(|mut converter| {
+                    if watch_changes {
+                        converter.watch_changes()?;
+                    }
+                    Ok(converter)
+                })
+                .map_err(|e| py_frame_ring::error("D3D12 converter setup failed", e))
             })?
         };
         Ok(Self {
@@ -1012,7 +1020,7 @@ impl GpuConverter12 {
                     &targets,
                     wait,
                 )
-                .map_err(|e| PyRuntimeError::new_err(format!("D3D12 dispatch failed: {e}")))
+                .map_err(|e| py_frame_ring::error("D3D12 dispatch failed", e))
         } else {
             unsafe {
                 with_texture(texture_ptr, |texture| {
@@ -1028,7 +1036,7 @@ impl GpuConverter12 {
                             &rects,
                             &targets,
                         )
-                        .map_err(|e| PyRuntimeError::new_err(format!("D3D12 dispatch failed: {e}")))
+                        .map_err(|e| py_frame_ring::error("D3D12 dispatch failed", e))
                 })
             }
         }?;
@@ -1059,6 +1067,24 @@ impl GpuConverter12 {
             }
         };
         Ok(PyBytes::new(py, &data))
+    }
+
+    /// Whether the last `process` wrote anything else than the one before; `None`
+    /// without `watch_changes`. Decided on the GPU.
+    #[getter]
+    fn changed(&self, py: Python<'_>) -> PyResult<Option<bool>> {
+        let _in_use = self.begin()?;
+        let lock = || {
+            self.inner
+                .lock()
+                .map_err(|_| PyRuntimeError::new_err("converter lock poisoned"))
+        };
+        let unfinished = lock()?
+            .unfinished()
+            .map_err(|e| PyRuntimeError::new_err(format!("D3D12 fence failed: {e}")))?;
+        wait_detached(py, unfinished);
+        let changed = lock()?.changed();
+        Ok(changed)
     }
 
     #[getter]
@@ -2412,6 +2438,7 @@ fn _rapidshot_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<WgcSession>()?;
     py_duplicator::register(m)?;
     py_frame_ring::register(m)?;
+    py_encoder::register(m)?;
     Ok(())
 }
 #[cfg(test)]

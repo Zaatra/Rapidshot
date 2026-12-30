@@ -97,7 +97,7 @@ def main():
     import rapidshot
     import rapidshot_ort
     from rapidshot import native
-    from rapidshot._frame_bus import _texture_at
+    from rapidshot.frame_bus import _texture_at
     from rapidshot.frame import Frame
     from rapidshot_ort import _capi
 

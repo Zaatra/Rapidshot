@@ -21,7 +21,10 @@ name = "rapidshot-native"
 # 0.8.0: GpuConverter12 letterboxes, takes a mean and std per colour and turns
 # the picture of a rotated display; any thread may use and release the GPU
 # classes; waiting for a copy no longer keeps other Python threads from running.
-version = "0.8.0"
+#
+# 0.9.0: VideoEncoder, H.264 and HEVC on an Intel (oneVPL) or NVIDIA (NVENC) GPU
+# without a CPU copy; GpuConverter12 can say whether a tensor differs from the last.
+version = "0.9.0"
 edition = "2021"
 # `as_chunks` (used by the scalar kernels in luma.rs / swizzle.rs)
 # stabilised in 1.88. Clippy since 1.98 rejects the `chunks_exact`

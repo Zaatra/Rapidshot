@@ -38,7 +38,7 @@ def noise(width=WIDTH, height=HEIGHT, seed=0):
 @pytest.fixture
 def frame_of():
     """Turns a BGRA image into a frame that a converter reads."""
-    from rapidshot._frame_bus import _texture_at
+    from rapidshot.frame_bus import _texture_at
     textures = []
 
     def make(image, region=None, surface=None, rotation=0):

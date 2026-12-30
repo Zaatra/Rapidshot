@@ -1,5 +1,5 @@
 //! `FrameRing` and `RingLease`: the core crate's GPU frame ring, for Python.
-//! Private to `rapidshot/_frame_bus.py`, a prototype (ROADMAP § 7.5).
+//! For `rapidshot/frame_bus.py` only (ROADMAP § 7.5).
 
 use std::sync::{Arc, Mutex};
 
@@ -26,7 +26,9 @@ pyo3::create_exception!(
      new one until everything of the old is let go."
 );
 
-fn failed(e: windows::core::Error) -> PyErr {
+/// `DeviceLost`, which is a `RuntimeError`, or a plain one.
+pub(crate) fn error(what: &str, e: windows::core::Error) -> PyErr {
+    let message = format!("{what}: {e}");
     if matches!(
         e.code(),
         DXGI_ERROR_DEVICE_REMOVED
@@ -34,9 +36,13 @@ fn failed(e: windows::core::Error) -> PyErr {
             | DXGI_ERROR_DEVICE_RESET
             | DXGI_ERROR_DRIVER_INTERNAL_ERROR
     ) {
-        return DeviceLost::new_err(format!("frame ring: {e}"));
+        return DeviceLost::new_err(message);
     }
-    PyRuntimeError::new_err(format!("frame ring: {e}"))
+    PyRuntimeError::new_err(message)
+}
+
+fn failed(e: windows::core::Error) -> PyErr {
+    error("frame ring", e)
 }
 
 #[pyclass(name = "FrameRing")]

@@ -12,6 +12,23 @@ frame goes through one of two paths into an FFmpeg encoder through PyAV:
 - ``gpu-nv12``: ``grab_frame()`` -> ``GpuConverter(pixel_format="nv12")`` on
   the capture GPU -> read back to system memory -> encoder. RapidShot's own
   route today: the colour conversion never touches the CPU.
+- ``encoder``: `rapidshot.Encoder`, on an Intel GPU. Its encode column holds the
+  conversion too. ``release`` gives each frame back once it is converted, ``held``
+  after it is encoded.
+- ``gpu-cuda``: the same, but the NV12 never enters system memory the CPU
+  touches: it reaches NVENC as CUDA memory (PyAV's ``VideoFrame.from_dlpack``).
+  Where capture and CUDA are different GPUs, ``--nv12-output buffer`` converts
+  on the capture GPU and moves the NV12 across (``TensorTransfer``), and
+  ``frame`` moves the captured picture across (``CrossAdapterTransfer``) and
+  converts it on the CUDA GPU. NVENC encoders only; needs CuPy.
+- ``vpl``: ``native/core/src/bin/vpl_encode.rs``, a prototype outside the
+  library: the NV12 texture stays on the Intel GPU and is encoded there through
+  oneVPL. ``--mode reuse`` keeps one frame in the encoder, ``pipelined`` two.
+  Quick Sync encoders only. It is its own process, so its CPU time leaves out
+  Python's; PSNR comes from ``--verify`` runs, which time nothing.
+- ``nvenc``: ``native/core/src/bin/nvenc_encode.rs``, the same for a machine
+  whose NVIDIA GPU drives the display: NVENC reads the captured picture
+  (``--nv12-output bgra``) or its NV12 (``texture``) where it is.
 - ``cpu-bgra``: ``grab()`` BGRA -> FFmpeg's swscale to NV12 on the CPU ->
   encoder. What a program without RapidShot's converter writes.
 
@@ -86,8 +103,21 @@ ENCODERS = {
                 "rate_control": "cbr"},
     "libx264": {"preset": "ultrafast", "tune": "zerolatency"},
 }
+# The same two on Quick Sync's fixed-function engine, which FFmpeg leaves to the
+# driver, and this driver answers with the shader-assisted one.
+for _name in ("h264_qsv", "hevc_qsv"):
+    ENCODERS[_name + ":low-power"] = {**ENCODERS[_name], "low_power": "1"}
 DECODERS = {"h264": "h264", "hevc": "hevc", "av1": "libdav1d", "libx264": "h264"}
-PATHS = ("gpu-nv12", "cpu-bgra")
+PATHS = ("gpu-nv12", "gpu-cuda", "vpl", "nvenc", "encoder", "cpu-bgra")
+GPU_PATHS = ("gpu-nv12", "gpu-cuda", "vpl", "nvenc", "encoder")
+#: Built with: cargo build --release --manifest-path native/Cargo.toml
+#: -p rapidshot-core --bin vpl_encode --bin nvenc_encode
+PROTOTYPES = Path(__file__).resolve().parents[1] / "native" / "target" / "release"
+#: The oneVPL prototype's cases: the driver's own choice of encoder engine, the
+#: fixed-function one, or the shader-assisted one.
+VPL_OUTPUTS = ("texture", "--low-power", "--no-low-power")
+NEEDS = {"gpu-cuda": "_nvenc", "vpl": "_qsv", "nvenc": "_nvenc",
+         "encoder": ("_qsv", "_nvenc")}
 MODES = ("sync", "reuse", "pipelined")
 BITRATE = 20_000_000
 PSNR_EVERY = 10
@@ -124,24 +154,31 @@ def _decoder_for(encoder: str) -> str:
     return DECODERS["libx264" if encoder == "libx264" else encoder.split("_")[0]]
 
 
-def _open_encoder(name, width, height, hz):
+def _open_encoder(name, width, height, hz, first=None):
+    """The encoder, open. ``first`` is a CUDA frame: NVENC takes its memory
+    context from the first frame it is sent, so that one is sent here."""
     import av
 
-    ctx = av.CodecContext.create(name, "w")
+    ctx = av.CodecContext.create(name.split(":")[0], "w")
     ctx.width, ctx.height = width, height
-    ctx.pix_fmt = "nv12"
+    ctx.pix_fmt = "nv12" if first is None else "cuda"
     ctx.time_base = Fraction(1, hz)
     ctx.framerate = Fraction(hz, 1)
     ctx.bit_rate = BITRATE
     ctx.max_b_frames = 0
     ctx.gop_size = hz * 2
     ctx.options = dict(ENCODERS[name])
-    ctx.open()
+    packets = []
+    if first is None:
+        ctx.open()
+    else:
+        first.pts = 0
+        packets = list(ctx.encode(first))
     unused = dict(ctx.options)
     if unused:
         raise RuntimeError(f"{name} did not use {unused}: refusing to measure "
                            "a configuration other than the one named")
-    return ctx
+    return ctx, packets
 
 
 #: Pre-allocated encoder frames for the ``reuse`` and ``pipelined`` modes. A
@@ -175,7 +212,149 @@ def _fill(slot, nv12, height):
     np.copyto(uv, nv12[height:])
 
 
-def _run_pipelined(camera, pool, width, height, deadline, send, now, nv12_output="buffer"):
+class _SystemMemory:
+    """NV12 read back and copied into PyAV frames allocated once."""
+
+    def __init__(self, width, height, output):
+        self.width, self.height, self.output = width, height, output
+        self.pool = _frame_pool(width, height)
+        self.converter = None
+
+    def convert(self, frame):
+        import rapidshot
+
+        if self.converter is None:
+            self.converter = rapidshot.GpuConverter(
+                frame, (self.width, self.height), pixel_format="nv12", output=self.output)
+        nv12 = self.converter.process(frame).numpy()
+        return nv12.reshape(self.height * 3 // 2, self.width)
+
+    def store(self, index, nv12):
+        _fill(self.pool[index], nv12, self.height)
+
+    def frame(self, index):
+        return self.pool[index][0]
+
+    def luma(self, index):
+        return self.pool[index][0].to_ndarray()[:self.height].copy()
+
+    def close(self):
+        self.converter = None
+
+
+# BGRA8 to limited-range BT.709 NV12 with left-sited chroma: the arithmetic of
+# GpuConverter's shader (native/core/src/converter12.rs), checked against it.
+_NV12_KERNEL = r"""
+__device__ __forceinline__ float3 rgb(const uchar4* s, int p, int x, int y) {
+    uchar4 c = s[y * p + x];
+    return make_float3(c.z / 255.0f, c.y / 255.0f, c.x / 255.0f);
+}
+__device__ __forceinline__ float luma(float3 c) {
+    return 0.2126f * c.x + (1.0f - 0.2126f - 0.0722f) * c.y + 0.0722f * c.z;
+}
+__device__ __forceinline__ unsigned char code(float v) {
+    return (unsigned char)fminf(fmaxf(floorf(v + 0.5f), 0.0f), 255.0f);
+}
+extern "C" __global__ void nv12(const uchar4* src, int pitch, unsigned char* dst, int w, int h) {
+    int cx = blockIdx.x * blockDim.x + threadIdx.x, cy = blockIdx.y * blockDim.y + threadIdx.y;
+    if (cx >= w / 2 || cy >= h / 2) return;
+    int x = cx * 2, y = cy * 2, l = x ? x - 1 : 0;
+    float3 sum = make_float3(0, 0, 0);
+    for (int r = 0; r < 2; ++r) {
+        float3 a = rgb(src, pitch, l, y + r), b = rgb(src, pitch, x, y + r),
+               c = rgb(src, pitch, x + 1, y + r);
+        dst[(y + r) * w + x] = code(16.0f + 219.0f * luma(b));
+        dst[(y + r) * w + x + 1] = code(16.0f + 219.0f * luma(c));
+        sum.x += 0.25f * a.x + 0.5f * b.x + 0.25f * c.x;
+        sum.y += 0.25f * a.y + 0.5f * b.y + 0.25f * c.y;
+        sum.z += 0.25f * a.z + 0.5f * b.z + 0.25f * c.z;
+    }
+    float3 m = make_float3(0.5f * sum.x, 0.5f * sum.y, 0.5f * sum.z);
+    float Y = luma(m);
+    dst[h * w + cy * w + x] = code(128.0f + 224.0f * (m.z - Y) / (2.0f * (1.0f - 0.0722f)));
+    dst[h * w + cy * w + x + 1] = code(128.0f + 224.0f * (m.x - Y) / (2.0f * (1.0f - 0.2126f)));
+}
+"""
+
+
+class _CudaMemory:
+    """NV12 in CUDA memory, which NVENC reads where it is."""
+
+    def __init__(self, width, height, output):
+        import av
+        import cupy as cp
+        from av.video.frame import CudaContext
+
+        self.cp, self.width, self.height, self.output = cp, width, height, output
+        cp.cuda.Device(0).use()
+        self.arrays = [cp.full((height * 3 // 2, width), 128, cp.uint8) for _ in range(POOL)]
+        context = CudaContext(device_id=0, primary_ctx=False, current_ctx=True)
+        self.pool = [av.VideoFrame.from_dlpack(
+            (a[:height], a[height:]), format="nv12", cuda_context=context) for a in self.arrays]
+        cp.cuda.Device(0).synchronize()
+        self.converter = self.transfer = self.view = self.kernel = None
+
+    def _heap(self, transfer):
+        """The transfer's destination heap, as CUDA sees it."""
+        from types import SimpleNamespace
+
+        from rapidshot._bench.gpu_tensor_to_cupy import CudaTensor
+
+        return CudaTensor(SimpleNamespace(
+            shared_output_handle=transfer.shared_destination_handle,
+            output_byte_size=transfer.total_bytes, transfer=transfer,
+            cuda_handle_type=4, cuda_dedicated=False), (transfer.total_bytes // 4,), device=0)
+
+    def convert(self, frame):
+        import rapidshot
+        from rapidshot import native
+
+        if self.output == "frame":
+            if self.transfer is None:
+                self.transfer = native.cross_adapter_transfer(frame)
+                self.view = self._heap(self.transfer)
+                self.kernel = self.cp.RawModule(code=_NV12_KERNEL).get_function("nv12")
+            self.transfer.transfer(frame)
+            return None
+        if self.converter is None:
+            self.converter = rapidshot.GpuConverter(
+                frame, (self.width, self.height), pixel_format="nv12")
+        tensor = self.converter.process(frame)
+        if self.view is None:
+            try:
+                return tensor.to_cupy().reshape(self.height * 3 // 2, self.width)
+            except rapidshot.CrossAdapterRequired:
+                self.transfer = rapidshot.TensorTransfer(self.converter)
+                self.view = self._heap(self.transfer)
+        self.transfer.transfer()
+        return self.view.array.view(self.cp.uint8)[:self.height * 3 // 2 * self.width].reshape(
+            self.height * 3 // 2, self.width)
+
+    def store(self, index, nv12):
+        cp, target = self.cp, self.arrays[index]
+        if nv12 is None:
+            grid = ((self.width // 2 + 15) // 16, (self.height // 2 + 15) // 16)
+            self.kernel((grid[0] * 16, grid[1] * 16), (16, 16),
+                        (self.view.array, cp.int32(self.transfer.row_pitch // 4), target,
+                         cp.int32(self.width), cp.int32(self.height)))
+        else:
+            cp.copyto(target, nv12)
+        # The next crossing overwrites what this read, and NVENC reads this.
+        cp.cuda.get_current_stream().synchronize()
+
+    def frame(self, index):
+        return self.pool[index]
+
+    def luma(self, index):
+        return self.cp.asnumpy(self.arrays[index][:self.height])
+
+    def close(self):
+        if self.view is not None:
+            self.view.close()
+        self.view = self.transfer = self.converter = None
+
+
+def _run_pipelined(camera, memory, deadline, send, now):
     """Capture, convert and read back on one thread; encode on this one.
 
     One slot between them, newest wins -- what ``policy="latest"`` does for a
@@ -186,17 +365,14 @@ def _run_pipelined(camera, pool, width, height, deadline, send, now, nv12_output
     import queue
     import threading
 
-    import rapidshot
-
     handoff = queue.Queue(maxsize=1)
     free = queue.Queue()
-    for index in range(len(pool)):
+    for index in range(POOL):
         free.put(index)
     stop = threading.Event()
     state = {"drops": 0, "error": None}
 
     def produce():
-        converter = None
         try:
             while not stop.is_set():
                 frame = camera.grab_frame()
@@ -205,17 +381,12 @@ def _run_pipelined(camera, pool, width, height, deadline, send, now, nv12_output
                 captured = now()
                 with frame:
                     present = frame.timestamp_qpc
-                    if converter is None:
-                        converter = rapidshot.GpuConverter(
-                            frame, (width, height), pixel_format="nv12",
-                            output=nv12_output)
-                    nv12 = converter.process(frame).numpy()
-                nv12 = nv12.reshape(height * 3 // 2, width)
+                    nv12 = memory.convert(frame)
                 try:
                     index = free.get(timeout=0.5)
                 except queue.Empty:
                     continue
-                _fill(pool[index], nv12, height)
+                memory.store(index, nv12)
                 item = (index, present, captured, now())
                 try:
                     handoff.put_nowait(item)
@@ -239,7 +410,7 @@ def _run_pipelined(camera, pool, width, height, deadline, send, now, nv12_output
                 index, present, captured, ready = handoff.get(timeout=0.5)
             except queue.Empty:
                 continue
-            send(pool[index][0], present, captured, ready)
+            send(memory.frame(index), present, captured, ready, index)
             if held is not None:
                 free.put(held)
             held = index
@@ -256,20 +427,25 @@ def run_case(path, encoder, seconds, log, hz, mode="sync", nv12_output="buffer")
     import rapidshot
     from rapidshot.frame import _qpc_freq, _qpc_now
 
-    if mode != "sync" and path != "gpu-nv12":
-        raise ValueError(f"mode {mode!r} is measured on the gpu-nv12 path only")
+    if mode != "sync" and path not in GPU_PATHS:
+        raise ValueError(f"mode {mode!r} is measured on the GPU paths only")
+    if path == "gpu-cuda" and (mode == "sync" or not encoder.endswith("_nvenc")):
+        raise ValueError("gpu-cuda feeds NVENC from frames allocated once: reuse or pipelined")
     freq = _qpc_freq()
     camera = rapidshot.create(output_color="BGRA")
     width, height = camera.width, camera.height
-    ctx = _open_encoder(encoder, width, height, hz)
+    memory = None
+    if mode != "sync":
+        memory = (_CudaMemory if path == "gpu-cuda" else _SystemMemory)(width, height, nv12_output)
+    ctx, packets = _open_encoder(encoder, width, height, hz,
+                                 memory.frame(0) if path == "gpu-cuda" else None)
+    first_pts = 1 if path == "gpu-cuda" else 0
     converter = None
     sent = {}            # pts -> (present_qpc, captured_qpc, ready_qpc, send_qpc)
     out_qpc = {}         # pts -> packet-out qpc
-    packets = []
     references = {}      # pts -> luma the encoder was given (every Nth)
     flushed = 0
     pipeline_drops = 0
-    pool = _frame_pool(width, height) if mode != "sync" else None
     try:
         for _ in range(10):                       # warm-up: pools, first frames
             warm = camera.grab()
@@ -277,16 +453,17 @@ def run_case(path, encoder, seconds, log, hz, mode="sync", nv12_output="buffer")
                 warm.release()
         log.refresh()
         first_present = max(log.frames, default=0)
-        pts = 0
+        pts = first_pts
         cpu0 = _process_cpu_seconds()
         start = time.monotonic()
         deadline = start + seconds
 
-        def send(vframe, present, captured, ready):
+        def send(vframe, present, captured, ready, index=None):
             nonlocal pts
             vframe.pts = pts
             if pts % PSNR_EVERY == 0:
-                references[pts] = vframe.to_ndarray()[:height].copy()
+                references[pts] = (vframe.to_ndarray()[:height].copy() if index is None
+                                   else memory.luma(index))
             sent_at = _qpc_now()
             emitted = ctx.encode(vframe)
             done = _qpc_now()
@@ -297,26 +474,29 @@ def run_case(path, encoder, seconds, log, hz, mode="sync", nv12_output="buffer")
             pts += 1
 
         if mode == "pipelined":
-            pipeline_drops = _run_pipelined(camera, pool, width, height, deadline,
-                                            send, _qpc_now, nv12_output)
+            pipeline_drops = _run_pipelined(camera, memory, deadline, send, _qpc_now)
         while mode != "pipelined" and time.monotonic() < deadline:
-            if path == "gpu-nv12":
+            index = None
+            if path in GPU_PATHS:
                 frame = camera.grab_frame()
                 if frame is None:
                     continue
                 captured = _qpc_now()
                 with frame:
                     present = frame.timestamp_qpc
-                    if converter is None:
-                        converter = rapidshot.GpuConverter(
-                            frame, (width, height), pixel_format="nv12",
-                            output=nv12_output)
-                    nv12 = converter.process(frame).numpy()
-                nv12 = nv12.reshape(height * 3 // 2, width)
-                if mode == "reuse":
-                    slot = pool[pts % POOL]
-                    _fill(slot, nv12, height)
-                    vframe = slot[0]
+                    if memory is not None:
+                        nv12 = memory.convert(frame)
+                    else:
+                        if converter is None:
+                            converter = rapidshot.GpuConverter(
+                                frame, (width, height), pixel_format="nv12",
+                                output=nv12_output)
+                        nv12 = converter.process(frame).numpy()
+                        nv12 = nv12.reshape(height * 3 // 2, width)
+                if memory is not None:
+                    index = pts % POOL
+                    memory.store(index, nv12)
+                    vframe = memory.frame(index)
                 else:
                     vframe = av.VideoFrame.from_ndarray(nv12, format="nv12")
                 ready = _qpc_now()
@@ -332,7 +512,7 @@ def run_case(path, encoder, seconds, log, hz, mode="sync", nv12_output="buffer")
                     buffer.release()
                 vframe = vframe.reformat(format="nv12")     # swscale, on the CPU
                 ready = _qpc_now()
-            send(vframe, present, captured, ready)
+            send(vframe, present, captured, ready, index)
         wall = time.monotonic() - start
         cpu = _process_cpu_seconds() - cpu0
         for packet in ctx.encode(None):                 # flush: not timed
@@ -342,7 +522,184 @@ def run_case(path, encoder, seconds, log, hz, mode="sync", nv12_output="buffer")
         source_fps = (max(log.frames, default=0) - first_present) / wall
     finally:
         converter = None
+        if memory is not None:
+            memory.close()
         camera.release()
+
+    return _judge(
+        encoder, sent, out_qpc, packets, references, log, freq, height, wall, cpu,
+        {"path": path, "encoder": encoder, "mode": mode, "nv12_output": nv12_output,
+         "pipeline_drops": pipeline_drops, "width": width, "height": height,
+         "flushed_packets": flushed, "source_fps": source_fps})
+
+
+def run_prototype(path, encoder, seconds, log, hz, mode, output, verify=False):
+    """One run of a native prototype, judged like the others."""
+    import subprocess
+    import tempfile
+
+    import av
+
+    if path == "vpl":
+        options = ["--depth", "1" if mode == "reuse" else "2",
+                   *([] if output == "texture" else [output])]
+    elif mode == "reuse":
+        options = ["--input", "bgra" if output == "bgra" else "nv12"]
+    else:
+        raise ValueError("the NVENC prototype holds one frame at a time: --mode reuse")
+    codec = encoder.split("_")[0]
+    with tempfile.TemporaryDirectory(prefix="encode-") as folder:
+        stream, times = Path(folder) / "run.bin", Path(folder) / "run.json"
+        log.refresh()
+        first_present, start = max(log.frames, default=0), time.monotonic()
+        done = subprocess.run(
+            [str(PROTOTYPES / f"{path}_encode.exe"), "--seconds", str(seconds),
+             "--fps", str(hz), "--codec", codec,
+             "--bitrate", str(BITRATE), *options, "--out", str(stream), "--times", str(times),
+             *(["--verify", str(Path(folder) / "nv12")] if verify else [])],
+            capture_output=True, text=True, timeout=seconds + 30)
+        if done.returncode:
+            raise RuntimeError(f"{path}_encode: {done.stderr.strip()[-400:]}")
+        elapsed = time.monotonic() - start
+        log.refresh()
+        source_fps = (max(log.frames, default=0) - first_present) / elapsed
+        run, data = json.loads(times.read_text()), stream.read_bytes()
+        width, height = run["width"], run["height"]
+        references = {}
+        if verify:
+            for file in (Path(folder) / "nv12").glob("frame_*.nv12"):
+                references[int(file.stem.split("_")[1])] = np.fromfile(
+                    file, np.uint8)[:width * height].reshape(height, width)
+    if run["error"] or run["failure"]:
+        raise RuntimeError(f"{path}_encode: {run['error'] or run['failure']}")
+    packets, at = [], 0
+    for pts, _out, size in run["packets"]:
+        packet = av.Packet(data[at:at + size])
+        packet.pts, packet.time_base = pts, Fraction(1, hz)
+        packets.append(packet)
+        at += size
+    result = _judge(
+        encoder, {row[0]: tuple(row[1:]) for row in run["frames"]},
+        {pts: out for pts, out, _size in run["packets"]}, packets, references, log,
+        run["qpc_frequency"], height, run["wall_s"], run["cpu_s"],
+        {"path": path, "encoder": encoder, "mode": mode, "nv12_output": output,
+         "pipeline_drops": 0, "width": width, "height": height, "flushed_packets": 0,
+         "source_fps": source_fps})
+    result["applied"] = run["applied"]
+    return result
+
+
+def run_encoder(encoder, seconds, log, hz, mode, output, verify=False):
+    """rapidshot.Encoder. It converts and encodes in one call, so the time of both is
+    in the encode column."""
+    import av
+    import rapidshot
+    from rapidshot.frame import _qpc_freq, _qpc_now
+
+    if mode != "reuse":
+        raise ValueError("rapidshot.Encoder holds one frame at a time: --mode reuse")
+    camera = rapidshot.create(output_color="BGRA")
+    width, height = camera.width, camera.height
+    sent, out_qpc, references, results, reader = {}, {}, {}, [], None
+    try:
+        with rapidshot.Encoder(encoder.split("_")[0], bitrate=BITRATE, fps=hz,
+                               keyframe_interval=None) as encode:
+            while not encode.packets:               # which opens it
+                frame = camera.grab_frame()
+                if frame is not None:
+                    with frame:
+                        encode.encode(frame)
+                        if verify:
+                            reader = rapidshot.GpuConverter(
+                                frame, (width, height), pixel_format="nv12")
+            encode.request_keyframe()               # the stream that is judged starts here
+            log.refresh()
+            first_present, cpu0 = max(log.frames, default=0), _process_cpu_seconds()
+            start = time.monotonic()
+            while time.monotonic() < start + seconds:
+                frame = camera.grab_frame()
+                if frame is None:
+                    continue
+                captured, pts = _qpc_now(), len(results)
+                present, check = frame.timestamp_qpc, verify and pts % PSNR_EVERY == 0
+                with frame:
+                    packet = encode.encode(frame, release=output == "release" and not check)
+                    out_qpc[pts] = _qpc_now()
+                    sent[pts] = (present, captured, captured, captured)
+                    if check:
+                        references[pts] = reader.process(frame).numpy().reshape(
+                            -1, width)[:height].copy()
+                results.append(packet)
+            wall, cpu = time.monotonic() - start, _process_cpu_seconds() - cpu0
+        log.refresh()
+        source_fps = (max(log.frames, default=0) - first_present) / wall
+    finally:
+        reader = None
+        camera.release()
+    packets = []
+    for pts, result in enumerate(results):
+        packet = av.Packet(result.data)
+        packet.pts, packet.time_base = pts, Fraction(1, hz)
+        packets.append(packet)
+    return _judge(
+        encoder, sent, out_qpc, packets, references, log, _qpc_freq(), height, wall, cpu,
+        {"path": "encoder", "encoder": encoder, "mode": mode, "nv12_output": output,
+         "pipeline_drops": 0, "width": width, "height": height, "flushed_packets": 0,
+         "source_fps": source_fps})
+
+
+def run_shared(encoder, seconds, log, hz, mode, output):
+    """bus.encode(), alone or beside a consumer that takes every frame as a 640x640
+    tensor. The bus captures and converts by itself, so all is in the encode column."""
+    import threading
+    import av
+    import rapidshot
+    from rapidshot.frame import _qpc_freq, _qpc_now
+
+    camera = rapidshot.create(output_color="BGRA")
+    width, height = camera.width, camera.height
+    sent, out_qpc, results, tensors = {}, {}, [], None
+    try:
+        with camera.share() as bus:
+            if output == "bus+detector":
+                tensors = bus.tensors((640, 640), dtype="float16", fit="letterbox")
+                threading.Thread(target=lambda: [None for _ in tensors], daemon=True).start()
+            video = bus.encode(encoder.split("_")[0], bitrate=BITRATE, fps=hz, keyframe_interval=None)
+            video.latest(5)                         # which opens it
+            video.request_keyframe()                # the stream that is judged starts here
+            log.refresh()
+            first_present, cpu0 = max(log.frames, default=0), _process_cpu_seconds()
+            taken = tensors.stats["frames_consumed"] if tensors else 0
+            start = time.monotonic()
+            while time.monotonic() < start + seconds:
+                packet = video.latest(0.1)
+                if packet is None:
+                    continue
+                out_qpc[len(results)] = _qpc_now()
+                present = round(packet.timestamp * _qpc_freq())
+                sent[len(results)] = (present,) * 4
+                results.append(packet)
+            wall, cpu = time.monotonic() - start, _process_cpu_seconds() - cpu0
+            taken = tensors.stats["frames_consumed"] - taken if tensors else 0
+        log.refresh()
+        source_fps = (max(log.frames, default=0) - first_present) / wall
+    finally:
+        camera.release()
+    packets = []
+    for pts, result in enumerate(results):
+        packet = av.Packet(result.data)
+        packet.pts, packet.time_base = pts, Fraction(1, hz)
+        packets.append(packet)
+    return _judge(
+        encoder, sent, out_qpc, packets, {}, log, _qpc_freq(), height, wall, cpu,
+        {"path": "encoder", "encoder": encoder, "mode": mode, "nv12_output": output,
+         "pipeline_drops": 0, "width": width, "height": height, "flushed_packets": 0,
+         "source_fps": source_fps, "detector_fps": taken / wall})
+
+
+def _judge(encoder, sent, out_qpc, packets, references, log, freq, height, wall, cpu, facts):
+    """Decode the stream, find every frame's ID in it, and work out the times."""
+    import av
 
     # ---- verification, outside the timed loop -------------------------------
     decoder = av.CodecContext.create(_decoder_for(encoder), "r")
@@ -401,9 +758,7 @@ def run_case(path, encoder, seconds, log, hz, mode="sync", nv12_output="buffer")
         return values[min(len(values) - 1, int(q * len(values)))]
 
     return {
-        "path": path, "encoder": encoder, "mode": mode, "nv12_output": nv12_output,
-        "pipeline_drops": pipeline_drops,
-        "width": width, "height": height,
+        **facts,
         "frames": frames, "fps": frames / wall,
         "latency_ms_p50": pct(latencies, .5), "latency_ms_p95": pct(latencies, .95),
         "latency_ms_max": max(latencies) if latencies else None,
@@ -417,7 +772,6 @@ def run_case(path, encoder, seconds, log, hz, mode="sync", nv12_output="buffer")
         "decoded_frames": len(decoded), "timed_frames_identified": len(latencies),
         "undecodable_markers": undecodable, "order_errors": order_errors,
         "identity_checked": identity_checked, "identity_errors": identity_errors,
-        "flushed_packets": flushed, "source_fps": source_fps,
     }
 
 
@@ -459,9 +813,9 @@ def report(rows, meta):
     lines = [
         f"# Screen to encoded packet, {meta['width']}x{meta['height']} @ {meta['hz']} Hz",
         "",
-        f"Each case ran {meta['repeats']} times for {meta['seconds']:g} s, all runs in one "
-        f"shuffled order (seed {meta['seed']}). Medians, with the min-max range in "
-        "brackets where runs differed. Latency is from the test source's Present() "
+        f"Each case ran {meta['repeats']} times for {meta['seconds']:g} s, in rounds "
+        f"of every case once, each round shuffled (seed {meta['seed']}). "
+        "Medians, with the min-max range in brackets where runs differed. Latency is from the test source's Present() "
         "to the packet in hand, for frames identified by decoding the stream. "
         f"{BITRATE // 1_000_000} Mbps CBR, no B-frames.",
         "",
@@ -471,7 +825,7 @@ def report(rows, meta):
     ]
     for r in sorted(rows, key=lambda r: (r["latency_ms_p50"] is None, r["latency_ms_p50"] or 0)):
         lines.append(
-            f"| {r['path']}{'/' + r['nv12_output'] if r['path'] == 'gpu-nv12' else ''} | {r['mode']} | `{r['encoder']}` | {_cell(r, 'fps')} "
+            f"| {r['path']}{'/' + r['nv12_output'] if r['path'] != 'cpu-bgra' else ''} | {r['mode']} | `{r['encoder']}` | {_cell(r, 'fps')} "
             f"| {_cell(r, 'latency_ms_p50')} | {_cell(r, 'latency_ms_p95')} "
             f"| {_cell(r, 'present_to_capture_ms_p50')} | {_cell(r, 'capture_to_nv12_ms_p50')} "
             f"| {_cell(r, 'encode_ms_p50')} / {_cell(r, 'encode_ms_p95')} "
@@ -500,10 +854,18 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--encoder", choices=sorted(ENCODERS), action="append")
     parser.add_argument("--path", choices=PATHS, action="append")
-    parser.add_argument("--nv12-output", choices=("buffer", "texture"), action="append",
-                        help="GpuConverter output for gpu-nv12; default buffer")
+    parser.add_argument("--nv12-output", choices=("buffer", "texture", "frame", "bgra"), action="append",
+                        help="GpuConverter output for gpu-nv12, or how gpu-cuda crosses "
+                             "(buffer, frame); default buffer")
     parser.add_argument("--mode", choices=MODES, action="append",
-                        help="gpu-nv12 handoff: sync (step 1), reuse, pipelined; default sync")
+                        help="GPU paths' handoff: sync (step 1), reuse, pipelined; default sync")
+    parser.add_argument("--vpl-power", choices=VPL_OUTPUTS, action="append",
+                        help="vpl: which encoder engine; default the driver's choice")
+    parser.add_argument("--verify", action="store_true",
+                        help="vpl, nvenc, encoder: read back every 10th input for PSNR; "
+                             "its times do not count")
+    parser.add_argument("--case", action="append", metavar="PATH/OUTPUT/MODE/ENCODER",
+                        help="exactly these cases, instead of every combination")
     parser.add_argument("--seconds", type=float, default=5.0)
     parser.add_argument("--repeats", type=int, default=5)
     parser.add_argument("--seed", type=int)
@@ -520,11 +882,25 @@ def main(argv=None):
     seed = args.seed if args.seed is not None else random.SystemRandom().randrange(2**31)
     modes = args.mode or ["sync"]
     outputs = args.nv12_output or ["buffer"]
+    takes = {"gpu-nv12": ("buffer", "texture"), "gpu-cuda": ("buffer", "frame"),
+             "vpl": VPL_OUTPUTS, "nvenc": ("texture", "bgra"), "encoder": ("release", "held", "bus", "bus+detector"),
+             "cpu-bgra": ("buffer",)}
     cases = [(p, e, m, o) for p in (args.path or PATHS) for e in (args.encoder or ENCODERS)
-             for m in modes if m == "sync" or p == "gpu-nv12"
-             for o in (outputs if p == "gpu-nv12" else ["buffer"])]
-    jobs = [(p, e, m, o, r) for r in range(args.repeats) for p, e, m, o in cases]
-    random.Random(seed).shuffle(jobs)
+             for m in modes if m == "sync" or p in GPU_PATHS
+             if p not in NEEDS or (m != "sync" and e.endswith(NEEDS[p]))
+             for o in ((args.vpl_power or ["texture"]) if p == "vpl"
+                       else ["release"] if p == "encoder"
+                       else outputs if p in GPU_PATHS else ["buffer"]) if o in takes[p]]
+    if args.case:
+        cases = [(p, e, m, o) for p, o, m, e in (c.split("/") for c in args.case)]
+        for p, e, m, o in cases:
+            if p not in PATHS or m not in MODES or e not in ENCODERS or o not in takes[p]:
+                parser.error(f"no such case: {p}/{o}/{m}/{e}")
+    # Every round holds every case once, in its own order, so two cases can be
+    # compared round by round and a slow change of the machine cancels out.
+    shuffler, jobs = random.Random(seed), []
+    for r in range(args.repeats):
+        jobs += [(*case, r) for case in shuffler.sample(cases, len(cases))]
     print(f"{len(jobs)} runs, {width}x{height} @ {hz} Hz, seed {seed}",
           file=sys.stderr, flush=True)
 
@@ -551,7 +927,15 @@ def main(argv=None):
                   file=sys.stderr, flush=True)
             libav.clear()
             try:
-                result = run_case(path, encoder, args.seconds, log, hz, mode, output)
+                if path in ("vpl", "nvenc"):
+                    result = run_prototype(path, encoder, args.seconds, log, hz, mode, output,
+                                           args.verify)
+                elif path == "encoder":
+                    result = (run_shared(encoder, args.seconds, log, hz, mode, output)
+                              if output.startswith("bus") else
+                              run_encoder(encoder, args.seconds, log, hz, mode, output, args.verify))
+                else:
+                    result = run_case(path, encoder, args.seconds, log, hz, mode, output)
             except Exception as exc:  # noqa: BLE001 - a refusing encoder is a result
                 # Keep FFmpeg's own account of it: h264_mf failed its first
                 # open in a process 2 times in about 30 while this was

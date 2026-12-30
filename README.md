@@ -7,9 +7,9 @@
 
 **The Windows desktop, in Python, fresher than DXcam and mss on every PC we
 measured: a NumPy array when you want one, a model-ready GPU tensor when you
-don't (letterboxed and normalized, with the model's boxes mapped back to the screen,
-new in 2.11), and only the tiles that actually changed, verified byte for byte and
-delivered as a stream, a callback or an `async for`. Python 3.9 to 3.15.**
+don't (letterboxed and normalized, with the model's boxes mapped back to the screen),
+H.264 or HEVC encoded on the GPU (new in 2.12), and only the tiles that actually changed,
+verified byte for byte and delivered as a stream, a callback or an `async for`. Python 3.9 to 3.15.**
 
 ```text
 Windows desktop ─┬─ native GPU frame → fused preprocessing → Torch / CuPy / DLPack
@@ -192,6 +192,7 @@ Clone if you need one to outlive the next frame.
 | GPU frame, no readback | `camera.grab_frame()` | No | No |
 | Model-ready FP16 tensor | `rapidshot.GpuConverter` | No | **Yes** |
 | Capture-to-model loop | `rapidshot.TensorStream` | No | **Yes** |
+| Several GPU consumers of one capture | `camera.share()` | No | **Yes** |
 | PyTorch | `tensor.to_torch()` | No | **Yes** |
 | CuPy | `tensor.to_cupy()` | No | **Yes** |
 | Any DLPack framework | `tensor.to_dlpack()` | No | **Yes** |
@@ -224,9 +225,10 @@ chroma left-sited, as H.264 and HEVC expect, 0.4.0 tone-maps HDR into NV12,
 stops `GpuConverter` blocking other Python threads while the GPU works,
 0.6.0 makes an idle poll of the optional native duplicator
 (`RAPIDSHOT_DUPLICATOR=native`) cheaper, 0.7.0 has it name a locked PC or a
-sleeping display when capture is refused, and 0.8.0 adds letterboxing, a mean and
+sleeping display when capture is refused, 0.8.0 adds letterboxing, a mean and
 std per colour, upright tensors from rotated displays, and GPU objects that any
-thread may release. With
+thread may release, and 0.9.0 adds `Encoder` on Intel and
+NVIDIA GPUs and change detection on the GPU. With
 an older extension, RapidShot names the version a feature needs instead of
 failing obscurely:
 
@@ -653,7 +655,7 @@ plain `grab()` takes about 1.55 ms:
 
 So it suits a remote desktop, where most frames change little. Leave tight
 rectangles off for video and games. For long stretches of full-screen motion,
-`grab_frame()` with a [GPU encoder](#model-ready-tensors) avoids the CPU copy
+`grab_frame()` with a [GPU encoder](#hardware-encoding) avoids the CPU copy
 altogether.
 
 **Trust, measured rather than asserted.** `audit_every=N` runs a full pixel
@@ -824,6 +826,28 @@ mean that is plainly for the other range is refused. Values that differ between 
 colours need `rapidshot-native` 0.8.0. The resize stays bilinear, where CLIP's own
 preprocessing is bicubic and crops the middle: `crop=` does the second.
 
+**Skip the model when nothing changed** (2.12). The
+same input gives the same answer, so there is no need to ask again:
+
+```python
+converter = rapidshot.GpuConverter(frame, (640, 640), fit="letterbox", detect_changes=True)
+tensor = converter.process(frame)
+if tensor.changed:                          # in any bit, from the one before
+    boxes = model(tensor.to_torch())
+```
+
+The GPU compares the tensors in the same dispatch, and nothing is copied to the CPU. It
+sees through a full-screen program that draws the same picture again, and ignores what
+moves outside `crop`, where Windows' own list of changed areas often reports everything.
+`TensorStream` and `bus.tensors()` take the option too. On an RTX 4060 laptop it took
+0.01 ms for a 640×640 tensor, and against comparing on the CPU (`grab_with_changes()`)
+67-83% less CPU time and about 70% less time before the model starts; in hybrid mode,
+30-52% and 56-61%. **It saves work, not time.** A GPU that is asked rarely lowers its
+clock: in hybrid mode, where the RTX only ran the model, the answer to a change came
+after 42 ms instead of 10.5. Where the first answer has to be fast, run the model on every frame
+([report](https://github.com/Zaatra/Rapidshot/blob/main/benchmarks/change-gate-2026-12-29.md)). Needs
+`rapidshot-native` 0.9.0.
+
 **Threads.** Any thread may use and release a converter or a `TensorTransfer`, one
 at a time: converting with, reading or transferring from a converter that another
 thread is using raises. It has one output buffer, so give threads that work side by
@@ -849,16 +873,143 @@ the capture device instead of a buffer: the same bytes, by a kernel measured 5x
 faster on an Intel UHD at 2560x1600 (2.9 against 7.5 ms), and
 `converter.output_texture_address` hands it to native code.
 
-**Hardware encoding is measured, not yet shipped.** RapidShot has no
-`Encoder` class yet. Feeding its NV12 to FFmpeg's encoders through PyAV
-(installed separately; its FFmpeg build includes GPL x264/x265, which is why
-RapidShot does not depend on it) has been measured on one machine, the RTX 4060
-laptop in hybrid mode, every encoded frame decoded and checked: screen to
-encoded packet in **25.7 ms at 80 fps** through NVENC and 32.6-38 ms through
-Intel Quick Sync, and 45.2 ms through Windows' own Media Foundation encoder
-fed the texture in place. No AMD encoder has been run. The harness is
-[`benchmarks/encode_latency.py`](https://github.com/Zaatra/Rapidshot/blob/main/benchmarks/encode_latency.py) and the
-numbers, with what was tried and why, are in ROADMAP § 7.3a.
+### Hardware encoding
+
+New in 2.12. `Encoder` turns captured frames into H.264 or
+HEVC on the Intel or NVIDIA GPU that captured them. Only the finished packets reach the CPU:
+
+```python
+import rapidshot
+
+camera = rapidshot.create()
+with rapidshot.Encoder("hevc", bitrate=8_000_000, fps=60) as encoder:
+    while encoder.packets < 600:
+        frame = camera.grab_frame()
+        if frame is not None:
+            packet = encoder.encode(frame, release=True)
+            send(packet.data, packet.keyframe, packet.timestamp)
+```
+
+- **One frame in, one packet out, at once**, as Annex B, which FFmpeg, `ffplay` and
+  WebRTC take.
+- **`bitrate` is a limit, not a target**, and can be changed while running, without a
+  keyframe. On Intel, an increase to about three times the rate it was opened with, or
+  more, can take one. A quiet screen takes far less.
+- **Keyframes** come every 2 seconds (`keyframe_interval=`), or only when you call
+  `request_keyframe()` with `keyframe_interval=None`, for a live connection. Each one
+  carries all a decoder needs to start there.
+- **`release=True`** gives the frame back once it is converted, so that capture goes on
+  during the encoding. Leave it out if you use the frame for something else as well.
+- **`crop`, `size`, `fit`** and the colour options are those of `GpuConverter`. An HDR
+  desktop is tone mapped to SDR.
+- After a change of resolution or GPU, or a driver crash, it goes on with a new stream.
+  A driver crash first raises `RapidShotDeviceError` once.
+
+**The GPU that drives the captured display does the encoding**, without a setting:
+an NVIDIA GPU through NVENC (driver 471.41 or newer), an Intel GPU from the 11th
+generation Core on through oneVPL. On most hybrid laptops that is the Intel GPU.
+Anywhere else the first `encode()` raises `EncoderUnavailable`, and so does HEVC on a PC
+whose driver does not offer it; use `"h264"` there. NVIDIA limits how many
+encoders run at once on GeForce GPUs, over all programs: 12 on the one tested. Needs
+`rapidshot-native` 0.9.0.
+
+Measured on one RTX 4060 laptop at 2560×1600 and 165 Hz, with every timed frame
+identified in the decoded video (reports:
+[NVIDIA](https://github.com/Zaatra/Rapidshot/blob/main/benchmarks/encoder-class-nvidia-2026-12-29.md),
+[Intel](https://github.com/Zaatra/Rapidshot/blob/main/benchmarks/encoder-class-hybrid-2026-12-29.md)):
+
+| Medians of 8 runs | Screen to packet | Frames a second | CPU a frame |
+| --- | ---: | ---: | ---: |
+| *NVIDIA-only mode, on the RTX 4060* | | | |
+| **`Encoder`, HEVC** | **15.6 ms** | **163** | **0.8 ms** |
+| PyAV and HEVC NVENC, from CUDA memory | 18.9 ms | 156 | 1.3 ms |
+| NV12 read back, then PyAV and HEVC NVENC | 25.1 ms | 143 | 4.8 ms |
+| **`Encoder`, H.264** | **15.9 ms** | **164** | **0.8 ms** |
+| PyAV and H.264 NVENC, from CUDA memory | 22.8 ms | 137 | 1.4 ms |
+| NV12 read back, then PyAV and H.264 NVENC | 29.6 ms | 104 | 6.3 ms |
+| *Hybrid mode, on the Intel UHD* | | | |
+| **`Encoder`, HEVC** | **19.1 ms** | **134** | **2.5 ms** |
+| NV12 read back, then PyAV and HEVC NVENC | 26.3 ms | 70 | 6.3 ms |
+| **`Encoder`, H.264** | **22.0 ms** | **96** | **3.9 ms** |
+| NV12 read back, then PyAV and H.264 NVENC | 26.5 ms | 73 | 6.5 ms |
+
+On Intel, prefer HEVC where the viewer can play it: it is faster.
+
+**A game on the same GPU slows it down.** On the Intel UHD, HEVC went from 21.7 ms and 110
+frames a second to 41.9 ms and 40 beside a load that took all it could get. On the RTX 4060
+the encode call alone went from 2.9 to 4.8 ms
+([report](https://github.com/Zaatra/Rapidshot/blob/main/benchmarks/busy-gpu-priority-2026-12-30.md)).
+
+It writes no files. [`examples/record_screen.py`](https://github.com/Zaatra/Rapidshot/blob/main/examples/record_screen.py)
+records an MP4 with PyAV, which only packs the finished packets.
+
+**On other GPUs**, feed `GpuConverter`'s NV12 to FFmpeg's encoders through PyAV
+(installed separately; its FFmpeg build includes GPL x264/x265, which is why RapidShot
+does not depend on it). The ways to do that, and what each costs, are in
+[`benchmarks/encode_latency.py`](https://github.com/Zaatra/Rapidshot/blob/main/benchmarks/encode_latency.py)
+and ROADMAP § 7.3a. No AMD encoder has been run.
+
+### Several GPU consumers of one capture
+
+New in 2.12. A detector, a recorder and a preview can
+use the same capture, each at its own pace. `camera.share()` captures on a thread
+of its own and keeps the newest frames on the GPU:
+
+```python
+import threading
+import rapidshot
+
+camera = rapidshot.create()
+
+def detect(tensors):
+    for tensor in tensors:                       # until the bus is closed
+        boxes = tensor.to_screen(model(tensor.to_torch()))
+
+def stream(video):
+    for packet in video:
+        send(packet.data, packet.keyframe)
+
+with camera.share() as bus:
+    detector = bus.tensors((640, 640), dtype="float16", fit="letterbox", max_age_ms=50)
+    video = bus.encode("hevc", bitrate=8_000_000, max_rate=60)
+    threading.Thread(target=detect, args=(detector,)).start()
+    threading.Thread(target=stream, args=(video,)).start()
+    wait_until_done()
+```
+
+- **`bus.tensors(size, ...)`** takes the options of `GpuConverter` and `regions`,
+  and gives a `GpuTensor` of the newest frame. It has a converter of its own, and
+  makes it again after a change of GPU or a driver crash.
+- **`bus.encode(codec, ...)`** takes the options of [`Encoder`](#hardware-encoding),
+  and gives a packet of each frame. `video.request_keyframe()` lets a viewer join: on
+  a still screen it encodes the last picture again. `video.bitrate` can be changed.
+- **`bus.frames(...)`** gives the frames themselves, for a `GpuConverter` you
+  drive. `max_in_use` is how many it may occupy at once.
+- **Each reader gets the newest frame, once.** A slow one skips frames, and one
+  that has stopped holds up neither the capture nor the others. Use each from one
+  thread at a time, in a `for` loop or with `latest(timeout)`.
+- **`max_rate`** limits a reader to so many frames a second, and never loses the
+  last change before the screen goes still. **`max_age_ms`** refuses a frame that
+  capture has not seen on the screen for so long.
+- **Memory is limited** by `share(slots=9)`: one frame for the capture and
+  `max_in_use` for each reader. They are only made when needed; one is 8.3 MB at
+  1080p and 16.4 MB at 2560×1600.
+
+While it is shared, the camera's other methods refuse, by name. It costs one copy
+of the frame on the GPU, so with a single consumer `TensorStream` is faster. Video costs
+next to nothing extra: on an RTX 4060 laptop at 2560×1600, HEVC took 15.7 ms from screen
+to packet at 164 frames a second beside a reader of every frame, against 15.6 ms for an
+`Encoder` alone. On its Intel GPU, in hybrid mode, sharing adds 1 to 3 ms (reports:
+[NVIDIA](https://github.com/Zaatra/Rapidshot/blob/main/benchmarks/bus-encode-nvidia-2026-12-29.md),
+[Intel](https://github.com/Zaatra/Rapidshot/blob/main/benchmarks/bus-encode-hybrid-2026-12-29.md)).
+Needs `rapidshot-native` 0.8.0, and 0.9.0 for `encode()`. For consumers that want pixels on the CPU, use
+[`add_reader()`](#several-consumers-of-one-capture). Complete examples:
+`examples/share_one_capture.py`, and `examples/detect_read_record.py`, a detector, a
+text reader and a recorder.
+
+On a hybrid laptop, build the `TensorTransfer` of the next section from
+`detector.converter` once the first tensor is there, and again whenever
+`detector.rebuilds` has changed.
 
 ## Hybrid GPU laptops
 
@@ -1350,7 +1501,7 @@ run, which is a different claim:
 | Exact changed tiles at native 4K | **Offline replay only.** The 4K search figures are a replay from captured pixels, not a live 4K capture, and the history grows to 31.64 MiB there |
 | Capture through a real sleep, lock or monitor unplug | **Not run by hand.** Tests simulate them, and 457 rebuilds on a real desktop each recovered. A report from any PC is welcome |
 | Headless / virtual display (IDD) | Diagnostics exist; capture on one has not been run |
-| Hardware encoding of RapidShot's NV12 | **One machine**: the RTX 4060 laptop, hybrid. NVENC and Intel Quick Sync through FFmpeg, and Intel Quick Sync through Media Foundation, each stream decoded and checked. NVIDIA's Media Foundation encoder refused to start in hybrid mode. Not run: AMD (AMF), Intel-only or NVIDIA-only machines |
+| Hardware encoding of RapidShot's NV12 | **Mostly one machine**: the RTX 4060 laptop, hybrid. NVENC and Intel Quick Sync through FFmpeg, and Intel Quick Sync through Media Foundation, each stream decoded and checked. `rapidshot.Encoder` on its Intel UHD (hybrid) and its RTX 4060 (NVIDIA-only), and in H.264 on an Intel-only desktop (Core Ultra 5 235), whose driver offers no HEVC. NVIDIA's Media Foundation encoder refused to start in hybrid mode. Not run: AMD (AMF), HEVC on an Intel-only machine, HDR, and Intel GPUs before the 11th generation, which should be refused |
 
 ### Help wanted: AMD GPUs, HDR displays and unusual setups
 
@@ -1562,6 +1713,12 @@ worked, commented versions. You should not need any of this to use
 
 ## What's new
 
+- **2.12** (with rapidshot-native 0.9.0): **capture once, on the GPU.**
+  `camera.share()` gives any number of consumers the newest frame on the GPU, and a slow
+  one holds up nobody. `rapidshot.Encoder` and `bus.encode()` make H.264 or HEVC on the
+  Intel or NVIDIA GPU that captured the frame, with no copy to the CPU.
+  `GpuConverter(detect_changes=True)` says whether a tensor differs from the last, so a
+  model can skip it.
 - **2.11** (with rapidshot-native 0.8.0): **model-ready tensors.**
   `GpuConverter(fit="letterbox")` keeps the shape and pads as Ultralytics does, and
   `tensor.to_screen(boxes)` puts a model's boxes back on the desktop.
@@ -1622,6 +1779,10 @@ worked, commented versions. You should not need any of this to use
 
 Every change, with the measurement behind it, is in
 [`CHANGELOG.md`](https://github.com/Zaatra/Rapidshot/blob/main/CHANGELOG.md).
+
+**Upgrading from 2.11:** no code needs to change. The new features need
+`rapidshot-native` 0.9.0, and an installed older one stays until you run
+`pip install --upgrade rapidshot-native`.
 
 **Upgrading from 2.10:** no code needs to change unless you turned the tensors of a
 rotated display yourself: with `rapidshot-native` 0.8.0 they are upright already. The

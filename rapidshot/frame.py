@@ -230,7 +230,7 @@ class Frame:
         self._backend = backend
         self._source = source
         self._camera_id = camera_id
-        self._ring_lease = None     # Set by _frame_bus.py for its own frames
+        self._ring_lease = None     # Set by frame_bus.py for its own frames
         # Where the texture was on the desktop: a rapidshot.geometry.Surface or None.
         self._surface = surface
 

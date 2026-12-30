@@ -823,7 +823,7 @@ void CSMain(uint3 tid : SV_DispatchThreadID)
 #endif
 "#;
 
-fn pipeline(
+pub(crate) fn pipeline(
     device: &ID3D12Device,
     root_signature: &ID3D12RootSignature,
     bytecode: &ID3DBlob,
@@ -865,7 +865,10 @@ fn compile_variant(
         if turned { 1 } else { 0 },
         SHADER_BODY
     );
+    compile(&source, &format!("{sampling:?}, {output:?}"))
+}
 
+pub(crate) fn compile(source: &str, what: &str) -> windows::core::Result<ID3DBlob> {
     let mut code: Option<ID3DBlob> = None;
     let mut errors: Option<ID3DBlob> = None;
     let result = unsafe {
@@ -894,7 +897,7 @@ fn compile_variant(
             return Err(windows::core::Error::new(
                 error.code(),
                 format!(
-                    "converter shader compilation failed ({sampling:?}, {output:?}): {}",
+                    "converter shader compilation failed ({what}): {}",
                     String::from_utf8_lossy(text)
                 ),
             ));
@@ -966,9 +969,29 @@ pub struct Converter12 {
     /// Letterbox: what fills the output around each target rectangle, as
     /// display RGB 0..1. `None` stretches every region over its whole slot.
     pub pad: Option<[f32; 3]>,
+    gate: Option<super::change_gate::ChangeGate>,
 }
 
 impl Converter12 {
+    /// From the next call on, find out whether the output differs from the last.
+    pub fn watch_changes(&mut self) -> windows::core::Result<()> {
+        if self.format.is_texture() {
+            return Err(windows::core::Error::new(
+                windows::Win32::Foundation::E_INVALIDARG,
+                "changes are watched for in buffer output, not in the NV12 texture",
+            ));
+        }
+        let bytes = self.output_byte_size().next_multiple_of(4);
+        self.gate = Some(super::change_gate::ChangeGate::new(&self.device, bytes)?);
+        Ok(())
+    }
+
+    /// Whether the last call wrote anything else than the one before; `None`
+    /// without `watch_changes`. The GPU must have finished the call.
+    pub fn changed(&self) -> Option<bool> {
+        self.gate.as_ref().map(|gate| gate.changed())
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         d3d11_texture: &ID3D11Texture2D,
@@ -1344,6 +1367,7 @@ impl Converter12 {
             yuv,
             batch,
             pad,
+            gate: None,
         })
     }
 
@@ -1881,6 +1905,9 @@ impl Converter12 {
                 self.list
                     .Dispatch(threads_x.div_ceil(8), self.out_height.div_ceil(8), count);
             }
+            if let Some(gate) = &self.gate {
+                gate.record(&self.list, &self.output);
+            }
 
             if lease.is_none() {
                 transition(
@@ -2348,7 +2375,7 @@ fn nv12_footprints(
     (footprints, total)
 }
 
-fn transition(
+pub(crate) fn transition(
     list: &ID3D12GraphicsCommandList,
     resource: &ID3D12Resource,
     before: D3D12_RESOURCE_STATES,
@@ -2375,6 +2402,22 @@ fn transition(
     };
     unsafe { list.ResourceBarrier(&[barrier]) };
 }
+
+/// What is dispatched next sees all that was written to the buffer before.
+pub(crate) fn uav_barrier(list: &ID3D12GraphicsCommandList, buffer: &ID3D12Resource) {
+    let barrier = D3D12_RESOURCE_BARRIER {
+        Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+        Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+        Anonymous: D3D12_RESOURCE_BARRIER_0 {
+            UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER {
+                // Borrowed, as in `transition`.
+                pResource: unsafe { std::mem::transmute_copy(buffer) },
+            }),
+        },
+    };
+    unsafe { list.ResourceBarrier(&[barrier]) };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

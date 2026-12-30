@@ -70,6 +70,8 @@ _NV12_TONE_MAP_SINCE = "0.4.0"
 #: The native release whose GpuConverter12 takes `pad`, for letterboxing, and a
 #: `scale` and `bias` per colour, for a mean and std.
 _LETTERBOX_SINCE = "0.8.0"
+#: The native release whose GpuConverter12 compares its output with the last.
+_CHANGES_SINCE = "0.9.0"
 _FITS = ("stretch", "letterbox")
 #: ``normalize="..."``: (mean, std) of 0..1 red, green, blue, as torchvision's
 #: weights and OpenAI's CLIP publish them.
@@ -91,6 +93,10 @@ def _takes_tone_map(gpu_converter) -> bool:
     except (TypeError, ValueError):
         return True     # no signature to read; the call itself will say
     return any(p.name == "tone_map" or p.kind is p.VAR_KEYWORD for p in parameters)
+
+
+def _takes_watch_changes(gpu_converter) -> bool:
+    return hasattr(gpu_converter, "changed")
 
 
 def _rgb(given) -> Sequence[float]:
@@ -279,6 +285,19 @@ class GpuTensor:
     @property
     def dtype(self) -> str:
         return self._converter.dtype
+
+    @property
+    def changed(self) -> bool:
+        """Whether this tensor differs from the one before it, in any bit.
+
+        Compared on the GPU by a converter made with ``detect_changes=True``. A
+        model given an unchanged tensor would only say again what it said last.
+        The first tensor is a change. What it shows may still have moved on the
+        screen: :meth:`to_screen` is of the newest frame."""
+        converter = self._converter
+        if not converter._detects_changes:
+            raise RuntimeError("this converter does not compare: make it with detect_changes=True")
+        return converter._resized or converter._impl.changed
 
     @property
     def nbytes(self) -> int:
@@ -675,6 +694,7 @@ class TensorTransfer:
     def __init__(self, converter: "GpuConverter") -> None:
         self._converter = converter
         self._impl = native.require_feature("TensorTransfer")(converter._impl)
+        converter._transfers.add(self)
 
     def transfer(self) -> None:
         """Copy the converter's current output across. Blocks until complete.
@@ -682,6 +702,10 @@ class TensorTransfer:
         Call :meth:`GpuConverter.process` first: this moves whatever is in the
         buffer, and a buffer never written is zeros rather than an error.
         """
+        if self._impl is None:
+            raise RuntimeError(
+                "the GPU device this transfer reads from was lost, and its reader has a new converter: "
+                "make another TensorTransfer from that")
         self._impl.transfer(self._converter._impl)
 
     def read_back_destination(self):
@@ -842,6 +866,9 @@ class GpuConverter:
             models are trained with, and black for ``pixel_format``. It goes
             through ``normalize``, ``mean``, ``std`` and ``bgr`` like a pixel, and is not tone
             mapped. ``fit="letterbox"`` only.
+        detect_changes: compare each tensor with the one before, on the GPU, for
+            :attr:`GpuTensor.changed`. Not for ``output="texture"``. Needs
+            rapidshot-native 0.9.0.
 
     **Threads.** Any thread may use a converter and any may release it, one at a
     time: ``process()`` during another thread's ``process()`` or ``numpy()``
@@ -923,6 +950,7 @@ class GpuConverter:
         pad_color=None,
         mean=None,
         std=None,
+        detect_changes: bool = False,
     ) -> None:
         gpu_converter = native.require_feature("GpuConverter12")
         self._turns = _takes_rotation(gpu_converter)
@@ -1049,6 +1077,17 @@ class GpuConverter:
         if fit == "letterbox":
             letterbox["pad"] = _pad_rgb(pad_color, 114 if pixel_format is None else 0)
             _require_0_8(gpu_converter, "fit='letterbox'")
+        if detect_changes:
+            if output == "texture":
+                raise ValueError("detect_changes compares a tensor, not the NV12 texture of an encoder")
+            if not _takes_watch_changes(gpu_converter):
+                raise RuntimeError(
+                    f"detect_changes=True requires rapidshot-native >= {_CHANGES_SINCE}; the installed extension is "
+                    f"{native.extension_version() or 'an unknown version'}. Upgrade it, or rebuild it if you build "
+                    "it yourself.")
+            letterbox["watch_changes"] = True
+        self._detects_changes = bool(detect_changes)
+        self._resized = False       # to another number of regions, by the last process()
         self._fit = fit
         # (surface, source rectangles, targets) of the last process()
         self._placed = None
@@ -1077,6 +1116,7 @@ class GpuConverter:
         # back made a loop only the cyclic collector could free, late and on
         # whichever thread ran it; see _CudaView.
         self._tensor_ref = None
+        self._transfers: weakref.WeakSet = weakref.WeakSet()    # the TensorTransfers from it
         # The CUDA import, cached here rather than on a tensor that may come
         # and go: see _CudaView for why neither points back at this object.
         self._cuda_view = None
@@ -1139,6 +1179,13 @@ class GpuConverter:
         self._cuda_array_cache = None
         self._cuda_view = None
         self._impl = None
+
+    def _let_go_of_lost_device(self) -> None:
+        """close(), and the transfers that read from it. While anything in the
+        process holds a lost D3D12 device, Windows makes no new one."""
+        for transfer in list(self._transfers):
+            transfer._impl = None
+        self.close()
 
     def __enter__(self) -> "GpuConverter":
         return self
@@ -1331,7 +1378,7 @@ class GpuConverter:
         )
         # Only after the dispatch succeeded: a refused call must not shrink
         # the shape describing the result that is still in the buffer.
-        self._count = count
+        self._resized, self._count = count != self._count, count
         self._placed = surface, sources, targets
         return self._tensor
 

@@ -184,6 +184,31 @@ def test_a_grab_that_rebuilds_captures_at_the_new_size(pipeline):  # noqa: F811
     np.testing.assert_array_equal(image, desktop.as_desktop())
 
 
+@pytest.mark.parametrize("asked, size, region", [
+    (None, (80, 60), (0, 0, 80, 60)), (None, (20, 10), (0, 0, 20, 10)), ((2, 3, 9, 8), (20, 10), (2, 3, 9, 8))])
+def test_a_grab_frame_that_rebuilds_has_the_new_size(pipeline, asked, size, region):  # noqa: F811
+    """The same for grab_frame(): the converter crops to the frame's region, so an
+    old one that is too large made it fail, and one too small cut the tensor."""
+    cam, output, desktop, _ = pipeline(script=[RapidShotReinitError("resized"), "frame"])
+    assert cam.grab_frame(asked) is None
+    output._native = size
+    desktop.refresh(1)
+    with cam.grab_frame(asked) as frame:
+        assert frame.region == region
+
+
+def test_a_region_that_no_longer_fits_is_refused_after_a_rebuild(pipeline):  # noqa: F811
+    cam, output, desktop, _ = pipeline(script=[RapidShotReinitError("resized"), "frame"])
+    asked = (0, 0, *output.resolution)
+    assert cam.grab_frame(asked) is None
+    output._native = (20, 10)
+    desktop.refresh(1)
+    with pytest.raises(ValueError):
+        cam.grab_frame(asked)
+    with cam.grab_frame() as frame:
+        assert frame.region == (0, 0, 20, 10)
+
+
 def test_screen_capture_refuses_unknown_backends():
     with pytest.raises(RapidShotConfigError, match="'dxgi' or 'wgc'"):
         capture_module.ScreenCapture(output=None, device=None, backend="winrt")

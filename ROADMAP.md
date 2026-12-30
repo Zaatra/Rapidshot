@@ -10,12 +10,17 @@ This document is written to be read cold. It states where the project actually i
 
 **Current state.** Rapidshot captures the desktop via DXGI Desktop Duplication and can hand a frame to a GPU consumer as a **model-ready tensor that never touches the CPU** — `float16` or `float32`, NCHW or NHWC, produced by one fused dispatch and exported zero-copy to Torch, CuPy or DLPack (2.6). Since 2.7 it also captures single windows, and monitors through Windows.Graphics.Capture. Since 2.9 it can tell a consumer **exactly which 128x128 tiles changed**, verified byte for byte against a private history rather than trusted from the compositor's hint, and can stage only those tiles off the GPU (§ 7.4b). The CPU path for the same work costs ~8 ms per 1080p frame on a toolchain-free install. Core capture is pure Python; an *optional* Rust extension provides GPU interop **and byte-exact AVX2 conversion kernels** — with it, colour conversion drops to 0.26–0.36 ms and stops being the dominant CPU cost (§ 3, § 10).
 
-> **The current release is 2.11.0 with `rapidshot-native` 0.8.0
-> (2026-12-29).** 2.11 is § 7.7's "model-ready tensors": letterboxing and
+> **The current release is 2.12.0 with `rapidshot-native` 0.9.0
+> (2026-12-30).** 2.12 is § 7.7's "capture once, on the GPU": `camera.share()`,
+> `rapidshot.Encoder` for H.264 and HEVC on Intel and NVIDIA, and
+> `GpuConverter(detect_changes=True)`. HEVC on an Intel-only PC, AMD and HDR are
+> untested. **2.13 is next.**
+>
+> **2.11.0 (2026-12-29) with `rapidshot-native` 0.8.0.** 2.11 is § 7.7's "model-ready tensors": letterboxing and
 > `to_screen()`, a mean and std per colour, rotated displays, GPU objects that any
 > thread may release, and `rapidshot-ort` as a package of its own. It ends a leak of
 > CUDA memory in every release since 2.6.0. AMD and displays with different scaling
-> are untested. **2.12 is next.**
+> are untested.
 >
 > **2.10.0 (2026-12-29) with `rapidshot-native` 0.7.0.** 2.10 is § 7.7's "changes as a stream": exact changed tiles from
 > a running stream, several readers of one capture, `wait_for_change()`,
@@ -3419,6 +3424,100 @@ What this settles for `rapidshot.Encoder`, on this machine:
 texture straight into an encoder -- needs native code (PyAV cannot wrap a
 D3D11 texture as encoder input), and on this hybrid machine NVENC still needs
 the frame to cross to the RTX, so its value has to be measured, not assumed.
+  *(Both hybrid ones were measured on 2026-12-29: step 5.)*
+
+#### 7.3a step 5 — encoding without a CPU copy, hybrid, 2026-12-29
+
+The 2.12 experiment (§ 7.7), its limits written down before measuring; numbers,
+limits and every case in `benchmarks/encode-in-place-hybrid-2026-12-29.md`. 88 runs
+in 8 shuffled rounds, every timed frame identified in the decoded stream.
+
+| Machine B, hybrid, 2560x1600 | latency p50 | fps | CPU ms/frame |
+| --- | ---: | ---: | ---: |
+| Read back, PyAV, HEVC NVENC (the reference, re-run) | 25.9 ms | 77 | 5.9 |
+| Picture crosses to the RTX, CUDA memory, PyAV, HEVC NVENC | 24.4 ms | 98 | 5.4 |
+| **Encoded in place on the Intel GPU, oneVPL, HEVC** | **20.0 ms** | **133** | **2.5** (no Python) |
+
+- **The gate for `rapidshot.Encoder` is passed on hybrid**: in place is 23% faster
+  than the reference (95% 22.2 to 23.5) and 18% faster than the best PyAV can do
+  without a CPU copy, and PyAV cannot wrap a D3D11 texture. NVIDIA-only and
+  Intel-only machines are still to be measured. *(Done since: steps 7 and 9.)*
+- Step 4's conclusion, that the frame should go to the RTX for its encoder, was
+  about Media Foundation (14.9 ms a frame). The same Intel GPU encodes HEVC in
+  3.4 ms through oneVPL's low-power engine, which the driver does not choose itself.
+- **Licences**: Intel's headers (github.com/intel/libvpl) and NVIDIA's
+  (FFmpeg/nv-codec-headers) are both MIT. The prototypes declare what they use by
+  hand; a release that ships such declarations has to carry both notices
+  (`native/NOTICE.md`). Both libraries come with the drivers.
+
+#### 7.3a step 6 — `rapidshot.Encoder` for Intel, 2026-12-29
+
+Built on step 5's oneVPL path; limits, numbers and every case in
+`benchmarks/encoder-class-hybrid-2026-12-29.md`. HEVC passes all its limits: 19.1 ms
+from screen to packet and 134 fps, against 26.3 ms and 70 for the reference. **H.264
+missed one**: its p95 was 15% above its reference's (95% -4 to +42), as the
+prototype's was. Repeated on 2026-12-30 it passed, 14% below (-18 to -9): on the first
+day the test source itself was held up. Sleeping CPU cores are the likely reason, not
+a proven one.
+
+- `encode(frame)` returns one packet instead of § 7.3a's loop: nothing is held back,
+  so there is never more than one.
+- The frame has to go back to the capture before it is encoded (`release=True`).
+  Held, it halved the frame rate.
+- Variable bitrate, because this driver's constant one is padded with zeros.
+- Found by running it again after step 8, and fixed. **H.264 above 172 frames a
+  second was refused** (status -3), at any size: the driver is now told 172, with the
+  bitrate scaled so that each frame keeps its share. **A new bitrate failed** (status
+  -14) when it needed another unit for the driver's 16-bit field: 65 to 66 Mbit/s, for
+  one. The unit, buffer and level chosen at the start are now kept, and an increase the
+  driver still refuses reopens it with a keyframe.
+- NVENC is step 8, an Intel-only machine step 9.
+
+#### 7.3a step 7 — encoding without a CPU copy, NVIDIA-only, 2026-12-29
+
+Step 5's experiment on the same laptop with the RTX 4060 alone, by the same limits;
+`benchmarks/encode-in-place-nvidia-2026-12-29.md`. 72 runs, none disturbed.
+
+| Machine B, NVIDIA-only, 2560x1600 | HEVC p50 | HEVC fps | H.264 p50 | H.264 fps |
+| --- | ---: | ---: | ---: | ---: |
+| Read back, PyAV, NVENC (the reference) | 28.2 ms | 119 | 30.6 ms | 95 |
+| CUDA memory, PyAV, NVENC | 19.1 ms | 153 | 23.0 ms | 132 |
+| **NVENC reading our NV12 texture** (no Python) | **15.7 ms** | **164** | **16.0 ms** | **164** |
+
+- **The gate is passed with both codecs**, against the reference and against PyAV's
+  CUDA input. A class is expected at about 17 ms, with Python's share.
+- NVENC gets our NV12 texture, as oneVPL does. Giving it the captured picture saves
+  0.3 ms and loses crop, resize and tone mapping.
+- `native/core/src/bin/nvenc_encode.rs` is ready for NVIDIA-only mode: NVENC reads the
+  captured D3D11 texture with no CUDA. On hybrid it has only encoded drawn frames
+  (120 each of H.264 and HEVC, from NV12 and BGRA, all decoded correctly).
+
+#### 7.3a step 8 — `rapidshot.Encoder` for NVIDIA, 2026-12-29
+
+`native/core/src/nvenc.rs`, chosen by the GPU the picture is on; limits, numbers and
+every case in `benchmarks/encoder-class-nvidia-2026-12-29.md`. **Both codecs pass every
+limit**: 15.6 ms (HEVC) and 15.9 ms (H.264) at 163 to 164 fps, as fast as step 7's
+prototype and 18% and 31% faster than PyAV's CUDA input.
+
+- It speaks version 11.1 of NVENC's interface, so drivers from 471.41 (July 2021) will
+  do. The newest version, which the prototype uses, refuses every driver before 610.
+- **NVIDIA's driver leaves two handles behind for each D3D11 device that had an encoder
+  on it.** Not freeing the library, the interface version and our own device and texture
+  were ruled out one by one. Devices are therefore passed on from a closed encoder to
+  the next. One device for all encoders stopped the leak as well, but made encoders
+  that run at once 18% slower.
+- Not run: any NVIDIA GPU or driver but this one.
+
+#### 7.3a step 9 — `rapidshot.Encoder` on an Intel-only PC, 2026-12-30
+
+Machine A, 1920x1080 at 100 Hz, by step 6's limits; `benchmarks/encoder-class-intel-only-2026-12-30.md`.
+**H.264 passes**: screen to packet 22% sooner than reading back into Quick Sync (95% 7 to
+32), and 75% less CPU. **HEVC could not be measured**: this PC's driver has no HEVC
+encoder, for FFmpeg either.
+
+- H.264 needs 64x64 there, not 32x32. Smaller pictures are refused.
+- The shared bus passes its gate: a paused reader changes p95 by a factor of 1.004
+  (95% 0.982 to 1.030), limit 1.10.
 
 ### 7.4 — 2.8: the freshness-aware runtime
 
@@ -3924,9 +4023,9 @@ than round-tripping through system memory, falling back to shared-memory staging
 only when it must.
 
 > **Prototype, inside one process: built 2026-12-28 on Machine A (Intel).**
-> `rapidshot/_frame_bus.py` over `native/core/src/frame_ring.rs`. Private: no
-> public API, and it needs a build of the extension newer than 0.6.0. What it
-> shows, each with a test:
+> Then `rapidshot/_frame_bus.py` over `native/core/src/frame_ring.rs`, and private.
+> **Public since 2026-12-29 as `camera.share()`** (below). What the prototype
+> showed, each with a test:
 >
 > | Asked for | How |
 > | --- | --- |
@@ -4008,6 +4107,34 @@ only when it must.
 >
 > Still open: sleep, lock, unplugging and a mode change by hand, the 24-hour run,
 > and the HDR PC.
+>
+> **Public API, built 2026-12-29 on Machine B (hybrid), released in 2.12.**
+> `camera.share()` returns a running `SharedFrameBus` with `bus.tensors()` and
+> `bus.frames()`, in `rapidshot/frame_bus.py`. Needs `rapidshot-native` 0.8.0,
+> because readers are closed on any thread.
+>
+> - **2.12's gate is met there.** Three readers of 640x640 tensors, and a fourth that
+>   takes a frame and stops, coming and going in one process over 48 blocks: pixel
+>   age p95 9.96 ms with it and 9.81 without, ratio 1.015 (95% 0.990 to 1.040), limit
+>   1.10. `benchmarks/frame_bus.py --paused 3`,
+>   `benchmarks/frame-bus-paused-2026-12-29.json`; an earlier run gave 0.994. Runs in
+>   separate processes were too noisy to say (0.76 to 1.15).
+> - **Memory does not grow.** 55 s with three readers, one paused, and 1,678 more
+>   opened and closed: 0.00 MB a minute, private and GPU.
+> - **Window capture works,** also while the window moves and changes size.
+> - **Three faults found by its tests, and fixed.** A still screen after a lost GPU
+>   device gave nobody a frame until something moved. A `TensorTransfer` kept a lost
+>   device alive for good. And `grab_frame()` gave the first frame after a size change
+>   the old region, in every release that has it.
+> - **Left out:** `bus.changes()`, since comparing needs the pixels on the CPU, where
+>   `add_reader()` does it already. For "did it change?" on the GPU there is
+>   `bus.tensors(..., detect_changes=True)` since the same day (§ 7.7).
+> - **`bus.encode()` followed the same day.** On NVIDIA it is within 0.3 ms of an
+>   `Encoder` alone, also beside a detector
+>   (`benchmarks/bus-encode-nvidia-2026-12-29.md`). On Intel it adds 1 to 3 ms
+>   (`benchmarks/bus-encode-hybrid-2026-12-29.md`).
+> - **Still open:** real sleep, lock and unplugging, HDR surfaces, 4K, AMD, and
+>   consumers in another process.
 
 **IPC is harder than it looks.** A Windows `HANDLE` cannot be put on a socket and
 used elsewhere — it needs `DuplicateHandle` or a named shared handle, plus
@@ -4343,11 +4470,11 @@ make, so the question is open, but the default answer is no.
 
 | Work | Done when |
 | --- | --- |
-| **`SharedFrameBus`, inside one process** (§ 7.5). A fixed ring of GPU frames; each consumer signals its own fence | One paused consumer adds at most 10%† to the others' p95 pixel age, and memory does not grow |
-| *Experiment:* **NV12 texture straight into NVENC and Intel's oneVPL**, no CPU copy (§ 7.3a, "not yet measured") | Measured on hybrid, NVIDIA-only and Intel-only configurations |
-| **`rapidshot.Encoder`**, H.264 and HEVC: bitrate and keyframe control, packets out | Beats the read-back path re-run on the same machine; its best so far is 25.7 ms screen to packet, 80 fps, 5.0 ms CPU a frame |
-| *Experiment:* **GPU-only change gate**: decide on the GPU, never read back | Ships only if it beats the CPU gate on both CPU use and detection latency |
-| Example: detector, OCR and recorder from one capture | Runs on every test machine |
+| **`SharedFrameBus`, inside one process** (§ 7.5; built 2026-12-29). A fixed ring of GPU frames; each consumer signals its own fence | One paused consumer adds at most 10%† to the others' p95 pixel age, and memory does not grow |
+| *Experiment:* **NV12 texture straight into NVENC and Intel's oneVPL**, no CPU copy (§ 7.3a, "not yet measured") | Measured on hybrid, NVIDIA-only and Intel-only configurations. **Hybrid done 2026-12-29, passed: 20.0 ms and 133 fps in place against 25.9 ms and 77 fps (§ 7.3a step 5). NVIDIA-only done the same day, passed: 15.7 ms and 164 fps against 28.2 ms and 119 fps (step 7). Intel-only done 2026-12-30: H.264 passed, HEVC is not available on that PC (step 9)** |
+| **`rapidshot.Encoder`**, H.264 and HEVC: bitrate and keyframe control, packets out | Beats the read-back path re-run on the same machine; its best so far is 25.7 ms screen to packet, 80 fps, 5.0 ms CPU a frame. **Built 2026-12-29. NVIDIA: both codecs pass (§ 7.3a step 8). Intel: HEVC passes; H.264 missed its p95 limit once and passed it when repeated (step 6)** |
+| *Experiment:* **GPU-only change gate**: decide on the GPU, never read back | Ships only if it beats the CPU gate on both CPU use and detection latency. **NVIDIA-only done 2026-12-29, passed: 67-83% less CPU, 64-72% sooner, no change missed. Hybrid the same day: 30-52% less CPU, but in one of three scenes not surely sooner, because the idle RTX clocks down. Ships as `GpuConverter(detect_changes=True)`, with that said in the README (`benchmarks/change-gate-2026-12-29.md`)** |
+| Example: detector, OCR and recorder from one capture | Runs on every test machine. **`examples/detect_read_record.py`, built 2026-12-29; runs in NVIDIA-only and in hybrid mode, YOLO11n included, and on the Intel-only PC since 2026-12-30, there without Tesseract** |
 
 **The encoder gate is real.** If direct encoding does not beat the read-back
 path, ship a documented PyAV recipe rather than an `Encoder` class. Muxing stays
@@ -4355,8 +4482,8 @@ with FFmpeg or PyAV either way (§ 8), and any encoder header needs a licence
 check before it is included.
 
 **The GPU-only gate is not the comparison § 4 rejected.** That one read the
-frame back, and the readback dominated every arm. Never reading back is
-untested. It has to report latency as well as work saved: on the RTX 4060 laptop
+frame back, and the readback dominated every arm. This one never does, and compares
+the model's input rather than the screen. It has to report latency as well as work saved: on the RTX 4060 laptop
 gating removed 75% of inference calls, but first detection rose from about 21 ms
 to 37-41 ms because the GPU clocks down between calls
 (`docs/change-detection/rtx-4060-2.9.0.md`).
@@ -4394,7 +4521,8 @@ users to meet the warnings.
 format, colour space, backend and source are already separate in the API, so
 AMD, HDR output and other systems can arrive in 3.x without another break.
 
-**What it should look like.** Proposed API; none of it exists yet:
+**What it should look like.** `share()`, `tensors()` and `encode()` exist since
+2026-12-29; `changes()` does not:
 
 ```python
 camera = rapidshot.create(source=rapidshot.Monitor(0))
@@ -4434,6 +4562,11 @@ HDR as HDR; or share frames between processes, which is the first 3.x candidate.
 the GPU-only gate, the encoder, the leased view. **Do not cut** the replay
 source, per-consumer history, the shared bus, letterboxing with `to_screen()`,
 or the API cleanup.
+
+**Raised thread and GPU priority: measured 2026-12-30, not kept.** Beside a game-like load
+on the same GPU, neither met its limits on the Intel UHD or the RTX 4060. The one large gain
+came from a test thread that spun, and went away when it waited
+(`benchmarks/busy-gpu-priority-2026-12-30.md`).
 
 **Proposed again, and still closed.** NVFBC (§ 8), a native core for speed, GPU
 comparison with readback, the adaptive idle wait and scroll tracking (§ 4), and
