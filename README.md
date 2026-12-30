@@ -933,6 +933,11 @@ identified in the decoded video (reports:
 
 On Intel, prefer HEVC where the viewer can play it: it is faster.
 
+**A game on the same GPU slows it down.** On the Intel UHD, HEVC went from 21.7 ms and 110
+frames a second to 41.9 ms and 40 beside a load that took all it could get. On the RTX 4060
+the encode call alone went from 2.9 to 4.8 ms
+([report](https://github.com/Zaatra/Rapidshot/blob/main/benchmarks/busy-gpu-priority-2026-12-30.md)).
+
 It writes no files. [`examples/record_screen.py`](https://github.com/Zaatra/Rapidshot/blob/main/examples/record_screen.py)
 records an MP4 with PyAV, which only packs the finished packets.
 

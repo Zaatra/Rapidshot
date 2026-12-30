@@ -4547,6 +4547,11 @@ the GPU-only gate, the encoder, the leased view. **Do not cut** the replay
 source, per-consumer history, the shared bus, letterboxing with `to_screen()`,
 or the API cleanup.
 
+**Raised thread and GPU priority: measured 2026-12-30, not kept.** Beside a game-like load
+on the same GPU, neither met its limits on the Intel UHD or the RTX 4060. The one large gain
+came from a test thread that spun, and went away when it waited
+(`benchmarks/busy-gpu-priority-2026-12-30.md`).
+
 **Proposed again, and still closed.** NVFBC (§ 8), a native core for speed, GPU
 comparison with readback, the adaptive idle wait and scroll tracking (§ 4), and
 Media Foundation as the encoder (§ 7.3a) were all in the proposals. None came
