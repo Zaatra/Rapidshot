@@ -105,16 +105,16 @@ def test_a_crop_does_not_bleed(both, rotation):
 @pytest.mark.parametrize("rotation", ROTATIONS)
 def test_from_a_frame_bus(both, rotation):
     """Leased frames take another way through the extension."""
-    from rapidshot._frame_bus import FrameBus
+    from rapidshot.frame_bus import SharedFrameBus
     if not hasattr(native.require(), "FrameRing"):
         pytest.skip("the extension has no frame ring")
     turned, plain = both(noise(150, 230), rotation)
     expected = GpuConverter(plain, (64, 64), sampling="nearest").process(plain).numpy()
     camera = types.SimpleNamespace(grab_frame=lambda: turned, generation=0, _needs_reinit=False,
                                    _gap_suspended=False, _capture_permanently_failed=False)
-    with FrameBus(camera, slots=3) as bus:
-        consumer = bus.add_consumer()
-        assert bus.pump()
+    with SharedFrameBus(camera, slots=3) as bus:
+        consumer = bus.frames()
+        assert bus._pump()
         with consumer.latest() as leased:
             tensor = GpuConverter(leased, (64, 64), sampling="nearest").process(leased)
             assert leased._ring_lease is not None and np.array_equal(tensor.numpy(), expected)

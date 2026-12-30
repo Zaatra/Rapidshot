@@ -1,6 +1,10 @@
 //! Controlled desktop input. No Tk, GDI drawing, or exclusive display mode.
 //! argv: width height fps workload present-log [scene canvas-w canvas-h dx dy].
-//! stdin: a line naming a workload (`static`, `scroll`, `motion`) switches to it
+//! workload: `static` (only the frame ID changes), `scroll` or `motion`. Three more
+//! are for change gates, where the ID changes every 12th frame: in between, `repeat`
+//! presents the same picture again, `beside` changes only the right quarter, and
+//! `sparse` presents nothing.
+//! stdin: a line naming a workload switches to it
 //! in place and prints `{"event":"workload","name":...}`; EOF, or any other
 //! line, ends ownership -- which is all an older harness ever sends.
 //!
@@ -66,6 +70,9 @@ float4 PS(float4 p: SV_Position): SV_Target {
     }
     if (mode == 2) {
         return float4(((x+frame*7)%256)/255.0, ((y+frame*11)%256)/255.0, ((x/7+y/5+frame*13)%256)/255.0, 1);
+    }
+    if (mode == 4 && x >= width - width / 4) {
+        return float4(((x+stepX*7)%256)/255.0, ((y+stepX*11)%256)/255.0, 0.5, 1);
     }
     uint row = (y + (mode == 1 ? frame*3 : 0)) % 200;
     bool text = row > 22 && row < 34 && x > 60 && (x % 640) < 510;
@@ -363,6 +370,7 @@ unsafe fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut report = start;
     let mut count = 0;
     let mut id: u32 = 0;
+    let mut tick: u32 = 0;
     loop {
         let mut message = MSG::default();
         while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
@@ -375,45 +383,47 @@ unsafe fn run() -> Result<(), Box<dyn std::error::Error>> {
         if stopped.load(Ordering::SeqCst) || start.elapsed().as_secs() > 3600 {
             break;
         }
-        id = id.checked_add(1).ok_or("frame ID exhausted")?;
+        tick = tick.checked_add(1).ok_or("frame ID exhausted")?;
+        let workload = mode.load(Ordering::SeqCst);
+        let another = workload < REPEAT || tick.is_multiple_of(HELD_FOR);
+        if another {
+            id += 1;
+        }
         // canvasW of zero is what tells the shader there is no scene, so the
         // procedural path below it is reached exactly as before.
         let (canvas_w, canvas_h, step_x, step_y) = match scene.as_ref() {
             Some((_, w, h, dx, dy)) => (*w, *h, *dx, *dy),
-            None => (0, 0, 0, 0),
+            None => (0, 0, tick, 0),
         };
         context.UpdateSubresource(
             &buffer,
             0,
             None,
             [
-                id,
-                mode.load(Ordering::SeqCst),
-                width,
-                height,
-                canvas_w,
-                canvas_h,
-                step_x,
-                step_y,
+                id, workload, width, height, canvas_w, canvas_h, step_x, step_y,
             ]
             .as_ptr()
             .cast(),
             0,
             0,
         );
-        context.OMSetRenderTargets(Some(&[rtv.clone()]), None);
-        context.Draw(3, 0);
-        let before = qpc()?;
-        let status = swap.Present(1, DXGI_PRESENT(0));
-        let after = qpc()?;
-        if status != windows::core::HRESULT(0) {
-            return Err(format!("Present not visible/successful: {status:?}").into());
+        if another || workload != SPARSE {
+            context.OMSetRenderTargets(Some(&[rtv.clone()]), None);
+            context.Draw(3, 0);
+            let before = qpc()?;
+            let status = swap.Present(1, DXGI_PRESENT(0));
+            let after = qpc()?;
+            if status != windows::core::HRESULT(0) {
+                return Err(format!("Present not visible/successful: {status:?}").into());
+            }
+            if another {
+                writeln!(
+                    log,
+                    "{{\"event\":\"present\",\"id\":{id},\"qpc_before\":{before},\"qpc_after\":{after}}}"
+                )?;
+            }
         }
-        writeln!(
-            log,
-            "{{\"event\":\"present\",\"id\":{id},\"qpc_before\":{before},\"qpc_after\":{after}}}"
-        )?;
-        if id == 1 {
+        if tick == 1 {
             log.sync_data()?;
             println!("{{\"event\":\"ready\",\"qpc_frequency\":{frequency},\"width\":{width},\"height\":{height}}}");
         }
@@ -429,7 +439,7 @@ unsafe fn run() -> Result<(), Box<dyn std::error::Error>> {
             report = Instant::now();
         }
         // Present(1) prevents an uncapped redraw loop. This adds requested pacing.
-        let target = start + Duration::from_secs_f64(id as f64 / fps);
+        let target = start + Duration::from_secs_f64(tick as f64 / fps);
         if let Some(delay) = target.checked_duration_since(Instant::now()) {
             std::thread::sleep(delay);
         }
@@ -438,12 +448,20 @@ unsafe fn run() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+const REPEAT: u32 = 3;
+const SPARSE: u32 = 5;
+/// How many frames these workloads show one frame ID.
+const HELD_FOR: u32 = 12;
+
 /// The shader's mode number for a workload name.
 fn workload_mode(name: &str) -> Option<u32> {
     match name {
         "static" => Some(0),
         "scroll" => Some(1),
         "motion" => Some(2),
+        "repeat" => Some(REPEAT),
+        "beside" => Some(4),
+        "sparse" => Some(SPARSE),
         _ => None,
     }
 }

@@ -6,15 +6,19 @@
 //! parsing, `dict`s, releasing the GIL -- stays in the binding.
 
 pub mod capture_order;
+mod change_gate;
 pub mod converter12;
 pub mod cross_adapter;
 pub mod desktop;
 pub mod duplicator;
+pub mod encoder;
 pub mod frame_ring;
 pub mod luma;
+pub mod nvenc;
 pub mod preprocess;
 pub mod preprocess12;
 pub mod report;
 pub mod swizzle;
 pub mod video_processor;
+pub mod vpl;
 pub mod wgc;

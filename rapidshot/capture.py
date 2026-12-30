@@ -2,7 +2,7 @@ import itertools
 import time
 import ctypes
 import warnings
-from typing import Tuple, Optional, Union, List, Any, Callable
+from typing import TYPE_CHECKING, Tuple, Optional, Union, List, Any, Callable
 from threading import Thread, Event, Lock, current_thread
 import comtypes  # type: ignore[import-untyped]
 import numpy as np
@@ -70,6 +70,9 @@ from rapidshot._libs.d3d11 import D3D11_BOX
 from rapidshot.processor import Processor
 from rapidshot.util.ctypes_helpers import describe_destination
 import collections # Added for deque
+
+if TYPE_CHECKING:
+    from rapidshot.frame_bus import SharedFrameBus
 from rapidshot.util.timer import (
     create_high_resolution_timer,
     set_periodic_timer,
@@ -850,8 +853,10 @@ class ScreenCapture:
 
     def _pause(self, seconds: float) -> bool:
         """Wait. True if stop() cut it short, which it can on the capture thread."""
-        on_capture_thread = current_thread() is getattr(self, "_capture_thread", None)
-        return _wait_or_stop(self._stop_capture_event if on_capture_thread else None, seconds)
+        thread, bus = current_thread(), self.__dict__.get("_shared_bus")
+        if thread is getattr(self, "_capture_thread", None):
+            return _wait_or_stop(self._stop_capture_event, seconds)
+        return _wait_or_stop(bus._stopping if bus is not None and thread is bus._thread else None, seconds)
 
     def _reconnect_output(self) -> bool:
         """Find the display again. True for a source that is not a display."""
@@ -1103,6 +1108,7 @@ class ScreenCapture:
     def _require_exact_capture(self, operation):
         if self.released:
             raise RuntimeError("A released camera cannot capture exact tiles")
+        self._refuse_while_shared(operation)
         capture_thread = getattr(self, "_capture_thread", None)
         if self.is_capturing or (capture_thread is not None and capture_thread.is_alive()):
             raise ValueError(
@@ -1525,6 +1531,7 @@ class ScreenCapture:
         A clear error is better than a redirect: the latest frame is a plain
         array with no release(), which code written for grab() would call.
         """
+        self._refuse_while_shared(caller)
         if (getattr(self, "is_capturing", False)
                 and current_thread() is not getattr(self, "_capture_thread", None)):
             raise RuntimeError(
@@ -1532,6 +1539,54 @@ class ScreenCapture:
                 "capture thread owns the duplicator until stop(); read frames "
                 "with get_latest_frame(), or call stop() first."
             )
+
+    def _refuse_while_shared(self, caller: str) -> None:
+        bus = self.__dict__.get("_shared_bus")
+        if bus is not None and bus._uses_the_camera():
+            raise RuntimeError(
+                f"{caller} called while the camera is shared. The frame bus from share() captures "
+                "until it is closed; read from it with bus.tensors() or bus.frames(), or close it first.")
+
+    def share(self, *, slots: int = 9) -> "SharedFrameBus":
+        """
+        Capture once, on the GPU, for several consumers. ::
+
+            with camera.share() as bus:
+                detector = bus.tensors((640, 640), dtype="float16", fit="letterbox")
+                recorder = bus.frames(max_in_use=2, max_rate=30)
+
+        Each reader runs on a thread of its own, at its own pace, and gets the
+        newest frame. One that is slow or stopped holds up neither capture nor
+        the others. Until the bus is closed the camera cannot be used otherwise.
+
+        It costs one copy of the surface on the GPU, so with a single consumer
+        :meth:`grab_frame` or :class:`~rapidshot.TensorStream` is faster.
+
+        Args:
+            slots: The most frames kept on the GPU: one for the capture, one for
+                each reader of tensors, and ``max_in_use`` for each reader of
+                frames. They are only made when needed.
+
+        Returns:
+            A running :class:`~rapidshot.SharedFrameBus`. Close it when done.
+
+        Raises:
+            RuntimeError: The camera is capturing, shared or released, a frame of
+                :meth:`grab_frame` is not released, or ``rapidshot-native`` is
+                missing or older than 0.8.0.
+        """
+        from rapidshot.frame_bus import SharedFrameBus
+        bus = SharedFrameBus(self, slots=slots)
+        with self._dup_lock():
+            if self.released:
+                raise RuntimeError("share() called on a released camera")
+            self._refuse_while_capturing("share()")
+            self._ensure_no_live_frame("share()")
+            previous = getattr(self, "_capture_thread", None)
+            if previous is not None and previous.is_alive():
+                raise RuntimeError("share() called while the thread of a stopped stream is still running")
+            self._shared_bus = bus
+            return bus._start()
 
     def _ensure_no_live_frame(self, caller: str) -> None:
         """
@@ -1580,12 +1635,11 @@ class ScreenCapture:
         Raises:
             RuntimeError: If a previous Frame has not been released yet.
         """
+        self._refuse_while_shared("grab_frame()")     # whose live frame is no mistake of the caller
         self._ensure_no_live_frame("grab_frame()")
         self._refuse_while_capturing("grab_frame()")
 
-        if region is None:
-            region = self.region
-        else:
+        if region is not None:
             region = self._normalize_region(region)
 
         with self._dup_lock():
@@ -1594,6 +1648,8 @@ class ScreenCapture:
     def _grab_frame_locked(self, region):
         """grab_frame() once the duplication lock is held."""
         from rapidshot.frame import Frame
+
+        self._last_grab_unchanged = False
 
         if self._capture_permanently_failed:
             logger.error(f"Capture permanently failed: {self._last_capture_error_message}")
@@ -1606,6 +1662,9 @@ class ScreenCapture:
             logger.error("grab_frame() called but capture resources are not initialized.")
             self._note_recovery_needed("capture resources not initialized")
             return None
+
+        # As it stands after any rebuild above, which may have found another size.
+        region = self.region if region is None else self._normalize_region(region)
 
         try:
             self._duplicator.update_frame()
@@ -1630,6 +1689,7 @@ class ScreenCapture:
             # No new content. Any frame that was acquired still has to go back.
             if self._duplicator._frame_acquired:
                 self._duplicator.release_frame()
+            self._last_grab_unchanged = True
             return None
 
         duplicator = self._duplicator
@@ -2744,6 +2804,7 @@ class ScreenCapture:
                     "frames to hold a frame rate, and a repeat changes nothing.")
             self._require_exact_source()
 
+        self._refuse_while_shared("start()")
         if self.is_capturing:
             logger.debug("start() called while capture is already active; ignoring request.")
             return
@@ -3841,8 +3902,8 @@ class ScreenCapture:
         else:
             logger.info(f"ScreenCapture continuous mode stopped. No frames captured or capture time was zero.")
 
-    def _show_the_still_screen(self, stream: _TileStream) -> None:
-        """Get the stream its first image although nothing changes.
+    def _show_the_still_screen(self, stream: Optional[_TileStream] = None) -> None:
+        """Get the stream, or the frame bus, its first image although nothing changes.
 
         Windows delivers each update once. If an earlier grab() or stream had
         the last one, a still screen would stay unknown until it changes. A new
@@ -3851,7 +3912,9 @@ class ScreenCapture:
         with self._dup_lock():
             if not _int_attr(self._duplicator, "frame_serial"):
                 return      # It has not delivered its first image yet, and will
-            stream.restarted, device, old = True, self._device, self._duplicator
+            if stream is not None:
+                stream.restarted = True
+            device, old = self._device, self._duplicator
             old.release()
             try:
                 self._duplicator = self._build_duplicator()
@@ -4047,6 +4110,9 @@ class ScreenCapture:
         self._released = True
         locked = False
         try:
+            bus = self.__dict__.get("_shared_bus")
+            if bus is not None:
+                bus.close()
             if hasattr(self, 'is_capturing') and self.is_capturing: # Check is_capturing before calling stop
                 if not self.stop():
                     # Say so once, here: the teardown below frees the

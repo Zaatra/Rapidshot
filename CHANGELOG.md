@@ -10,6 +10,61 @@ each release can be traced back to the plan it implements.
 
 ## [Unreleased]
 
+### Added — one GPU capture for several consumers
+
+- **`camera.share()`** returns a running **`SharedFrameBus`**. It captures once and
+  gives any number of readers the newest frame on the GPU, each on a thread of its
+  own. A reader that is slow, or has stopped, holds up neither the capture nor the
+  others. Nothing is read back to the CPU. Needs `rapidshot-native` 0.8.0.
+- **`bus.tensors(size, ...)`**, a **`TensorReader`**: model-ready tensors, with the
+  options of `GpuConverter`. It makes its converter again after a change of GPU, a
+  driver crash or a driver update.
+- **`bus.frames(...)`**, a **`FrameReader`**: the frames themselves, for a
+  `GpuConverter` of your own.
+- **`bus.encode(codec, ...)`**, a **`PacketReader`**: H.264 or HEVC packets, with the
+  options of `Encoder`. `request_keyframe()` works on a still screen too, where it
+  encodes the last picture again. Needs `rapidshot-native` 0.9.0.
+- All take `max_rate` and `max_age_ms`, end their `for` loop when the bus or the
+  camera is closed, and count what they skipped in `stats`.
+- `examples/share_one_capture.py`, and `examples/detect_read_record.py`: a detector, a
+  text reader and a video recorder from one capture. It leaves out what is not installed.
+
+### Added — run a model only when its input changed
+
+- **`GpuConverter(..., detect_changes=True)`** and **`tensor.changed`**: whether a tensor
+  differs from the one before, in any bit. The GPU compares them in the same dispatch
+  and nothing is read back. Also for `TensorStream` and `bus.tensors()`. Needs
+  `rapidshot-native` 0.9.0.
+- On an RTX 4060 laptop: 0.01 ms for a 640×640 tensor, and against comparing on the CPU
+  67-83% less CPU time. No change was missed (`benchmarks/change_gate.py`).
+
+### Added — hardware encoding on Intel and NVIDIA GPUs
+
+- **`rapidshot.Encoder`**: H.264 or HEVC from captured frames, on the GPU that
+  captured them, with no copy to the CPU. `encode(frame)` returns one
+  **`EncodedPacket`** for each frame, at once. The bitrate can be changed while it
+  runs, `request_keyframe()` makes the next frame a keyframe, and it goes on after a
+  change of size or GPU. The GPU that captured the frame encodes it: NVIDIA through
+  NVENC, with driver 471.41 or newer, and Intel through oneVPL, from the 11th
+  generation Core on. Elsewhere it raises **`EncoderUnavailable`**. Needs
+  `rapidshot-native` 0.9.0.
+- Screen to packet at 2560×1600 in HEVC, against reading NV12 back and encoding it
+  through PyAV: 15.6 ms and 163 frames a second against 25.1 ms and 143 on an
+  RTX 4060 laptop, 19.1 ms and 134 against 26.3 ms and 70 on its Intel GPU.
+- **`encoder.encode_again()`** encodes the last picture once more, for a keyframe while
+  nothing changes.
+- **`encode(frame, release=True)`** gives the frame back before it is encoded, so that
+  capture goes on meanwhile.
+- `examples/record_screen.py`: an MP4 of the screen, with PyAV as the muxer.
+- `native/NOTICE.md`: the licences of the oneVPL and NVENC interfaces.
+
+### Fixed
+
+- **`grab_frame()` returned the old region with the first frame after a size
+  change**, of a window or a display. When it had become smaller, `GpuConverter`
+  and `TensorStream` failed with "crop … does not fit"; when larger, one tensor
+  showed only the part that was there before. `grab()` was right already.
+
 ## [2.11.0] - 2026-12-29: Model-ready tensors, with rapidshot-native 0.8.0
 
 A tensor from `GpuConverter` can now be exactly what a model was trained on:

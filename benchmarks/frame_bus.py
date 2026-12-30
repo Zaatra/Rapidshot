@@ -4,10 +4,9 @@ A window redraws the whole screen about 60 times a second. Each consumer turns
 frames into a 640x640 float16 tensor, the GPU's result complete.
 
 turn:N      grab_frame(), and N converters one after the other on one thread.
-bus:N       FrameBus, and N converters on a thread each.
-stalled:N   FrameBus, one converter, and N consumers that took a frame and never
-            gave it back.
-inline:1    FrameBus pumped and read by one thread: its cost without threads.
+bus:N       camera.share(), and N readers of tensors on a thread each.
+stalled:N   One reader of tensors, and N that took a frame and never gave it back.
+inline:1    The bus captured from and read by one thread: its cost without threads.
 
 Reported per way: how old the pixels are when a consumer has its tensor (over all
 consumers), the same for the last one of each frame, frames a second per
@@ -16,13 +15,19 @@ consumer, the process's CPU time per captured frame, and its GPU memory.
 N converters cost N conversions of GPU time whoever starts them, so compare
 bus:N with turn:N, not with bus:1.
 
-A prototype (ROADMAP § 7.5). Needs the native extension and a display.
+ROADMAP § 7.5. Needs the native extension and a display.
 
     python benchmarks/frame_bus.py [--ways turn:4 bus:4] [--seconds 2] [--rounds 3] [--out result.json]
+    python benchmarks/frame_bus.py --paused 3 [--blocks 48] [--out result.json]
+
+The second asks one question only: what does a reader that took a frame and stopped
+cost N others? ROADMAP § 7.7 allows 10% more pixel age at the 95th percentile. It
+comes and goes in one process, because runs of separate processes differ by more.
 """
 import argparse
 import json
 import platform
+import random
 import statistics
 import subprocess
 import sys
@@ -48,6 +53,9 @@ class Consumer:
         if self.converter is None:
             self.converter = rapidshot.GpuConverter(frame, SIZE, dtype="float16")
         self.converter.process(frame)
+        self.note(frame)
+
+    def note(self, frame):
         self.ages[frame.sequence] = frame.age_ms
 
 
@@ -57,7 +65,7 @@ def percentile(values, share):
 
 def measure(way, seconds):
     import rapidshot
-    from rapidshot._frame_bus import FrameBus
+    from rapidshot.frame_bus import SharedFrameBus
     from rapidshot.util.gpu_memory import process_gpu_memory_mb
 
     kind, count = way.split(":")
@@ -70,11 +78,8 @@ def measure(way, seconds):
     def follow(consumer, reader):
         try:
             while not stop.is_set():
-                frame = reader.latest(0.1)
-                if frame is not None:
-                    with frame:
-                        consumer.take(frame)
-            consumer.converter = None       # on the thread that made it
+                if reader.latest(0.1) is not None:
+                    consumer.note(reader.frame)
         except BaseException as error:
             failures.append(error)
 
@@ -101,17 +106,19 @@ def measure(way, seconds):
                             consumer.take(frame)
             cpu, memory = timed(step)
         else:
-            with FrameBus(camera, slots=count + (2 if kind == "stalled" else 1)) as bus:
-                readers = [bus.add_consumer() for _ in consumers]
-                paused = [bus.add_consumer() for _ in range(count)] if kind == "stalled" else []
+            slots = len(consumers) + 1 + (count if kind == "stalled" else 0)
+            with SharedFrameBus(camera, slots=slots) if kind == "inline" else camera.share(slots=slots) as bus:
+                paused = [bus.frames() for _ in range(slots - 1 - len(consumers))]
                 if kind == "inline":
+                    reader = bus.frames()
+
                     def step():
-                        if bus.pump():
-                            with readers[0].latest() as frame:
+                        if bus._pump():
+                            with reader.latest() as frame:
                                 consumers[0].take(frame)
                     cpu, memory = timed(step)
                 else:
-                    bus.start()
+                    readers = [bus.tensors(SIZE, dtype="float16") for _ in consumers]
                     held = [reader.latest(5) for reader in paused]
                     threads = [threading.Thread(target=follow, args=pair) for pair in zip(consumers, readers)]
                     for thread in threads:
@@ -136,6 +143,68 @@ def measure(way, seconds):
             "fps": len(every) / len(consumers) / seconds, "cpu_ms": cpu / captured * 1e3, "gpu_mb": memory}
 
 
+def with_and_without_a_paused_reader(count, blocks, length=1.5, settle=0.3):
+    """``(paused, ages)`` of each block, in the order without, with, with, without."""
+    import rapidshot
+    camera, seen, spans = rapidshot.create(output_color="BGRA"), [[] for _ in range(count)], []
+
+    def follow(reader, ages):
+        for _ in reader:
+            ages.append((time.monotonic(), reader.frame.age_ms))
+
+    try:
+        with camera.share(slots=count + 2) as bus:
+            threads = [threading.Thread(target=follow, args=(bus.tensors(SIZE, dtype="float16"), ages)) for ages in seen]
+            for thread in threads:
+                thread.start()
+            time.sleep(length)
+            for number in range(blocks):
+                paused = bus.frames() if number % 4 in (1, 2) else None
+                frame = paused and paused.latest(5)
+                time.sleep(settle)
+                started = time.monotonic()
+                time.sleep(length)
+                spans.append((paused is not None, started, time.monotonic()))
+                if paused is not None:
+                    frame.release()
+                    paused.close()
+        for thread in threads:
+            thread.join()
+    finally:
+        camera.release()
+    return [(paused, [age for ages in seen for at, age in ages if started <= at < ended])
+            for paused, started, ended in spans]
+
+
+def report_paused(count, blocks, out):
+    window = subprocess.Popen([sys.executable, "-c", WINDOW, "dense", str(blocks * 2 + 15)])
+    try:
+        time.sleep(1.5)
+        measured = with_and_without_a_paused_reader(count, blocks)
+    finally:
+        window.terminate()
+
+    def compare(parts, share):
+        without, paused = ([age for on, ages in parts if on is which for age in ages] for which in (False, True))
+        return percentile(without, share), percentile(paused, share)
+
+    fours, result = [measured[i:i + 4] for i in range(0, len(measured) // 4 * 4, 4)], {}
+    for name, share in (("p50", .5), ("p95", .95)):
+        without, paused = compare(measured, share)
+        ratios = []
+        for _ in range(1000):
+            one, other = compare([part for four in random.choices(fours, k=len(fours)) for part in four], share)
+            ratios.append(other / one)
+        low, high = percentile(ratios, .025), percentile(ratios, .975)
+        result[name] = {"without_ms": without, "paused_ms": paused, "ratio": paused / without, "ratio_95": [low, high]}
+        print(f"age {name}: {without:.2f} ms without, {paused:.2f} ms with a paused reader, "
+              f"ratio {paused / without:.3f} (95% {low:.3f} to {high:.3f})")
+    if out:
+        out.write_text(json.dumps({"platform": platform.platform(), "size": SIZE, "readers": count, "blocks": blocks,
+                                   "tensors": sum(len(ages) for _, ages in measured), **result}, indent=2) + "\n",
+                       encoding="utf-8")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--seconds", type=float, default=2)
@@ -143,7 +212,12 @@ def main():
     parser.add_argument("--out", type=Path)
     parser.add_argument("--ways", nargs="+", default=WAYS, help=f"of {' '.join(WAYS)}, with any number")
     parser.add_argument("--one", help=argparse.SUPPRESS)
+    parser.add_argument("--paused", type=int, metavar="N", help="N readers, with and without a paused one")
+    parser.add_argument("--blocks", type=int, default=48)
     options = parser.parse_args()
+    if options.paused:
+        report_paused(options.paused, options.blocks, options.out)
+        return
     if options.one:
         print(json.dumps(measure(options.one, options.seconds)))
         return

@@ -1,4 +1,4 @@
-"""One GPU capture for several GPU consumers (rapidshot/_frame_bus.py, a prototype).
+"""One GPU capture for several GPU consumers (rapidshot/frame_bus.py).
 
 The screen is played by one texture whose every byte is the number of the frame,
 so a consumer that reads another frame, a mixture of two, or an empty texture is
@@ -24,7 +24,7 @@ pytestmark = pytest.mark.skipif(
     not native.is_available() or not hasattr(native.require(), "FrameRing"),
     reason="native extension not built, or without FrameRing")
 
-from rapidshot._frame_bus import FrameBus, _texture_at  # noqa: E402
+from rapidshot.frame_bus import SharedFrameBus, _texture_at  # noqa: E402
 from rapidshot.frame import Frame  # noqa: E402
 from rapidshot.geometry import Surface  # noqa: E402
 from rapidshot.memory_pool import PoolExhaustedError  # noqa: E402
@@ -39,6 +39,8 @@ class Screen:
         self.generation = self.number = self.grabs = 0
         self._needs_reinit = self._gap_suspended = self._capture_permanently_failed = False
         self._last_capture_error_message = "for good"
+        self._last_grab_unchanged = True
+        self.asked = 0
         self._waiting = self._live = False
         self.make(width, height)
 
@@ -75,6 +77,9 @@ class Screen:
     def _back(self):
         self._live = False
 
+    def _show_the_still_screen(self):
+        self.asked += 1
+
 
 class Reader:
     """Converts frames to their own pixels, and checks that they are one frame."""
@@ -109,33 +114,33 @@ def screen():
 
 @pytest.fixture
 def bus(screen):
-    with FrameBus(screen, slots=5) as made:
+    with SharedFrameBus(screen, slots=5) as made:
         yield made
 
 
 def show(screen, bus, count=1):
     for _ in range(count):
         screen.show()
-        assert bus.pump()
+        assert bus._pump()
 
 
 def test_everybody_gets_every_frame_from_one_capture(screen, bus):
-    readers = [Reader(bus.add_consumer()) for _ in range(4)]
+    readers = [Reader(bus.frames()) for _ in range(4)]
     for number in range(1, 40):
         show(screen, bus)
         assert [reader.next() for reader in readers] == [number] * 4
         assert [reader.next() for reader in readers] == [None] * 4, "each frame once"
-    assert screen.grabs == 39 and bus.rings == 1
+    assert screen.grabs == 39 and bus._rings == 1
 
 
 def test_a_consumer_skips_to_the_newest(screen, bus):
-    reader = Reader(bus.add_consumer())
+    reader = Reader(bus.frames())
     show(screen, bus, 9)
     assert reader.next() == 9 and reader.next() is None
 
 
 def test_a_frame_in_use_is_never_written_to(screen, bus):
-    holding, quick = bus.add_consumer(max_in_use=2), Reader(bus.add_consumer(max_in_use=2))
+    holding, quick = bus.frames(max_in_use=2), Reader(bus.frames(max_in_use=2))
     show(screen, bus)
     first = holding.latest()
     show(screen, bus)
@@ -154,7 +159,7 @@ def test_a_frame_in_use_is_never_written_to(screen, bus):
 
 def test_a_released_frame_waits_for_the_consumers_own_gpu_work(screen, bus):
     """Each consumer's fence counts for its own frames, in any order."""
-    consumers = [bus.add_consumer() for _ in range(3)]
+    consumers = [bus.frames() for _ in range(3)]
     show(screen, bus)
     fences = [native.require().TestFence(screen.pointer) for _ in consumers]
     copies = []
@@ -164,7 +169,7 @@ def test_a_released_frame_waits_for_the_consumers_own_gpu_work(screen, bus):
         copies.append(frame._ring_lease)
         frame.release()
     show(screen, bus, 30)
-    checker = bus.add_consumer()
+    checker = bus.frames()
     frame = checker.latest()
     addresses = set()
     for _ in range(20):
@@ -192,7 +197,7 @@ def test_a_released_frame_waits_for_the_consumers_own_gpu_work(screen, bus):
 
 
 def test_waiting_ends_when_the_gpu_work_does(screen, bus):
-    consumer = bus.add_consumer()
+    consumer = bus.frames()
     show(screen, bus)
     fence = native.require().TestFence(screen.pointer)
     with consumer.latest() as frame:
@@ -206,7 +211,7 @@ def test_waiting_ends_when_the_gpu_work_does(screen, bus):
 
 
 def test_unfinished_gpu_work_counts_together_with_frames_of_an_old_ring(screen, bus):
-    consumer, other = bus.add_consumer(max_in_use=2), Reader(bus.add_consumer())
+    consumer, other = bus.frames(max_in_use=2), Reader(bus.frames())
     show(screen, bus)
     held = consumer.latest()
     screen.recover()
@@ -222,7 +227,7 @@ def test_unfinished_gpu_work_counts_together_with_frames_of_an_old_ring(screen, 
 
 
 def test_what_a_converter_submits_counts_until_it_is_done(screen, bus):
-    consumer, busy = bus.add_consumer(), 0
+    consumer, busy = bus.frames(), 0
     show(screen, bus)
     with consumer.latest() as frame:
         converter = rapidshot.GpuConverter(frame, (4096, 2048), dtype="uint8", layout="nhwc")
@@ -262,7 +267,7 @@ def test_the_ring_keeps_to_the_limits_itself(screen):
 
 def test_real_gpu_work_need_not_be_waited_for(screen, bus):
     """Submit, release at once, and let later frames come: the result is right."""
-    consumer, other = bus.add_consumer(), Reader(bus.add_consumer())
+    consumer, other = bus.frames(), Reader(bus.frames())
     show(screen, bus)
     with consumer.latest() as frame:
         converter = rapidshot.GpuConverter(frame, (WIDTH, HEIGHT), dtype="uint8", layout="nhwc", sampling="nearest")
@@ -280,10 +285,10 @@ def test_real_gpu_work_need_not_be_waited_for(screen, bus):
 
 @pytest.mark.parametrize("stalled", [0, 3])
 def test_stalled_consumers_stop_nobody(screen, stalled):
-    with FrameBus(screen, slots=5) as bus:
+    with SharedFrameBus(screen, slots=5) as bus:
         held = []
-        consumers = [bus.add_consumer() for _ in range(stalled)]
-        reader = Reader(bus.add_consumer())
+        consumers = [bus.frames() for _ in range(stalled)]
+        reader = Reader(bus.frames())
         for consumer in consumers:
             show(screen, bus)
             held.append(consumer.latest())
@@ -296,8 +301,8 @@ def test_stalled_consumers_stop_nobody(screen, stalled):
 def test_there_is_always_room_for_the_capture(screen):
     """With one texture to spare, everything else taken in every order."""
     rng = np.random.default_rng(3)
-    with FrameBus(screen, slots=6) as bus:
-        consumers = [bus.add_consumer(max_in_use=n) for n in (1, 2, 2)]
+    with SharedFrameBus(screen, slots=6) as bus:
+        consumers = [bus.frames(max_in_use=n) for n in (1, 2, 2)]
         reader, held = Reader(), []
         for _ in range(400):
             show(screen, bus)
@@ -319,8 +324,8 @@ def one(screen):
 
 
 def test_the_ring_has_one_texture_more_than_are_in_use(screen):
-    with FrameBus(screen, slots=6) as bus:
-        quick, slow = Reader(bus.add_consumer()), bus.add_consumer(max_in_use=4)
+    with SharedFrameBus(screen, slots=6) as bus:
+        quick, slow = Reader(bus.frames()), bus.frames(max_in_use=4)
         for _ in range(20):
             show(screen, bus)
             assert quick.next() == screen.number
@@ -335,8 +340,8 @@ def test_the_ring_has_one_texture_more_than_are_in_use(screen):
 
 
 def test_the_ring_gives_back_what_it_does_not_need(screen):
-    with FrameBus(screen, slots=6) as bus:
-        quick, slow = Reader(bus.add_consumer()), bus.add_consumer(max_in_use=4)
+    with SharedFrameBus(screen, slots=6) as bus:
+        quick, slow = Reader(bus.frames()), bus.frames(max_in_use=4)
         held = []
         for _ in range(4):
             show(screen, bus)
@@ -360,7 +365,7 @@ def test_the_ring_gives_back_what_it_does_not_need(screen):
 
 
 def test_a_texture_needed_now_and_then_is_kept(screen, bus):
-    consumer = bus.add_consumer(max_in_use=3)
+    consumer = bus.frames(max_in_use=3)
     for number in range(900):
         show(screen, bus)
         if number % 100 == 0:       # rarely, but in every stretch of 300
@@ -379,8 +384,8 @@ def test_gpu_work_that_ends_in_any_order(screen, seed):
     """Released at once, and read by the GPU until much later: no texture may be
     written before every reader of it is done, whoever that is."""
     rng = np.random.default_rng(seed)
-    with FrameBus(screen, slots=7) as bus:
-        consumers = [bus.add_consumer(max_in_use=2) for _ in range(3)]
+    with SharedFrameBus(screen, slots=7) as bus:
+        consumers = [bus.frames(max_in_use=2) for _ in range(3)]
         fences = [native.require().TestFence(screen.pointer) for _ in consumers]
         issued, reached, reading = [0] * 3, [0] * 3, []
         checker = Reader()
@@ -412,35 +417,35 @@ def test_gpu_work_that_ends_in_any_order(screen, seed):
 
 
 def test_more_consumers_than_there_is_room_for_are_refused(screen, bus):
-    first = bus.add_consumer(max_in_use=3)
+    first = bus.frames(max_in_use=3)
     show(screen, bus)
-    bus.add_consumer()
+    bus.frames()
     with pytest.raises(ValueError, match="4 are reserved for others and 1 for the capture"):
-        bus.add_consumer()
+        bus.frames()
     first.close()
-    bus.add_consumer(max_in_use=3)
+    bus.frames(max_in_use=3)
     with pytest.raises(ValueError):
-        bus.add_consumer(max_in_use=0)
+        bus.frames(max_in_use=0)
     with pytest.raises(ValueError):
-        FrameBus(screen, slots=1)
+        SharedFrameBus(screen, slots=1)
 
 
 def test_nothing_from_before_a_loss_is_handed_out(screen, bus):
-    reader, slow = Reader(bus.add_consumer()), Reader(bus.add_consumer(max_in_use=2))
+    reader, slow = Reader(bus.frames()), Reader(bus.frames(max_in_use=2))
     show(screen, bus, 3)
     held = slow.consumer.latest()
     assert reader.next() == 3
     show(screen, bus)                   # nobody has seen it, and nobody may any more
     screen._needs_reinit = True
-    assert not bus.pump()
+    assert not bus._pump()
     assert reader.next() is None and slow.next() is None
     assert bus.gpu_bytes == 0, "and its memory is let go"
 
     screen.recover()
-    assert not bus.pump() and reader.next() is None
+    assert not bus._pump() and reader.next() is None
     show(screen, bus)
     assert reader.next() == 5 == slow.next()
-    assert bus.rings == 2
+    assert bus._rings == 2
     # The old one stays as it was, and counts against its consumer's share.
     late = Reader()
     assert late.number(held) == 3
@@ -453,20 +458,20 @@ def test_nothing_from_before_a_loss_is_handed_out(screen, bus):
 
 def test_a_recovery_between_two_polls_is_noticed(screen, bus):
     """The camera can lose and restore capture within one call."""
-    reader = Reader(bus.add_consumer())
+    reader = Reader(bus.frames())
     show(screen, bus)
     screen.recover()
-    assert not bus.pump()
+    assert not bus._pump()
     assert reader.next() is None, "it is from before"
     show(screen, bus)
-    assert not bus.pump() and not bus.pump()
+    assert not bus._pump() and not bus._pump()
     assert reader.next() == 2, "a still screen is no loss"
-    assert bus.rings == 2
+    assert bus._rings == 2
 
 
 def test_a_converter_follows_from_ring_to_ring_and_back_to_the_camera(screen, bus):
     """Textures of another ring may have the addresses of the last one's."""
-    reader = Reader(bus.add_consumer())
+    reader = Reader(bus.frames())
     for size in [(256, 128), (128, 128), (256, 128), (256, 128), (512, 64)] * 4:
         screen.recover(*size)
         for _ in range(3):
@@ -480,12 +485,12 @@ def test_a_converter_follows_from_ring_to_ring_and_back_to_the_camera(screen, bu
         screen.show()
         with screen.grab_frame() as frame:      # not through the bus
             assert set(np.unique(reader.converter.process(frame).numpy())) == {screen.number % 256}
-    assert bus.rings == 20
+    assert bus._rings == 20
 
 
 def test_the_cameras_own_surface_between_frames_of_the_bus(screen, bus):
     """It is the same texture every time, and the converter keeps it open."""
-    consumer, reader = bus.add_consumer(), Reader()
+    consumer, reader = bus.frames(), Reader()
     for _ in range(5):
         screen.show()
         with screen.grab_frame() as frame:
@@ -496,10 +501,10 @@ def test_the_cameras_own_surface_between_frames_of_the_bus(screen, bus):
 
 
 def test_a_suspended_capture_withdraws_the_newest(screen, bus):
-    reader = Reader(bus.add_consumer())
+    reader = Reader(bus.frames())
     show(screen, bus)
     screen._gap_suspended = True        # locked, or asleep
-    bus.pump()
+    bus._pump()
     assert reader.next() is None
     screen._gap_suspended = False
     show(screen, bus)
@@ -508,7 +513,7 @@ def test_a_suspended_capture_withdraws_the_newest(screen, bus):
 
 def test_memory_does_not_grow(screen, bus):
     from rapidshot.util.gpu_memory import process_gpu_memory_mb
-    readers = [Reader(bus.add_consumer(max_in_use=n)) for n in (1, 1, 2)]
+    readers = [Reader(bus.frames(max_in_use=n)) for n in (1, 1, 2)]
 
     def rounds(count):
         gc.disable()        # The textures must go without its help
@@ -544,9 +549,9 @@ def test_consumers_on_threads_of_their_own(screen):
             failures.append(error)
         reader.converter = None
 
-    with FrameBus(screen, slots=7) as bus:
-        stalled = bus.add_consumer()
-        threads = [threading.Thread(target=consume, args=(pause, bus.add_consumer(), pause))
+    with SharedFrameBus(screen, slots=7) as bus:
+        stalled = bus.frames()
+        threads = [threading.Thread(target=consume, args=(pause, bus.frames(), pause))
                    for pause in (0, 0.001, 0.02)]
         for thread in threads:
             thread.start()
@@ -568,8 +573,8 @@ def test_consumers_on_threads_of_their_own(screen):
 
 
 def test_closing_wakes_a_consumer_and_keeps_its_frame(screen):
-    bus = FrameBus(screen, slots=4).start()
-    consumer, waiting = bus.add_consumer(), bus.add_consumer()
+    bus = SharedFrameBus(screen, slots=4)._start()
+    consumer, waiting = bus.frames(), bus.frames()
     screen.show()
     frame = consumer.latest(5)
     waiting.latest(5).release()
@@ -586,9 +591,9 @@ def test_closing_wakes_a_consumer_and_keeps_its_frame(screen):
 
 
 def test_an_error_reaches_the_consumers(screen):
-    with FrameBus(screen, slots=4) as bus:
-        consumer = bus.add_consumer()
-        bus.start()
+    with SharedFrameBus(screen, slots=4) as bus:
+        consumer = bus.frames()
+        bus._start()
         screen._capture_permanently_failed = True
         with pytest.raises(RuntimeError, match="stopped") as caught:
             consumer.latest(5)
@@ -596,7 +601,7 @@ def test_an_error_reaches_the_consumers(screen):
 
 
 def test_a_failed_copy_starts_a_new_ring(screen, bus, monkeypatch):
-    reader = Reader(bus.add_consumer())
+    reader = Reader(bus.frames())
     show(screen, bus)
 
     class Broken:
@@ -613,7 +618,7 @@ def test_a_failed_copy_starts_a_new_ring(screen, bus, monkeypatch):
 
     good, bus._ring = bus._ring, Broken()
     screen.show()
-    assert not bus.pump()
+    assert not bus._pump()
     good.close()
     show(screen, bus)
     assert reader.next() == 3
@@ -621,17 +626,17 @@ def test_a_failed_copy_starts_a_new_ring(screen, bus, monkeypatch):
     screen.recover()
     for _ in range(4):
         screen.show()
-        assert not bus.pump()
+        assert not bus._pump()
     screen.show()
     with pytest.raises(RuntimeError, match="no memory"):
-        bus.pump()
+        bus._pump()
 
 
 def test_bus_frames_reach_cuda(screen, bus):
     """Two consumers' tensors as CuPy arrays, on the GPU they were made on."""
     cp = pytest.importorskip("cupy", reason="CuPy not installed")
     from rapidshot.converter import CrossAdapterRequired
-    readers = [Reader(bus.add_consumer()) for _ in range(2)]
+    readers = [Reader(bus.frames()) for _ in range(2)]
     for number in range(1, 30):
         show(screen, bus)
         for reader in readers:
@@ -645,7 +650,7 @@ def test_bus_frames_reach_cuda(screen, bus):
 
 
 def test_boxes_from_a_bus_frame_go_back_to_the_screen(screen, bus):
-    consumer = bus.add_consumer()
+    consumer = bus.frames()
     show(screen, bus)
     with consumer.latest() as frame:
         tensor = rapidshot.GpuConverter(frame, (64, 64), crop=(20, 10, 84, 74)).process(frame)
@@ -653,7 +658,7 @@ def test_boxes_from_a_bus_frame_go_back_to_the_screen(screen, bus):
 
 
 def test_paths_that_need_the_capture_context_refuse_these_frames(screen, bus):
-    consumer = bus.add_consumer()
+    consumer = bus.frames()
     show(screen, bus)
     with consumer.latest() as frame:
         with pytest.raises(TypeError, match="only be used with GpuConverter"):
@@ -675,9 +680,9 @@ def camera(motion):
 
 def test_live_first_reads_are_not_stale(camera):
     """Read at once, and again later while still held: the same picture."""
-    with FrameBus(camera, slots=4) as bus:
-        bus.start()
-        consumer, converter, checked = bus.add_consumer(), None, 0
+    with SharedFrameBus(camera, slots=4) as bus:
+        bus._start()
+        consumer, converter, checked = bus.frames(), None, 0
         until = time.monotonic() + 30
         while checked < 100 and time.monotonic() < until:
             frame = consumer.latest(1)
@@ -699,11 +704,11 @@ def test_live_nothing_is_read_back(camera, monkeypatch):
         raise AssertionError("pixels were read back to the CPU")
 
     monkeypatch.setattr(type(camera._stagesurf), "map", never)
-    with FrameBus(camera, slots=4) as bus:
-        consumers = [bus.add_consumer() for _ in range(3)]
+    with SharedFrameBus(camera, slots=4) as bus:
+        consumers = [bus.frames() for _ in range(3)]
         until, taken = time.monotonic() + 10, 0
         while taken < 30 and time.monotonic() < until:
-            bus.pump()
+            bus._pump()
             for consumer in consumers:
                 frame = consumer.latest()
                 if frame is not None:
@@ -715,19 +720,19 @@ def test_live_nothing_is_read_back(camera, monkeypatch):
 LOSS = """
 import gc, sys
 sys.path[:0] = sys.argv[1:]
-from test_frame_bus import FrameBus, Reader, Screen, native
+from test_frame_bus import SharedFrameBus, Reader, Screen, native
 from rapidshot.util.errors import RapidShotDeviceError
 
 def capture(count):
     got = []
     for _ in range(count):
         screen.show()
-        got.append(bus.pump())
+        got.append(bus._pump())
     return got
 
 screen = Screen()
-bus = FrameBus(screen)
-readers, idle = [Reader(bus.add_consumer()) for _ in range(2)], bus.add_consumer()
+bus = SharedFrameBus(screen)
+readers, idle = [Reader(bus.frames()) for _ in range(2)], bus.frames()
 capture(1)
 assert [reader.next() for reader in readers] == [1, 1]
 capture(1)
@@ -750,7 +755,7 @@ held.release()          # and stays referenced
 assert capture(2) == [True, True]
 assert [reader.next() for reader in readers] == [screen.number] * 2
 assert idle.latest().sequence == screen.number
-assert bus.rings == 2 and bus._losses == 1
+assert bus._rings == 2 and bus._losses == 1
 
 # Again, with every texture free: copying into one still works, but nobody can read it.
 fence = native.require().TestFence(screen.pointer)
@@ -759,7 +764,7 @@ del fence
 assert capture(1) == [False] and bus._losses == 2
 for reader in readers:
     reader.converter = None
-assert capture(2) == [True, True] and bus.rings == 3
+assert capture(2) == [True, True] and bus._rings == 3
 print("recovered")
 """
 

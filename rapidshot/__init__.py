@@ -59,12 +59,16 @@ try:
         GpuConverter, GpuTensor, TensorTransfer, CrossAdapterRequired,
     )
     from rapidshot.tensor_stream import TensorStream
+    from rapidshot.frame_bus import FrameReader, PacketReader, SharedFrameBus, TensorReader
+    from rapidshot.encoder import EncodedPacket, Encoder, EncoderUnavailable
 except Exception:  # pragma: no cover - only when the extension is absent
     GpuConverter = None
     GpuTensor = None
     TensorTransfer = None
     CrossAdapterRequired = None
     TensorStream = None
+    SharedFrameBus = FrameReader = TensorReader = PacketReader = None
+    Encoder = EncodedPacket = EncoderUnavailable = None
 
 try:
     from rapidshot.core.hdr import HdrClippedWarning
@@ -87,7 +91,8 @@ __all__ = [
     "probe_topology", "GpuTopology", "AdapterInfo",
     "to_nchw",
     "GpuConverter", "GpuTensor", "TensorTransfer", "CrossAdapterRequired", "TensorGeometry",
-    "TensorStream", "HdrClippedWarning", "SoftwareGpuWarning",
+    "TensorStream", "SharedFrameBus", "FrameReader", "TensorReader", "PacketReader", "HdrClippedWarning", "SoftwareGpuWarning",
+    "Encoder", "EncodedPacket", "EncoderUnavailable",
     "Monitor", "Window", "Region", "plan", "ChangedFrame", "ChangeSet", "TiledFrame", "ChangeAuditStats",
     "CaptureGap", "FrameId", "TileReader", "ChangeSubscription",
     "BufferReleasedError", "PoolExhaustedError",

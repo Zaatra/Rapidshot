@@ -1204,7 +1204,7 @@ def _texture_address(frame, *, leased: bool = False) -> int:
     from rapidshot.util.ctypes_helpers import pointer_to_address
 
     if not leased and getattr(frame, "_ring_lease", None) is not None:
-        raise TypeError("frames of a FrameBus can only be used with GpuConverter so far")
+        raise TypeError("frames of a SharedFrameBus can only be used with GpuConverter")
 
     texture = frame.d3d11_texture
     address = pointer_to_address(texture)

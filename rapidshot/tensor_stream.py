@@ -35,7 +35,7 @@ how long that is allowed to last.
 from __future__ import annotations
 
 import time
-from typing import Any, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from . import converter as _converter
 
@@ -53,7 +53,83 @@ _SPIN_YIELD_S = 0.00005
 __all__ = ["TensorStream"]
 
 
-class TensorStream:
+class _Converting:
+    """Frames to tensors through one converter, for whatever delivers the frames."""
+
+    def __init__(self, size: Tuple[int, int], *, regions: Optional[Sequence[Tuple[int, int, int, int]]],
+                 sync: bool, options: Dict[str, Any]) -> None:
+        if regions is not None:
+            regions = list(regions)
+            if not regions:
+                raise ValueError("regions must not be empty; pass None for the whole frame")
+            options.setdefault("batch", len(regions))
+        self._size = (int(size[0]), int(size[1]))
+        self._options = options
+        self._sync = bool(sync)
+        self.regions: Optional[List[Tuple[int, int, int, int]]] = regions
+
+        self._converter: Optional[_converter.GpuConverter] = None
+        self._built_for_source: Optional[int] = None
+        self._frame = None
+        self._frames = 0
+        self._rebuilds = 0
+
+    def _finish_last(self) -> None:
+        # Before the buffer is overwritten, not after it is filled: the CUDA
+        # work to wait for is whatever the caller queued on the last tensor.
+        if self._sync and self._converter is not None:
+            self._converter._tensor.sync()
+
+    def _convert(self, frame) -> "_converter.GpuTensor":
+        source = getattr(frame, "source_id", None)
+        if self._converter is None:
+            self._build(frame)
+        try:
+            return self._process(frame)
+        except RuntimeError:
+            # Rebuild only for a frame from a *different* duplicator — the one
+            # case where the converter's device may no longer reach the
+            # surface. Any other failure is re-raised: retrying it would hide a
+            # real bug behind a rebuild per frame.
+            if source == self._built_for_source:
+                raise
+            self._build(frame)
+            self._rebuilds += 1
+            return self._process(frame)
+
+    def _build(self, frame) -> None:
+        self._converter = _converter.GpuConverter(frame, self._size, **self._options)
+        self._built_for_source = getattr(frame, "source_id", None)
+
+    def _process(self, frame):
+        if self.regions is not None:
+            return self._converter.process(frame, regions=self.regions)
+        return self._converter.process(frame)
+
+    @property
+    def converter(self) -> "Optional[_converter.GpuConverter]":
+        """The converter, or ``None`` before the first frame — it is built from
+        a live frame, which picks the adapter."""
+        return self._converter
+
+    @property
+    def frame(self):
+        """The released :class:`Frame` behind the latest tensor, for metadata
+        (``timestamp``, ``dirty_rects``, ``cursor``…). Its texture is gone."""
+        return self._frame
+
+    @property
+    def frames(self) -> int:
+        """Tensors yielded so far."""
+        return self._frames
+
+    @property
+    def rebuilds(self) -> int:
+        """Times the converter was rebuilt for a new duplicator."""
+        return self._rebuilds
+
+
+class TensorStream(_Converting):
     """Iterate over captured frames as converted GPU tensors.
 
     Args:
@@ -93,24 +169,9 @@ class TensorStream:
     ) -> None:
         if timeout is not None and not timeout > 0:
             raise ValueError(f"timeout must be positive seconds or None, got {timeout!r}")
-        if regions is not None:
-            regions = list(regions)
-            if not regions:
-                raise ValueError("regions must not be empty; pass None for the whole frame")
-            options.setdefault("batch", len(regions))
-
+        super().__init__(size, regions=regions, sync=sync, options=options)
         self._camera = camera
-        self._size = (int(size[0]), int(size[1]))
-        self._options = options
         self._timeout = timeout
-        self._sync = bool(sync)
-        self.regions: Optional[List[Tuple[int, int, int, int]]] = regions
-
-        self._converter: Optional[_converter.GpuConverter] = None
-        self._built_for_source: Optional[int] = None
-        self._frame = None
-        self._frames = 0
-        self._rebuilds = 0
         self._closed = False
 
     # -- iteration --------------------------------------------------------
@@ -121,11 +182,7 @@ class TensorStream:
     def __next__(self) -> "_converter.GpuTensor":
         if self._closed:
             raise StopIteration
-        # Before the buffer is overwritten, not after it is filled: the CUDA
-        # work to wait for is whatever the caller queued on the last tensor.
-        if self._sync and self._converter is not None:
-            self._converter._tensor.sync()
-
+        self._finish_last()
         frame = self._next_frame()
         with frame:
             tensor = self._convert(frame)
@@ -166,32 +223,6 @@ class TensorStream:
             if time.perf_counter() - started < _BLOCKING_THRESHOLD_S:
                 time.sleep(_SPIN_YIELD_S)
 
-    def _convert(self, frame) -> "_converter.GpuTensor":
-        source = getattr(frame, "source_id", None)
-        if self._converter is None:
-            self._build(frame)
-        try:
-            return self._process(frame)
-        except RuntimeError:
-            # Rebuild only for a frame from a *different* duplicator — the one
-            # case where the converter's device may no longer reach the
-            # surface. Any other failure is re-raised: retrying it would hide a
-            # real bug behind a rebuild per frame.
-            if source == self._built_for_source:
-                raise
-            self._build(frame)
-            self._rebuilds += 1
-            return self._process(frame)
-
-    def _build(self, frame) -> None:
-        self._converter = _converter.GpuConverter(frame, self._size, **self._options)
-        self._built_for_source = getattr(frame, "source_id", None)
-
-    def _process(self, frame):
-        if self.regions is not None:
-            return self._converter.process(frame, regions=self.regions)
-        return self._converter.process(frame)
-
     # -- lifetime ---------------------------------------------------------
 
     def close(self) -> None:
@@ -207,28 +238,6 @@ class TensorStream:
         return False
 
     # -- description ------------------------------------------------------
-
-    @property
-    def converter(self) -> "Optional[_converter.GpuConverter]":
-        """The converter, or ``None`` before the first frame — it is built from
-        a live frame, which picks the adapter."""
-        return self._converter
-
-    @property
-    def frame(self):
-        """The released :class:`Frame` behind the latest tensor, for metadata
-        (``timestamp``, ``dirty_rects``, ``cursor``…). Its texture is gone."""
-        return self._frame
-
-    @property
-    def frames(self) -> int:
-        """Tensors yielded so far."""
-        return self._frames
-
-    @property
-    def rebuilds(self) -> int:
-        """Times the converter was rebuilt for a new duplicator."""
-        return self._rebuilds
 
     @property
     def closed(self) -> bool:

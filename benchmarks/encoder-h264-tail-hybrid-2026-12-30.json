@@ -1,0 +1,4119 @@
+{
+ "sets": [
+  {
+   "cores_kept_awake": false,
+   "block": 1,
+   "result": {
+    "width": 2560,
+    "height": 1600,
+    "hz": 165,
+    "seconds": 3.0,
+    "repeats": 2,
+    "seed": 7,
+    "unhealthy": [],
+    "failed": [],
+    "encoders": {
+     "h264_nvenc": {
+      "preset": "p1",
+      "tune": "ull",
+      "zerolatency": "1",
+      "delay": "0",
+      "rc": "cbr"
+     },
+     "hevc_nvenc": {
+      "preset": "p1",
+      "tune": "ull",
+      "zerolatency": "1",
+      "delay": "0",
+      "rc": "cbr"
+     },
+     "av1_nvenc": {
+      "preset": "p1",
+      "tune": "ull",
+      "zerolatency": "1",
+      "delay": "0",
+      "rc": "cbr"
+     },
+     "h264_qsv": {
+      "preset": "veryfast",
+      "async_depth": "1",
+      "look_ahead_depth": "0",
+      "low_delay_brc": "1"
+     },
+     "hevc_qsv": {
+      "preset": "veryfast",
+      "async_depth": "1",
+      "look_ahead_depth": "0",
+      "low_delay_brc": "1"
+     },
+     "h264_mf": {
+      "hw_encoding": "1",
+      "scenario": "display_remoting",
+      "rate_control": "cbr"
+     },
+     "libx264": {
+      "preset": "ultrafast",
+      "tune": "zerolatency"
+     },
+     "h264_qsv:low-power": {
+      "preset": "veryfast",
+      "async_depth": "1",
+      "look_ahead_depth": "0",
+      "low_delay_brc": "1",
+      "low_power": "1"
+     },
+     "hevc_qsv:low-power": {
+      "preset": "veryfast",
+      "async_depth": "1",
+      "look_ahead_depth": "0",
+      "low_delay_brc": "1",
+      "low_power": "1"
+     }
+    },
+    "bitrate": 20000000,
+    "medians": [
+     {
+      "path": "gpu-nv12",
+      "encoder": "h264_nvenc",
+      "mode": "pipelined",
+      "nv12_output": "texture",
+      "runs": 2,
+      "range": {
+       "fps": [
+        56.63945963171494,
+        58.836206611547595
+       ],
+       "latency_ms_p50": [
+        32.8918,
+        33.8366
+       ],
+       "latency_ms_p95": [
+        38.681,
+        38.8457
+       ],
+       "latency_ms_max": [
+        115.8852,
+        118.4751
+       ],
+       "present_to_capture_ms_p50": [
+        0.3378,
+        0.4222
+       ],
+       "capture_to_nv12_ms_p50": [
+        14.1668,
+        15.9234
+       ],
+       "encode_ms_p50": [
+        4.8314,
+        4.9382
+       ],
+       "encode_ms_p95": [
+        5.7098,
+        5.8437
+       ],
+       "cpu_ms_per_frame": [
+        5.939327485380117,
+        7.8125
+       ],
+       "mbps": [
+        7.223207101088898,
+        7.3419097571515985
+       ],
+       "psnr_db_median": [
+        38.111122052198176,
+        38.79752978017586
+       ],
+       "psnr_db_min": [
+        36.58064589502715,
+        36.80287179469431
+       ],
+       "undecodable_markers": [
+        0,
+        0
+       ],
+       "order_errors": [
+        0,
+        0
+       ],
+       "source_fps": [
+        164.95000524323999,
+        165.27024329086404
+       ],
+       "timed_frames_identified": [
+        171,
+        178
+       ],
+       "identity_checked": [
+        18,
+        18
+       ],
+       "identity_errors": [
+        0,
+        0
+       ],
+       "pipeline_drops": [
+        0,
+        0
+       ]
+      },
+      "fps": 57.73783312163127,
+      "latency_ms_p50": 33.3642,
+      "latency_ms_p95": 38.76335,
+      "latency_ms_max": 117.18015,
+      "present_to_capture_ms_p50": 0.38,
+      "capture_to_nv12_ms_p50": 15.045100000000001,
+      "encode_ms_p50": 4.8848,
+      "encode_ms_p95": 5.77675,
+      "cpu_ms_per_frame": 6.8759137426900585,
+      "mbps": 7.2825584291202485,
+      "psnr_db_median": 38.45432591618702,
+      "psnr_db_min": 36.69175884486073,
+      "undecodable_markers": 0.0,
+      "order_errors": 0.0,
+      "source_fps": 165.11012426705202,
+      "timed_frames_identified": 174.5,
+      "identity_checked": 18.0,
+      "identity_errors": 0.0,
+      "pipeline_drops": 0.0
+     },
+     {
+      "path": "encoder",
+      "encoder": "h264_qsv",
+      "mode": "reuse",
+      "nv12_output": "release",
+      "runs": 2,
+      "range": {
+       "fps": [
+        77.63970239814101,
+        82.64764117972076
+       ],
+       "latency_ms_p50": [
+        27.3582,
+        27.7175
+       ],
+       "latency_ms_p95": [
+        32.8668,
+        35.151
+       ],
+       "latency_ms_max": [
+        36.1475,
+        41.8934
+       ],
+       "present_to_capture_ms_p50": [
+        3.5735,
+        3.6011
+       ],
+       "capture_to_nv12_ms_p50": [
+        0.0,
+        0.0
+       ],
+       "encode_ms_p50": [
+        11.145,
+        11.8897
+       ],
+       "encode_ms_p95": [
+        16.2297,
+        18.1996
+       ],
+       "cpu_ms_per_frame": [
+        2.615343347639485,
+        2.8981854838709675
+       ],
+       "mbps": [
+        11.88906026272204,
+        13.033415707712548
+       ],
+       "psnr_db_median": null,
+       "psnr_db_min": null,
+       "undecodable_markers": [
+        0,
+        0
+       ],
+       "order_errors": [
+        0,
+        0
+       ],
+       "source_fps": [
+        163.60984496775637,
+        165.96179559476187
+       ],
+       "timed_frames_identified": [
+        233,
+        248
+       ],
+       "identity_checked": [
+        0,
+        0
+       ],
+       "identity_errors": [
+        0,
+        0
+       ],
+       "pipeline_drops": [
+        0,
+        0
+       ]
+      },
+      "fps": 80.14367178893089,
+      "latency_ms_p50": 27.53785,
+      "latency_ms_p95": 34.0089,
+      "latency_ms_max": 39.02045,
+      "present_to_capture_ms_p50": 3.5873,
+      "capture_to_nv12_ms_p50": 0.0,
+      "encode_ms_p50": 11.51735,
+      "encode_ms_p95": 17.21465,
+      "cpu_ms_per_frame": 2.7567644157552262,
+      "mbps": 12.461237985217295,
+      "psnr_db_median": null,
+      "psnr_db_min": null,
+      "undecodable_markers": 0.0,
+      "order_errors": 0.0,
+      "source_fps": 164.78582028125913,
+      "timed_frames_identified": 240.5,
+      "identity_checked": 0.0,
+      "identity_errors": 0.0,
+      "pipeline_drops": 0.0
+     }
+    ],
+    "runs": {
+     "gpu-nv12|h264_nvenc|pipelined|texture": [
+      {
+       "path": "gpu-nv12",
+       "encoder": "h264_nvenc",
+       "mode": "pipelined",
+       "nv12_output": "texture",
+       "pipeline_drops": 0,
+       "width": 2560,
+       "height": 1600,
+       "flushed_packets": 0,
+       "source_fps": 165.27024329086404,
+       "frames": 178,
+       "fps": 58.836206611547595,
+       "latency_ms_p50": 33.8366,
+       "latency_ms_p95": 38.681,
+       "latency_ms_max": 118.4751,
+       "present_to_capture_ms_p50": 0.3378,
+       "capture_to_nv12_ms_p50": 15.9234,
+       "encode_ms_p50": 4.9382,
+       "encode_ms_p95": 5.8437,
+       "cpu_ms_per_frame": 7.8125,
+       "mbps": 7.3419097571515985,
+       "psnr_db_median": 38.111122052198176,
+       "psnr_db_min": 36.58064589502715,
+       "decoded_frames": 178,
+       "timed_frames_identified": 178,
+       "undecodable_markers": 0,
+       "order_errors": 0,
+       "identity_checked": 18,
+       "identity_errors": 0,
+       "run": 1,
+       "order": 1
+      },
+      {
+       "path": "gpu-nv12",
+       "encoder": "h264_nvenc",
+       "mode": "pipelined",
+       "nv12_output": "texture",
+       "pipeline_drops": 0,
+       "width": 2560,
+       "height": 1600,
+       "flushed_packets": 0,
+       "source_fps": 164.95000524323999,
+       "frames": 171,
+       "fps": 56.63945963171494,
+       "latency_ms_p50": 32.8918,
+       "latency_ms_p95": 38.8457,
+       "latency_ms_max": 115.8852,
+       "present_to_capture_ms_p50": 0.4222,
+       "capture_to_nv12_ms_p50": 14.1668,
+       "encode_ms_p50": 4.8314,
+       "encode_ms_p95": 5.7098,
+       "cpu_ms_per_frame": 5.939327485380117,
+       "mbps": 7.223207101088898,
+       "psnr_db_median": 38.79752978017586,
+       "psnr_db_min": 36.80287179469431,
+       "decoded_frames": 171,
+       "timed_frames_identified": 171,
+       "undecodable_markers": 0,
+       "order_errors": 0,
+       "identity_checked": 18,
+       "identity_errors": 0,
+       "run": 2,
+       "order": 3
+      }
+     ],
+     "encoder|h264_qsv|reuse|release": [
+      {
+       "path": "encoder",
+       "encoder": "h264_qsv",
+       "mode": "reuse",
+       "nv12_output": "release",
+       "pipeline_drops": 0,
+       "width": 2560,
+       "height": 1600,
+       "flushed_packets": 0,
+       "source_fps": 165.96179559476187,
+       "frames": 248,
+       "fps": 82.64764117972076,
+       "latency_ms_p50": 27.3582,
+       "latency_ms_p95": 32.8668,
+       "latency_ms_max": 36.1475,
+       "present_to_capture_ms_p50": 3.6011,
+       "capture_to_nv12_ms_p50": 0.0,
+       "encode_ms_p50": 11.145,
+       "encode_ms_p95": 16.2297,
+       "cpu_ms_per_frame": 2.8981854838709675,
+       "mbps": 13.033415707712548,
+       "psnr_db_median": null,
+       "psnr_db_min": null,
+       "decoded_frames": 248,
+       "timed_frames_identified": 248,
+       "undecodable_markers": 0,
+       "order_errors": 0,
+       "identity_checked": 0,
+       "identity_errors": 0,
+       "run": 1,
+       "order": 2
+      },
+      {
+       "path": "encoder",
+       "encoder": "h264_qsv",
+       "mode": "reuse",
+       "nv12_output": "release",
+       "pipeline_drops": 0,
+       "width": 2560,
+       "height": 1600,
+       "flushed_packets": 0,
+       "source_fps": 163.60984496775637,
+       "frames": 233,
+       "fps": 77.63970239814101,
+       "latency_ms_p50": 27.7175,
+       "latency_ms_p95": 35.151,
+       "latency_ms_max": 41.8934,
+       "present_to_capture_ms_p50": 3.5735,
+       "capture_to_nv12_ms_p50": 0.0,
+       "encode_ms_p50": 11.8897,
+       "encode_ms_p95": 18.1996,
+       "cpu_ms_per_frame": 2.615343347639485,
+       "mbps": 11.88906026272204,
+       "psnr_db_median": null,
+       "psnr_db_min": null,
+       "decoded_frames": 233,
+       "timed_frames_identified": 233,
+       "undecodable_markers": 0,
+       "order_errors": 0,
+       "identity_checked": 0,
+       "identity_errors": 0,
+       "run": 2,
+       "order": 4
+      }
+     ]
+    }
+   }
+  },
+  {
+   "cores_kept_awake": false,
+   "block": 2,
+   "result": {
+    "width": 2560,
+    "height": 1600,
+    "hz": 165,
+    "seconds": 3.0,
+    "repeats": 2,
+    "seed": 14,
+    "unhealthy": [],
+    "failed": [],
+    "encoders": {
+     "h264_nvenc": {
+      "preset": "p1",
+      "tune": "ull",
+      "zerolatency": "1",
+      "delay": "0",
+      "rc": "cbr"
+     },
+     "hevc_nvenc": {
+      "preset": "p1",
+      "tune": "ull",
+      "zerolatency": "1",
+      "delay": "0",
+      "rc": "cbr"
+     },
+     "av1_nvenc": {
+      "preset": "p1",
+      "tune": "ull",
+      "zerolatency": "1",
+      "delay": "0",
+      "rc": "cbr"
+     },
+     "h264_qsv": {
+      "preset": "veryfast",
+      "async_depth": "1",
+      "look_ahead_depth": "0",
+      "low_delay_brc": "1"
+     },
+     "hevc_qsv": {
+      "preset": "veryfast",
+      "async_depth": "1",
+      "look_ahead_depth": "0",
+      "low_delay_brc": "1"
+     },
+     "h264_mf": {
+      "hw_encoding": "1",
+      "scenario": "display_remoting",
+      "rate_control": "cbr"
+     },
+     "libx264": {
+      "preset": "ultrafast",
+      "tune": "zerolatency"
+     },
+     "h264_qsv:low-power": {
+      "preset": "veryfast",
+      "async_depth": "1",
+      "look_ahead_depth": "0",
+      "low_delay_brc": "1",
+      "low_power": "1"
+     },
+     "hevc_qsv:low-power": {
+      "preset": "veryfast",
+      "async_depth": "1",
+      "look_ahead_depth": "0",
+      "low_delay_brc": "1",
+      "low_power": "1"
+     }
+    },
+    "bitrate": 20000000,
+    "medians": [
+     {
+      "path": "encoder",
+      "encoder": "h264_qsv",
+      "mode": "reuse",
+      "nv12_output": "release",
+      "runs": 2,
+      "range": {
+       "fps": [
+        71.06240790326007,
+        77.21981762737228
+       ],
+       "latency_ms_p50": [
+        27.8876,
+        28.154
+       ],
+       "latency_ms_p95": [
+        33.8205,
+        38.3409
+       ],
+       "latency_ms_max": [
+        37.4115,
+        79.4626
+       ],
+       "present_to_capture_ms_p50": [
+        3.4691,
+        3.6849
+       ],
+       "capture_to_nv12_ms_p50": [
+        0.0,
+        0.0
+       ],
+       "encode_ms_p50": [
+        12.9799,
+        13.1124
+       ],
+       "encode_ms_p95": [
+        16.9402,
+        19.9477
+       ],
+       "cpu_ms_per_frame": [
+        2.5592672413793105,
+        2.774532710280374
+       ],
+       "mbps": [
+        11.284229541548708,
+        11.953856765417779
+       ],
+       "psnr_db_median": null,
+       "psnr_db_min": null,
+       "undecodable_markers": [
+        0,
+        0
+       ],
+       "order_errors": [
+        0,
+        0
+       ],
+       "source_fps": [
+        154.4113068925978,
+        166.08917670714985
+       ],
+       "timed_frames_identified": [
+        214,
+        232
+       ],
+       "identity_checked": [
+        0,
+        0
+       ],
+       "identity_errors": [
+        0,
+        0
+       ],
+       "pipeline_drops": [
+        0,
+        0
+       ]
+      },
+      "fps": 74.14111276531617,
+      "latency_ms_p50": 28.0208,
+      "latency_ms_p95": 36.0807,
+      "latency_ms_max": 58.43705,
+      "present_to_capture_ms_p50": 3.577,
+      "capture_to_nv12_ms_p50": 0.0,
+      "encode_ms_p50": 13.04615,
+      "encode_ms_p95": 18.44395,
+      "cpu_ms_per_frame": 2.666899975829842,
+      "mbps": 11.619043153483243,
+      "psnr_db_median": null,
+      "psnr_db_min": null,
+      "undecodable_markers": 0.0,
+      "order_errors": 0.0,
+      "source_fps": 160.25024179987383,
+      "timed_frames_identified": 223.0,
+      "identity_checked": 0.0,
+      "identity_errors": 0.0,
+      "pipeline_drops": 0.0
+     },
+     {
+      "path": "gpu-nv12",
+      "encoder": "h264_nvenc",
+      "mode": "pipelined",
+      "nv12_output": "texture",
+      "runs": 2,
+      "range": {
+       "fps": [
+        52.09493475634427,
+        56.94251031183234
+       ],
+       "latency_ms_p50": [
+        33.2756,
+        34.376
+       ],
+       "latency_ms_p95": [
+        39.1447,
+        51.2936
+       ],
+       "latency_ms_max": [
+        117.0808,
+        118.2341
+       ],
+       "present_to_capture_ms_p50": [
+        0.367,
+        0.4925
+       ],
+       "capture_to_nv12_ms_p50": [
+        15.8488,
+        16.1134
+       ],
+       "encode_ms_p50": [
+        4.8048,
+        4.8542
+       ],
+       "encode_ms_p95": [
+        5.5862,
+        6.0963
+       ],
+       "cpu_ms_per_frame": [
+        7.630813953488372,
+        10.250796178343949
+       ],
+       "mbps": [
+        6.463066167826569,
+        7.045960286432066
+       ],
+       "psnr_db_median": [
+        38.61854648318834,
+        40.54811386925047
+       ],
+       "psnr_db_min": [
+        35.85943959885735,
+        36.8087642611356
+       ],
+       "undecodable_markers": [
+        0,
+        0
+       ],
+       "order_errors": [
+        0,
+        0
+       ],
+       "source_fps": [
+        156.94843401115185,
+        164.53736991267834
+       ],
+       "timed_frames_identified": [
+        157,
+        172
+       ],
+       "identity_checked": [
+        16,
+        18
+       ],
+       "identity_errors": [
+        0,
+        0
+       ],
+       "pipeline_drops": [
+        0,
+        0
+       ]
+      },
+      "fps": 54.51872253408831,
+      "latency_ms_p50": 33.8258,
+      "latency_ms_p95": 45.21915,
+      "latency_ms_max": 117.65745,
+      "present_to_capture_ms_p50": 0.42974999999999997,
+      "capture_to_nv12_ms_p50": 15.9811,
+      "encode_ms_p50": 4.8294999999999995,
+      "encode_ms_p95": 5.8412500000000005,
+      "cpu_ms_per_frame": 8.94080506591616,
+      "mbps": 6.754513227129317,
+      "psnr_db_median": 39.583330176219405,
+      "psnr_db_min": 36.33410192999648,
+      "undecodable_markers": 0.0,
+      "order_errors": 0.0,
+      "source_fps": 160.7429019619151,
+      "timed_frames_identified": 164.5,
+      "identity_checked": 17.0,
+      "identity_errors": 0.0,
+      "pipeline_drops": 0.0
+     }
+    ],
+    "runs": {
+     "encoder|h264_qsv|reuse|release": [
+      {
+       "path": "encoder",
+       "encoder": "h264_qsv",
+       "mode": "reuse",
+       "nv12_output": "release",
+       "pipeline_drops": 0,
+       "width": 2560,
+       "height": 1600,
+       "flushed_packets": 0,
+       "source_fps": 154.4113068925978,
+       "frames": 214,
+       "fps": 71.06240790326007,
+       "latency_ms_p50": 27.8876,
+       "latency_ms_p95": 38.3409,
+       "latency_ms_max": 79.4626,
+       "present_to_capture_ms_p50": 3.4691,
+       "capture_to_nv12_ms_p50": 0.0,
+       "encode_ms_p50": 12.9799,
+       "encode_ms_p95": 19.9477,
+       "cpu_ms_per_frame": 2.774532710280374,
+       "mbps": 11.284229541548708,
+       "psnr_db_median": null,
+       "psnr_db_min": null,
+       "decoded_frames": 214,
+       "timed_frames_identified": 214,
+       "undecodable_markers": 0,
+       "order_errors": 0,
+       "identity_checked": 0,
+       "identity_errors": 0,
+       "run": 1,
+       "order": 1
+      },
+      {
+       "path": "encoder",
+       "encoder": "h264_qsv",
+       "mode": "reuse",
+       "nv12_output": "release",
+       "pipeline_drops": 0,
+       "width": 2560,
+       "height": 1600,
+       "flushed_packets": 0,
+       "source_fps": 166.08917670714985,
+       "frames": 232,
+       "fps": 77.21981762737228,
+       "latency_ms_p50": 28.154,
+       "latency_ms_p95": 33.8205,
+       "latency_ms_max": 37.4115,
+       "present_to_capture_ms_p50": 3.6849,
+       "capture_to_nv12_ms_p50": 0.0,
+       "encode_ms_p50": 13.1124,
+       "encode_ms_p95": 16.9402,
+       "cpu_ms_per_frame": 2.5592672413793105,
+       "mbps": 11.953856765417779,
+       "psnr_db_median": null,
+       "psnr_db_min": null,
+       "decoded_frames": 232,
+       "timed_frames_identified": 232,
+       "undecodable_markers": 0,
+       "order_errors": 0,
+       "identity_checked": 0,
+       "identity_errors": 0,
+       "run": 2,
+       "order": 4
+      }
+     ],
+     "gpu-nv12|h264_nvenc|pipelined|texture": [
+      {
+       "path": "gpu-nv12",
+       "encoder": "h264_nvenc",
+       "mode": "pipelined",
+       "nv12_output": "texture",
+       "pipeline_drops": 0,
+       "width": 2560,
+       "height": 1600,
+       "flushed_packets": 0,
+       "source_fps": 156.94843401115185,
+       "frames": 157,
+       "fps": 52.09493475634427,
+       "latency_ms_p50": 34.376,
+       "latency_ms_p95": 51.2936,
+       "latency_ms_max": 118.2341,
+       "present_to_capture_ms_p50": 0.4925,
+       "capture_to_nv12_ms_p50": 15.8488,
+       "encode_ms_p50": 4.8542,
+       "encode_ms_p95": 6.0963,
+       "cpu_ms_per_frame": 10.250796178343949,
+       "mbps": 6.463066167826569,
+       "psnr_db_median": 38.61854648318834,
+       "psnr_db_min": 36.8087642611356,
+       "decoded_frames": 157,
+       "timed_frames_identified": 157,
+       "undecodable_markers": 0,
+       "order_errors": 0,
+       "identity_checked": 16,
+       "identity_errors": 0,
+       "run": 1,
+       "order": 2
+      },
+      {
+       "path": "gpu-nv12",
+       "encoder": "h264_nvenc",
+       "mode": "pipelined",
+       "nv12_output": "texture",
+       "pipeline_drops": 0,
+       "width": 2560,
+       "height": 1600,
+       "flushed_packets": 0,
+       "source_fps": 164.53736991267834,
+       "frames": 172,
+       "fps": 56.94251031183234,
+       "latency_ms_p50": 33.2756,
+       "latency_ms_p95": 39.1447,
+       "latency_ms_max": 117.0808,
+       "present_to_capture_ms_p50": 0.367,
+       "capture_to_nv12_ms_p50": 16.1134,
+       "encode_ms_p50": 4.8048,
+       "encode_ms_p95": 5.5862,
+       "cpu_ms_per_frame": 7.630813953488372,
+       "mbps": 7.045960286432066,
+       "psnr_db_median": 40.54811386925047,
+       "psnr_db_min": 35.85943959885735,
+       "decoded_frames": 172,
+       "timed_frames_identified": 172,
+       "undecodable_markers": 0,
+       "order_errors": 0,
+       "identity_checked": 18,
+       "identity_errors": 0,
+       "run": 2,
+       "order": 3
+      }
+     ]
+    }
+   }
+  },
+  {
+   "cores_kept_awake": false,
+   "block": 3,
+   "result": {
+    "width": 2560,
+    "height": 1600,
+    "hz": 165,
+    "seconds": 3.0,
+    "repeats": 2,
+    "seed": 21,
+    "unhealthy": [
+     "run 4 (encoder reuse h264_qsv): source 145.3 fps of 165"
+    ],
+    "failed": [],
+    "encoders": {
+     "h264_nvenc": {
+      "preset": "p1",
+      "tune": "ull",
+      "zerolatency": "1",
+      "delay": "0",
+      "rc": "cbr"
+     },
+     "hevc_nvenc": {
+      "preset": "p1",
+      "tune": "ull",
+      "zerolatency": "1",
+      "delay": "0",
+      "rc": "cbr"
+     },
+     "av1_nvenc": {
+      "preset": "p1",
+      "tune": "ull",
+      "zerolatency": "1",
+      "delay": "0",
+      "rc": "cbr"
+     },
+     "h264_qsv": {
+      "preset": "veryfast",
+      "async_depth": "1",
+      "look_ahead_depth": "0",
+      "low_delay_brc": "1"
+     },
+     "hevc_qsv": {
+      "preset": "veryfast",
+      "async_depth": "1",
+      "look_ahead_depth": "0",
+      "low_delay_brc": "1"
+     },
+     "h264_mf": {
+      "hw_encoding": "1",
+      "scenario": "display_remoting",
+      "rate_control": "cbr"
+     },
+     "libx264": {
+      "preset": "ultrafast",
+      "tune": "zerolatency"
+     },
+     "h264_qsv:low-power": {
+      "preset": "veryfast",
+      "async_depth": "1",
+      "look_ahead_depth": "0",
+      "low_delay_brc": "1",
+      "low_power": "1"
+     },
+     "hevc_qsv:low-power": {
+      "preset": "veryfast",
+      "async_depth": "1",
+      "look_ahead_depth": "0",
+      "low_delay_brc": "1",
+      "low_power": "1"
+     }
+    },
+    "bitrate": 20000000,
+    "medians": [
+     {
+      "path": "encoder",
+      "encoder": "h264_qsv",
+      "mode": "reuse",
+      "nv12_output": "release",
+      "runs": 2,
+      "range": {
+       "fps": [
+        64.50246489197745,
+        75.9399517487149
+       ],
+       "latency_ms_p50": [
+        28.1769,
+        28.5587
+       ],
+       "latency_ms_p95": [
+        34.1983,
+        53.6101
+       ],
+       "latency_ms_max": [
+        39.1893,
+        86.658
+       ],
+       "present_to_capture_ms_p50": [
+        3.5537,
+        3.5869
+       ],
+       "capture_to_nv12_ms_p50": [
+        0.0,
+        0.0
+       ],
+       "encode_ms_p50": [
+        13.2059,
+        13.5866
+       ],
+       "encode_ms_p95": [
+        17.2523,
+        38.4397
+       ],
+       "cpu_ms_per_frame": [
+        2.6726973684210527,
+        5.557345360824742
+       ],
+       "mbps": [
+        10.175903541567445,
+        11.659423172100823
+       ],
+       "psnr_db_median": null,
+       "psnr_db_min": null,
+       "undecodable_markers": [
+        0,
+        0
+       ],
+       "order_errors": [
+        0,
+        0
+       ],
+       "source_fps": [
+        145.29678947316572,
+        165.20270204983592
+       ],
+       "timed_frames_identified": [
+        194,
+        228
+       ],
+       "identity_checked": [
+        0,
+        0
+       ],
+       "identity_errors": [
+        0,
+        0
+       ],
+       "pipeline_drops": [
+        0,
+        0
+       ]
+      },
+      "fps": 70.22120832034618,
+      "latency_ms_p50": 28.367800000000003,
+      "latency_ms_p95": 43.9042,
+      "latency_ms_max": 62.92365,
+      "present_to_capture_ms_p50": 3.5703,
+      "capture_to_nv12_ms_p50": 0.0,
+      "encode_ms_p50": 13.39625,
+      "encode_ms_p95": 27.846000000000004,
+      "cpu_ms_per_frame": 4.115021364622898,
+      "mbps": 10.917663356834133,
+      "psnr_db_median": null,
+      "psnr_db_min": null,
+      "undecodable_markers": 0.0,
+      "order_errors": 0.0,
+      "source_fps": 155.24974576150083,
+      "timed_frames_identified": 211.0,
+      "identity_checked": 0.0,
+      "identity_errors": 0.0,
+      "pipeline_drops": 0.0
+     },
+     {
+      "path": "gpu-nv12",
+      "encoder": "h264_nvenc",
+      "mode": "pipelined",
+      "nv12_output": "texture",
+      "runs": 2,
+      "range": {
+       "fps": [
+        56.090692476517575,
+        58.0010818693661
+       ],
+       "latency_ms_p50": [
+        32.9842,
+        33.6739
+       ],
+       "latency_ms_p95": [
+        37.3231,
+        37.5603
+       ],
+       "latency_ms_max": [
+        117.5129,
+        121.9779
+       ],
+       "present_to_capture_ms_p50": [
+        0.374,
+        0.3812
+       ],
+       "capture_to_nv12_ms_p50": [
+        14.0166,
+        16.3304
+       ],
+       "encode_ms_p50": [
+        4.869,
+        4.8953
+       ],
+       "encode_ms_p95": [
+        5.7165,
+        5.8171
+       ],
+       "cpu_ms_per_frame": [
+        6.25,
+        7.303994082840236
+       ],
+       "mbps": [
+        6.981311776107917,
+        7.191800065569828
+       ],
+       "psnr_db_median": [
+        38.604671401382205,
+        38.63581923175349
+       ],
+       "psnr_db_min": [
+        37.37639396785871,
+        37.40010622162142
+       ],
+       "undecodable_markers": [
+        0,
+        0
+       ],
+       "order_errors": [
+        0,
+        0
+       ],
+       "source_fps": [
+        165.05450726253895,
+        165.2849991319867
+       ],
+       "timed_frames_identified": [
+        169,
+        175
+       ],
+       "identity_checked": [
+        17,
+        18
+       ],
+       "identity_errors": [
+        0,
+        0
+       ],
+       "pipeline_drops": [
+        0,
+        0
+       ]
+      },
+      "fps": 57.04588717294183,
+      "latency_ms_p50": 33.32905,
+      "latency_ms_p95": 37.4417,
+      "latency_ms_max": 119.7454,
+      "present_to_capture_ms_p50": 0.3776,
+      "capture_to_nv12_ms_p50": 15.1735,
+      "encode_ms_p50": 4.882149999999999,
+      "encode_ms_p95": 5.7668,
+      "cpu_ms_per_frame": 6.776997041420119,
+      "mbps": 7.086555920838872,
+      "psnr_db_median": 38.620245316567846,
+      "psnr_db_min": 37.388250094740066,
+      "undecodable_markers": 0.0,
+      "order_errors": 0.0,
+      "source_fps": 165.16975319726282,
+      "timed_frames_identified": 172.0,
+      "identity_checked": 17.5,
+      "identity_errors": 0.0,
+      "pipeline_drops": 0.0
+     }
+    ],
+    "runs": {
+     "encoder|h264_qsv|reuse|release": [
+      {
+       "path": "encoder",
+       "encoder": "h264_qsv",
+       "mode": "reuse",
+       "nv12_output": "release",
+       "pipeline_drops": 0,
+       "width": 2560,
+       "height": 1600,
+       "flushed_packets": 0,
+       "source_fps": 165.20270204983592,
+       "frames": 228,
+       "fps": 75.9399517487149,
+       "latency_ms_p50": 28.1769,
+       "latency_ms_p95": 34.1983,
+       "latency_ms_max": 39.1893,
+       "present_to_capture_ms_p50": 3.5869,
+       "capture_to_nv12_ms_p50": 0.0,
+       "encode_ms_p50": 13.2059,
+       "encode_ms_p95": 17.2523,
+       "cpu_ms_per_frame": 2.6726973684210527,
+       "mbps": 11.659423172100823,
+       "psnr_db_median": null,
+       "psnr_db_min": null,
+       "decoded_frames": 228,
+       "timed_frames_identified": 228,
+       "undecodable_markers": 0,
+       "order_errors": 0,
+       "identity_checked": 0,
+       "identity_errors": 0,
+       "run": 1,
+       "order": 1
+      },
+      {
+       "path": "encoder",
+       "encoder": "h264_qsv",
+       "mode": "reuse",
+       "nv12_output": "release",
+       "pipeline_drops": 0,
+       "width": 2560,
+       "height": 1600,
+       "flushed_packets": 0,
+       "source_fps": 145.29678947316572,
+       "frames": 194,
+       "fps": 64.50246489197745,
+       "latency_ms_p50": 28.5587,
+       "latency_ms_p95": 53.6101,
+       "latency_ms_max": 86.658,
+       "present_to_capture_ms_p50": 3.5537,
+       "capture_to_nv12_ms_p50": 0.0,
+       "encode_ms_p50": 13.5866,
+       "encode_ms_p95": 38.4397,
+       "cpu_ms_per_frame": 5.557345360824742,
+       "mbps": 10.175903541567445,
+       "psnr_db_median": null,
+       "psnr_db_min": null,
+       "decoded_frames": 194,
+       "timed_frames_identified": 194,
+       "undecodable_markers": 0,
+       "order_errors": 0,
+       "identity_checked": 0,
+       "identity_errors": 0,
+       "run": 2,
+       "order": 4
+      }
+     ],
+     "gpu-nv12|h264_nvenc|pipelined|texture": [
+      {
+       "path": "gpu-nv12",
+       "encoder": "h264_nvenc",
+       "mode": "pipelined",
+       "nv12_output": "texture",
+       "pipeline_drops": 0,
+       "width": 2560,
+       "height": 1600,
+       "flushed_packets": 0,
+       "source_fps": 165.05450726253895,
+       "frames": 175,
+       "fps": 58.0010818693661,
+       "latency_ms_p50": 32.9842,
+       "latency_ms_p95": 37.3231,
+       "latency_ms_max": 117.5129,
+       "present_to_capture_ms_p50": 0.3812,
+       "capture_to_nv12_ms_p50": 14.0166,
+       "encode_ms_p50": 4.869,
+       "encode_ms_p95": 5.7165,
+       "cpu_ms_per_frame": 6.25,
+       "mbps": 7.191800065569828,
+       "psnr_db_median": 38.63581923175349,
+       "psnr_db_min": 37.40010622162142,
+       "decoded_frames": 175,
+       "timed_frames_identified": 175,
+       "undecodable_markers": 0,
+       "order_errors": 0,
+       "identity_checked": 18,
+       "identity_errors": 0,
+       "run": 1,
+       "order": 2
+      },
+      {
+       "path": "gpu-nv12",
+       "encoder": "h264_nvenc",
+       "mode": "pipelined",
+       "nv12_output": "texture",
+       "pipeline_drops": 0,
+       "width": 2560,
+       "height": 1600,
+       "flushed_packets": 0,
+       "source_fps": 165.2849991319867,
+       "frames": 169,
+       "fps": 56.090692476517575,
+       "latency_ms_p50": 33.6739,
+       "latency_ms_p95": 37.5603,
+       "latency_ms_max": 121.9779,
+       "present_to_capture_ms_p50": 0.374,
+       "capture_to_nv12_ms_p50": 16.3304,
+       "encode_ms_p50": 4.8953,
+       "encode_ms_p95": 5.8171,
+       "cpu_ms_per_frame": 7.303994082840236,
+       "mbps": 6.981311776107917,
+       "psnr_db_median": 38.604671401382205,
+       "psnr_db_min": 37.37639396785871,
+       "decoded_frames": 169,
+       "timed_frames_identified": 169,
+       "undecodable_markers": 0,
+       "order_errors": 0,
+       "identity_checked": 17,
+       "identity_errors": 0,
+       "run": 2,
+       "order": 3
+      }
+     ]
+    }
+   }
+  },
+  {
+   "cores_kept_awake": false,
+   "block": 4,
+   "result": {
+    "width": 2560,
+    "height": 1600,
+    "hz": 165,
+    "seconds": 3.0,
+    "repeats": 2,
+    "seed": 28,
+    "unhealthy": [
+     "run 1 (encoder reuse h264_qsv): source 134.8 fps of 165",
+     "run 2 (gpu-nv12 pipelined h264_nvenc): source 138.6 fps of 165"
+    ],
+    "failed": [],
+    "encoders": {
+     "h264_nvenc": {
+      "preset": "p1",
+      "tune": "ull",
+      "zerolatency": "1",
+      "delay": "0",
+      "rc": "cbr"
+     },
+     "hevc_nvenc": {
+      "preset": "p1",
+      "tune": "ull",
+      "zerolatency": "1",
+      "delay": "0",
+      "rc": "cbr"
+     },
+     "av1_nvenc": {
+      "preset": "p1",
+      "tune": "ull",
+      "zerolatency": "1",
+      "delay": "0",
+      "rc": "cbr"
+     },
+     "h264_qsv": {
+      "preset": "veryfast",
+      "async_depth": "1",
+      "look_ahead_depth": "0",
+      "low_delay_brc": "1"
+     },
+     "hevc_qsv": {
+      "preset": "veryfast",
+      "async_depth": "1",
+      "look_ahead_depth": "0",
+      "low_delay_brc": "1"
+     },
+     "h264_mf": {
+      "hw_encoding": "1",
+      "scenario": "display_remoting",
+      "rate_control": "cbr"
+     },
+     "libx264": {
+      "preset": "ultrafast",
+      "tune": "zerolatency"
+     },
+     "h264_qsv:low-power": {
+      "preset": "veryfast",
+      "async_depth": "1",
+      "look_ahead_depth": "0",
+      "low_delay_brc": "1",
+      "low_power": "1"
+     },
+     "hevc_qsv:low-power": {
+      "preset": "veryfast",
+      "async_depth": "1",
+      "look_ahead_depth": "0",
+      "low_delay_brc": "1",
+      "low_power": "1"
+     }
+    },
+    "bitrate": 20000000,
+    "medians": [
+     {
+      "path": "encoder",
+      "encoder": "h264_qsv",
+      "mode": "reuse",
+      "nv12_output": "release",
+      "runs": 2,
+      "range": {
+       "fps": [
+        58.24235489213433,
+        78.55576948685336
+       ],
+       "latency_ms_p50": [
+        28.0682,
+        28.6168
+       ],
+       "latency_ms_p95": [
+        33.5808,
+        59.4375
+       ],
+       "latency_ms_max": [
+        38.202,
+        95.0024
+       ],
+       "present_to_capture_ms_p50": [
+        3.2777,
+        3.7812
+       ],
+       "capture_to_nv12_ms_p50": [
+        0.0,
+        0.0
+       ],
+       "encode_ms_p50": [
+        12.6508,
+        13.7038
+       ],
+       "encode_ms_p95": [
+        16.594,
+        45.6757
+       ],
+       "cpu_ms_per_frame": [
+        2.780720338983051,
+        4.910714285714286
+       ],
+       "mbps": [
+        9.539101953469675,
+        12.011486051802946
+       ],
+       "psnr_db_median": null,
+       "psnr_db_min": null,
+       "undecodable_markers": [
+        0,
+        0
+       ],
+       "order_errors": [
+        0,
+        0
+       ],
+       "source_fps": [
+        134.78944989322517,
+        165.4331247244327
+       ],
+       "timed_frames_identified": [
+        175,
+        236
+       ],
+       "identity_checked": [
+        0,
+        0
+       ],
+       "identity_errors": [
+        0,
+        0
+       ],
+       "pipeline_drops": [
+        0,
+        0
+       ]
+      },
+      "fps": 68.39906218949385,
+      "latency_ms_p50": 28.3425,
+      "latency_ms_p95": 46.509150000000005,
+      "latency_ms_max": 66.6022,
+      "present_to_capture_ms_p50": 3.5294499999999998,
+      "capture_to_nv12_ms_p50": 0.0,
+      "encode_ms_p50": 13.177299999999999,
+      "encode_ms_p95": 31.13485,
+      "cpu_ms_per_frame": 3.8457173123486683,
+      "mbps": 10.775294002636311,
+      "psnr_db_median": null,
+      "psnr_db_min": null,
+      "undecodable_markers": 0.0,
+      "order_errors": 0.0,
+      "source_fps": 150.11128730882893,
+      "timed_frames_identified": 205.5,
+      "identity_checked": 0.0,
+      "identity_errors": 0.0,
+      "pipeline_drops": 0.0
+     },
+     {
+      "path": "gpu-nv12",
+      "encoder": "h264_nvenc",
+      "mode": "pipelined",
+      "nv12_output": "texture",
+      "runs": 2,
+      "range": {
+       "fps": [
+        43.329609963666705,
+        57.19899623367935
+       ],
+       "latency_ms_p50": [
+        33.6772,
+        34.9199
+       ],
+       "latency_ms_p95": [
+        40.448,
+        74.3484
+       ],
+       "latency_ms_max": [
+        116.8856,
+        126.5751
+       ],
+       "present_to_capture_ms_p50": [
+        0.4067,
+        0.5659
+       ],
+       "capture_to_nv12_ms_p50": [
+        16.3368,
+        16.5103
+       ],
+       "encode_ms_p50": [
+        4.8376,
+        4.8569
+       ],
+       "encode_ms_p95": [
+        5.7529,
+        9.08
+       ],
+       "cpu_ms_per_frame": [
+        8.309248554913294,
+        12.28530534351145
+       ],
+       "mbps": [
+        5.428465840400726,
+        7.122069865699702
+       ],
+       "psnr_db_median": [
+        38.731101930070814,
+        39.578665584067494
+       ],
+       "psnr_db_min": [
+        37.03843844528048,
+        37.09035286637584
+       ],
+       "undecodable_markers": [
+        0,
+        0
+       ],
+       "order_errors": [
+        0,
+        0
+       ],
+       "source_fps": [
+        138.58859980745305,
+        164.98438798038148
+       ],
+       "timed_frames_identified": [
+        131,
+        173
+       ],
+       "identity_checked": [
+        14,
+        18
+       ],
+       "identity_errors": [
+        0,
+        0
+       ],
+       "pipeline_drops": [
+        0,
+        0
+       ]
+      },
+      "fps": 50.264303098673025,
+      "latency_ms_p50": 34.29855,
+      "latency_ms_p95": 57.3982,
+      "latency_ms_max": 121.73035,
+      "present_to_capture_ms_p50": 0.48629999999999995,
+      "capture_to_nv12_ms_p50": 16.42355,
+      "encode_ms_p50": 4.847250000000001,
+      "encode_ms_p95": 7.41645,
+      "cpu_ms_per_frame": 10.297276949212371,
+      "mbps": 6.275267853050214,
+      "psnr_db_median": 39.15488375706916,
+      "psnr_db_min": 37.06439565582816,
+      "undecodable_markers": 0.0,
+      "order_errors": 0.0,
+      "source_fps": 151.78649389391728,
+      "timed_frames_identified": 152.0,
+      "identity_checked": 16.0,
+      "identity_errors": 0.0,
+      "pipeline_drops": 0.0
+     }
+    ],
+    "runs": {
+     "encoder|h264_qsv|reuse|release": [
+      {
+       "path": "encoder",
+       "encoder": "h264_qsv",
+       "mode": "reuse",
+       "nv12_output": "release",
+       "pipeline_drops": 0,
+       "width": 2560,
+       "height": 1600,
+       "flushed_packets": 0,
+       "source_fps": 134.78944989322517,
+       "frames": 175,
+       "fps": 58.24235489213433,
+       "latency_ms_p50": 28.6168,
+       "latency_ms_p95": 59.4375,
+       "latency_ms_max": 95.0024,
+       "present_to_capture_ms_p50": 3.7812,
+       "capture_to_nv12_ms_p50": 0.0,
+       "encode_ms_p50": 13.7038,
+       "encode_ms_p95": 45.6757,
+       "cpu_ms_per_frame": 4.910714285714286,
+       "mbps": 9.539101953469675,
+       "psnr_db_median": null,
+       "psnr_db_min": null,
+       "decoded_frames": 175,
+       "timed_frames_identified": 175,
+       "undecodable_markers": 0,
+       "order_errors": 0,
+       "identity_checked": 0,
+       "identity_errors": 0,
+       "run": 1,
+       "order": 1
+      },
+      {
+       "path": "encoder",
+       "encoder": "h264_qsv",
+       "mode": "reuse",
+       "nv12_output": "release",
+       "pipeline_drops": 0,
+       "width": 2560,
+       "height": 1600,
+       "flushed_packets": 0,
+       "source_fps": 165.4331247244327,
+       "frames": 236,
+       "fps": 78.55576948685336,
+       "latency_ms_p50": 28.0682,
+       "latency_ms_p95": 33.5808,
+       "latency_ms_max": 38.202,
+       "present_to_capture_ms_p50": 3.2777,
+       "capture_to_nv12_ms_p50": 0.0,
+       "encode_ms_p50": 12.6508,
+       "encode_ms_p95": 16.594,
+       "cpu_ms_per_frame": 2.780720338983051,
+       "mbps": 12.011486051802946,
+       "psnr_db_median": null,
+       "psnr_db_min": null,
+       "decoded_frames": 236,
+       "timed_frames_identified": 236,
+       "undecodable_markers": 0,
+       "order_errors": 0,
+       "identity_checked": 0,
+       "identity_errors": 0,
+       "run": 2,
+       "order": 3
+      }
+     ],
+     "gpu-nv12|h264_nvenc|pipelined|texture": [
+      {
+       "path": "gpu-nv12",
+       "encoder": "h264_nvenc",
+       "mode": "pipelined",
+       "nv12_output": "texture",
+       "pipeline_drops": 0,
+       "width": 2560,
+       "height": 1600,
+       "flushed_packets": 0,
+       "source_fps": 138.58859980745305,
+       "frames": 131,
+       "fps": 43.329609963666705,
+       "latency_ms_p50": 34.9199,
+       "latency_ms_p95": 74.3484,
+       "latency_ms_max": 126.5751,
+       "present_to_capture_ms_p50": 0.5659,
+       "capture_to_nv12_ms_p50": 16.5103,
+       "encode_ms_p50": 4.8569,
+       "encode_ms_p95": 9.08,
+       "cpu_ms_per_frame": 12.28530534351145,
+       "mbps": 5.428465840400726,
+       "psnr_db_median": 39.578665584067494,
+       "psnr_db_min": 37.03843844528048,
+       "decoded_frames": 131,
+       "timed_frames_identified": 131,
+       "undecodable_markers": 0,
+       "order_errors": 0,
+       "identity_checked": 14,
+       "identity_errors": 0,
+       "run": 1,
+       "order": 2
+      },
+      {
+       "path": "gpu-nv12",
+       "encoder": "h264_nvenc",
+       "mode": "pipelined",
+       "nv12_output": "texture",
+       "pipeline_drops": 0,
+       "width": 2560,
+       "height": 1600,
+       "flushed_packets": 0,
+       "source_fps": 164.98438798038148,
+       "frames": 173,
+       "fps": 57.19899623367935,
+       "latency_ms_p50": 33.6772,
+       "latency_ms_p95": 40.448,
+       "latency_ms_max": 116.8856,
+       "present_to_capture_ms_p50": 0.4067,
+       "capture_to_nv12_ms_p50": 16.3368,
+       "encode_ms_p50": 4.8376,
+       "encode_ms_p95": 5.7529,
+       "cpu_ms_per_frame": 8.309248554913294,
+       "mbps": 7.122069865699702,
+       "psnr_db_median": 38.731101930070814,
+       "psnr_db_min": 37.09035286637584,
+       "decoded_frames": 173,
+       "timed_frames_identified": 173,
+       "undecodable_markers": 0,
+       "order_errors": 0,
+       "identity_checked": 18,
+       "identity_errors": 0,
+       "run": 2,
+       "order": 4
+      }
+     ]
+    }
+   }
+  },
+  {
+   "cores_kept_awake": false,
+   "block": 5,
+   "result": {
+    "width": 2560,
+    "height": 1600,
+    "hz": 165,
+    "seconds": 3.0,
+    "repeats": 2,
+    "seed": 35,
+    "unhealthy": [],
+    "failed": [],
+    "encoders": {
+     "h264_nvenc": {
+      "preset": "p1",
+      "tune": "ull",
+      "zerolatency": "1",
+      "delay": "0",
+      "rc": "cbr"
+     },
+     "hevc_nvenc": {
+      "preset": "p1",
+      "tune": "ull",
+      "zerolatency": "1",
+      "delay": "0",
+      "rc": "cbr"
+     },
+     "av1_nvenc": {
+      "preset": "p1",
+      "tune": "ull",
+      "zerolatency": "1",
+      "delay": "0",
+      "rc": "cbr"
+     },
+     "h264_qsv": {
+      "preset": "veryfast",
+      "async_depth": "1",
+      "look_ahead_depth": "0",
+      "low_delay_brc": "1"
+     },
+     "hevc_qsv": {
+      "preset": "veryfast",
+      "async_depth": "1",
+      "look_ahead_depth": "0",
+      "low_delay_brc": "1"
+     },
+     "h264_mf": {
+      "hw_encoding": "1",
+      "scenario": "display_remoting",
+      "rate_control": "cbr"
+     },
+     "libx264": {
+      "preset": "ultrafast",
+      "tune": "zerolatency"
+     },
+     "h264_qsv:low-power": {
+      "preset": "veryfast",
+      "async_depth": "1",
+      "look_ahead_depth": "0",
+      "low_delay_brc": "1",
+      "low_power": "1"
+     },
+     "hevc_qsv:low-power": {
+      "preset": "veryfast",
+      "async_depth": "1",
+      "look_ahead_depth": "0",
+      "low_delay_brc": "1",
+      "low_power": "1"
+     }
+    },
+    "bitrate": 20000000,
+    "medians": [
+     {
+      "path": "gpu-nv12",
+      "encoder": "h264_nvenc",
+      "mode": "pipelined",
+      "nv12_output": "texture",
+      "runs": 2,
+      "range": {
+       "fps": [
+        55.28598945766773,
+        57.70316666737111
+       ],
+       "latency_ms_p50": [
+        33.2901,
+        34.4277
+       ],
+       "latency_ms_p95": [
+        37.9766,
+        41.1188
+       ],
+       "latency_ms_max": [
+        115.1448,
+        116.3342
+       ],
+       "present_to_capture_ms_p50": [
+        0.3815,
+        0.4293
+       ],
+       "capture_to_nv12_ms_p50": [
+        15.9345,
+        16.4519
+       ],
+       "encode_ms_p50": [
+        4.8517,
+        4.8615
+       ],
+       "encode_ms_p95": [
+        5.7366,
+        5.8954
+       ],
+       "cpu_ms_per_frame": [
+        7.578592814371257,
+        7.589285714285714
+       ],
+       "mbps": [
+        6.889124246092449,
+        7.127890825610827
+       ],
+       "psnr_db_median": [
+        39.0145537209461,
+        39.39303690983061
+       ],
+       "psnr_db_min": [
+        36.958373944751656,
+        37.94463342613837
+       ],
+       "undecodable_markers": [
+        0,
+        0
+       ],
+       "order_errors": [
+        0,
+        0
+       ],
+       "source_fps": [
+        165.19586071482755,
+        165.19592285915957
+       ],
+       "timed_frames_identified": [
+        167,
+        175
+       ],
+       "identity_checked": [
+        17,
+        18
+       ],
+       "identity_errors": [
+        0,
+        0
+       ],
+       "pipeline_drops": [
+        0,
+        0
+       ]
+      },
+      "fps": 56.49457806251942,
+      "latency_ms_p50": 33.858900000000006,
+      "latency_ms_p95": 39.5477,
+      "latency_ms_max": 115.73949999999999,
+      "present_to_capture_ms_p50": 0.4054,
+      "capture_to_nv12_ms_p50": 16.193199999999997,
+      "encode_ms_p50": 4.8566,
+      "encode_ms_p95": 5.816000000000001,
+      "cpu_ms_per_frame": 7.583939264328485,
+      "mbps": 7.008507535851638,
+      "psnr_db_median": 39.203795315388355,
+      "psnr_db_min": 37.45150368544501,
+      "undecodable_markers": 0.0,
+      "order_errors": 0.0,
+      "source_fps": 165.19589178699357,
+      "timed_frames_identified": 171.0,
+      "identity_checked": 17.5,
+      "identity_errors": 0.0,
+      "pipeline_drops": 0.0
+     },
+     {
+      "path": "encoder",
+      "encoder": "h264_qsv",
+      "mode": "reuse",
+      "nv12_output": "release",
+      "runs": 2,
+      "range": {
+       "fps": [
+        76.4675375521659,
+        79.59569858258766
+       ],
+       "latency_ms_p50": [
+        27.1768,
+        28.2866
+       ],
+       "latency_ms_p95": [
+        33.9988,
+        34.4838
+       ],
+       "latency_ms_max": [
+        35.0713,
+        80.3752
+       ],
+       "present_to_capture_ms_p50": [
+        3.3332,
+        3.598
+       ],
+       "capture_to_nv12_ms_p50": [
+        0.0,
+        0.0
+       ],
+       "encode_ms_p50": [
+        10.5482,
+        13.4036
+       ],
+       "encode_ms_p95": [
+        17.5912,
+        18.7185
+       ],
+       "cpu_ms_per_frame": [
+        2.1059782608695654,
+        2.259814049586777
+       ],
+       "mbps": [
+        11.811949834774593,
+        12.302000683918708
+       ],
+       "psnr_db_median": null,
+       "psnr_db_min": null,
+       "undecodable_markers": [
+        0,
+        0
+       ],
+       "order_errors": [
+        0,
+        0
+       ],
+       "source_fps": [
+        161.49375208285346,
+        165.56884217816787
+       ],
+       "timed_frames_identified": [
+        230,
+        242
+       ],
+       "identity_checked": [
+        0,
+        0
+       ],
+       "identity_errors": [
+        0,
+        0
+       ],
+       "pipeline_drops": [
+        0,
+        0
+       ]
+      },
+      "fps": 78.03161806737677,
+      "latency_ms_p50": 27.7317,
+      "latency_ms_p95": 34.2413,
+      "latency_ms_max": 57.72325000000001,
+      "present_to_capture_ms_p50": 3.4656000000000002,
+      "capture_to_nv12_ms_p50": 0.0,
+      "encode_ms_p50": 11.9759,
+      "encode_ms_p95": 18.15485,
+      "cpu_ms_per_frame": 2.182896155228171,
+      "mbps": 12.05697525934665,
+      "psnr_db_median": null,
+      "psnr_db_min": null,
+      "undecodable_markers": 0.0,
+      "order_errors": 0.0,
+      "source_fps": 163.53129713051067,
+      "timed_frames_identified": 236.0,
+      "identity_checked": 0.0,
+      "identity_errors": 0.0,
+      "pipeline_drops": 0.0
+     }
+    ],
+    "runs": {
+     "gpu-nv12|h264_nvenc|pipelined|texture": [
+      {
+       "path": "gpu-nv12",
+       "encoder": "h264_nvenc",
+       "mode": "pipelined",
+       "nv12_output": "texture",
+       "pipeline_drops": 0,
+       "width": 2560,
+       "height": 1600,
+       "flushed_packets": 0,
+       "source_fps": 165.19592285915957,
+       "frames": 175,
+       "fps": 57.70316666737111,
+       "latency_ms_p50": 33.2901,
+       "latency_ms_p95": 37.9766,
+       "latency_ms_max": 115.1448,
+       "present_to_capture_ms_p50": 0.3815,
+       "capture_to_nv12_ms_p50": 15.9345,
+       "encode_ms_p50": 4.8615,
+       "encode_ms_p95": 5.7366,
+       "cpu_ms_per_frame": 7.589285714285714,
+       "mbps": 7.127890825610827,
+       "psnr_db_median": 39.0145537209461,
+       "psnr_db_min": 36.958373944751656,
+       "decoded_frames": 175,
+       "timed_frames_identified": 175,
+       "undecodable_markers": 0,
+       "order_errors": 0,
+       "identity_checked": 18,
+       "identity_errors": 0,
+       "run": 1,
+       "order": 1
+      },
+      {
+       "path": "gpu-nv12",
+       "encoder": "h264_nvenc",
+       "mode": "pipelined",
+       "nv12_output": "texture",
+       "pipeline_drops": 0,
+       "width": 2560,
+       "height": 1600,
+       "flushed_packets": 0,
+       "source_fps": 165.19586071482755,
+       "frames": 167,
+       "fps": 55.28598945766773,
+       "latency_ms_p50": 34.4277,
+       "latency_ms_p95": 41.1188,
+       "latency_ms_max": 116.3342,
+       "present_to_capture_ms_p50": 0.4293,
+       "capture_to_nv12_ms_p50": 16.4519,
+       "encode_ms_p50": 4.8517,
+       "encode_ms_p95": 5.8954,
+       "cpu_ms_per_frame": 7.578592814371257,
+       "mbps": 6.889124246092449,
+       "psnr_db_median": 39.39303690983061,
+       "psnr_db_min": 37.94463342613837,
+       "decoded_frames": 167,
+       "timed_frames_identified": 167,
+       "undecodable_markers": 0,
+       "order_errors": 0,
+       "identity_checked": 17,
+       "identity_errors": 0,
+       "run": 2,
+       "order": 3
+      }
+     ],
+     "encoder|h264_qsv|reuse|release": [
+      {
+       "path": "encoder",
+       "encoder": "h264_qsv",
+       "mode": "reuse",
+       "nv12_output": "release",
+       "pipeline_drops": 0,
+       "width": 2560,
+       "height": 1600,
+       "flushed_packets": 0,
+       "source_fps": 165.56884217816787,
+       "frames": 230,
+       "fps": 76.4675375521659,
+       "latency_ms_p50": 28.2866,
+       "latency_ms_p95": 33.9988,
+       "latency_ms_max": 35.0713,
+       "present_to_capture_ms_p50": 3.598,
+       "capture_to_nv12_ms_p50": 0.0,
+       "encode_ms_p50": 13.4036,
+       "encode_ms_p95": 17.5912,
+       "cpu_ms_per_frame": 2.1059782608695654,
+       "mbps": 11.811949834774593,
+       "psnr_db_median": null,
+       "psnr_db_min": null,
+       "decoded_frames": 230,
+       "timed_frames_identified": 230,
+       "undecodable_markers": 0,
+       "order_errors": 0,
+       "identity_checked": 0,
+       "identity_errors": 0,
+       "run": 1,
+       "order": 2
+      },
+      {
+       "path": "encoder",
+       "encoder": "h264_qsv",
+       "mode": "reuse",
+       "nv12_output": "release",
+       "pipeline_drops": 0,
+       "width": 2560,
+       "height": 1600,
+       "flushed_packets": 0,
+       "source_fps": 161.49375208285346,
+       "frames": 242,
+       "fps": 79.59569858258766,
+       "latency_ms_p50": 27.1768,
+       "latency_ms_p95": 34.4838,
+       "latency_ms_max": 80.3752,
+       "present_to_capture_ms_p50": 3.3332,
+       "capture_to_nv12_ms_p50": 0.0,
+       "encode_ms_p50": 10.5482,
+       "encode_ms_p95": 18.7185,
+       "cpu_ms_per_frame": 2.259814049586777,
+       "mbps": 12.302000683918708,
+       "psnr_db_median": null,
+       "psnr_db_min": null,
+       "decoded_frames": 242,
+       "timed_frames_identified": 242,
+       "undecodable_markers": 0,
+       "order_errors": 0,
+       "identity_checked": 0,
+       "identity_errors": 0,
+       "run": 2,
+       "order": 4
+      }
+     ]
+    }
+   }
+  },
+  {
+   "cores_kept_awake": true,
+   "block": 1,
+   "result": {
+    "width": 2560,
+    "height": 1600,
+    "hz": 165,
+    "seconds": 3.0,
+    "repeats": 2,
+    "seed": 7,
+    "unhealthy": [],
+    "failed": [],
+    "encoders": {
+     "h264_nvenc": {
+      "preset": "p1",
+      "tune": "ull",
+      "zerolatency": "1",
+      "delay": "0",
+      "rc": "cbr"
+     },
+     "hevc_nvenc": {
+      "preset": "p1",
+      "tune": "ull",
+      "zerolatency": "1",
+      "delay": "0",
+      "rc": "cbr"
+     },
+     "av1_nvenc": {
+      "preset": "p1",
+      "tune": "ull",
+      "zerolatency": "1",
+      "delay": "0",
+      "rc": "cbr"
+     },
+     "h264_qsv": {
+      "preset": "veryfast",
+      "async_depth": "1",
+      "look_ahead_depth": "0",
+      "low_delay_brc": "1"
+     },
+     "hevc_qsv": {
+      "preset": "veryfast",
+      "async_depth": "1",
+      "look_ahead_depth": "0",
+      "low_delay_brc": "1"
+     },
+     "h264_mf": {
+      "hw_encoding": "1",
+      "scenario": "display_remoting",
+      "rate_control": "cbr"
+     },
+     "libx264": {
+      "preset": "ultrafast",
+      "tune": "zerolatency"
+     },
+     "h264_qsv:low-power": {
+      "preset": "veryfast",
+      "async_depth": "1",
+      "look_ahead_depth": "0",
+      "low_delay_brc": "1",
+      "low_power": "1"
+     },
+     "hevc_qsv:low-power": {
+      "preset": "veryfast",
+      "async_depth": "1",
+      "look_ahead_depth": "0",
+      "low_delay_brc": "1",
+      "low_power": "1"
+     }
+    },
+    "bitrate": 20000000,
+    "medians": [
+     {
+      "path": "gpu-nv12",
+      "encoder": "h264_nvenc",
+      "mode": "pipelined",
+      "nv12_output": "texture",
+      "runs": 2,
+      "range": {
+       "fps": [
+        60.85889362774426,
+        62.47971888491008
+       ],
+       "latency_ms_p50": [
+        31.4469,
+        32.6175
+       ],
+       "latency_ms_p95": [
+        36.4075,
+        39.1789
+       ],
+       "latency_ms_max": [
+        107.1331,
+        115.2241
+       ],
+       "present_to_capture_ms_p50": [
+        0.3148,
+        0.3164
+       ],
+       "capture_to_nv12_ms_p50": [
+        12.8984,
+        13.5399
+       ],
+       "encode_ms_p50": [
+        4.5313,
+        4.6114
+       ],
+       "encode_ms_p95": [
+        5.4596,
+        5.4649
+       ],
+       "cpu_ms_per_frame": [
+        5.604619565217392,
+        7.275132275132275
+       ],
+       "mbps": [
+        7.5459656639530515,
+        7.60719470161508
+       ],
+       "psnr_db_median": [
+        38.83506697912651,
+        39.02475898732174
+       ],
+       "psnr_db_min": [
+        36.68722779908717,
+        37.77679412689839
+       ],
+       "undecodable_markers": [
+        0,
+        0
+       ],
+       "order_errors": [
+        0,
+        0
+       ],
+       "source_fps": [
+        163.72365405289895,
+        165.29026160029122
+       ],
+       "timed_frames_identified": [
+        184,
+        189
+       ],
+       "identity_checked": [
+        19,
+        19
+       ],
+       "identity_errors": [
+        0,
+        0
+       ],
+       "pipeline_drops": [
+        0,
+        0
+       ]
+      },
+      "fps": 61.66930625632717,
+      "latency_ms_p50": 32.0322,
+      "latency_ms_p95": 37.7932,
+      "latency_ms_max": 111.1786,
+      "present_to_capture_ms_p50": 0.3156,
+      "capture_to_nv12_ms_p50": 13.219149999999999,
+      "encode_ms_p50": 4.57135,
+      "encode_ms_p95": 5.46225,
+      "cpu_ms_per_frame": 6.439875920174833,
+      "mbps": 7.576580182784065,
+      "psnr_db_median": 38.92991298322413,
+      "psnr_db_min": 37.232010962992774,
+      "undecodable_markers": 0.0,
+      "order_errors": 0.0,
+      "source_fps": 164.50695782659508,
+      "timed_frames_identified": 186.5,
+      "identity_checked": 19.0,
+      "identity_errors": 0.0,
+      "pipeline_drops": 0.0
+     },
+     {
+      "path": "encoder",
+      "encoder": "h264_qsv",
+      "mode": "reuse",
+      "nv12_output": "release",
+      "runs": 2,
+      "range": {
+       "fps": [
+        83.76587159664251,
+        84.09575162228583
+       ],
+       "latency_ms_p50": [
+        26.5526,
+        26.6576
+       ],
+       "latency_ms_p95": [
+        32.6529,
+        32.9908
+       ],
+       "latency_ms_max": [
+        47.7166,
+        50.071
+       ],
+       "present_to_capture_ms_p50": [
+        3.2432,
+        3.3274
+       ],
+       "capture_to_nv12_ms_p50": [
+        0.0,
+        0.0
+       ],
+       "encode_ms_p50": [
+        10.4881,
+        10.8214
+       ],
+       "encode_ms_p95": [
+        15.7983,
+        15.899
+       ],
+       "cpu_ms_per_frame": [
+        1.6674901185770752,
+        3.162202380952381
+       ],
+       "mbps": [
+        12.490350387647517,
+        12.833019675023422
+       ],
+       "psnr_db_median": null,
+       "psnr_db_min": null,
+       "undecodable_markers": [
+        0,
+        0
+       ],
+       "order_errors": [
+        0,
+        0
+       ],
+       "source_fps": [
+        163.21048791250584,
+        164.86756049270264
+       ],
+       "timed_frames_identified": [
+        252,
+        253
+       ],
+       "identity_checked": [
+        0,
+        0
+       ],
+       "identity_errors": [
+        0,
+        0
+       ],
+       "pipeline_drops": [
+        0,
+        0
+       ]
+      },
+      "fps": 83.93081160946417,
+      "latency_ms_p50": 26.6051,
+      "latency_ms_p95": 32.82185,
+      "latency_ms_max": 48.8938,
+      "present_to_capture_ms_p50": 3.2853,
+      "capture_to_nv12_ms_p50": 0.0,
+      "encode_ms_p50": 10.65475,
+      "encode_ms_p95": 15.84865,
+      "cpu_ms_per_frame": 2.414846249764728,
+      "mbps": 12.66168503133547,
+      "psnr_db_median": null,
+      "psnr_db_min": null,
+      "undecodable_markers": 0.0,
+      "order_errors": 0.0,
+      "source_fps": 164.03902420260425,
+      "timed_frames_identified": 252.5,
+      "identity_checked": 0.0,
+      "identity_errors": 0.0,
+      "pipeline_drops": 0.0
+     }
+    ],
+    "runs": {
+     "gpu-nv12|h264_nvenc|pipelined|texture": [
+      {
+       "path": "gpu-nv12",
+       "encoder": "h264_nvenc",
+       "mode": "pipelined",
+       "nv12_output": "texture",
+       "pipeline_drops": 0,
+       "width": 2560,
+       "height": 1600,
+       "flushed_packets": 0,
+       "source_fps": 165.29026160029122,
+       "frames": 189,
+       "fps": 62.47971888491008,
+       "latency_ms_p50": 31.4469,
+       "latency_ms_p95": 36.4075,
+       "latency_ms_max": 107.1331,
+       "present_to_capture_ms_p50": 0.3148,
+       "capture_to_nv12_ms_p50": 12.8984,
+       "encode_ms_p50": 4.5313,
+       "encode_ms_p95": 5.4596,
+       "cpu_ms_per_frame": 7.275132275132275,
+       "mbps": 7.60719470161508,
+       "psnr_db_median": 39.02475898732174,
+       "psnr_db_min": 36.68722779908717,
+       "decoded_frames": 189,
+       "timed_frames_identified": 189,
+       "undecodable_markers": 0,
+       "order_errors": 0,
+       "identity_checked": 19,
+       "identity_errors": 0,
+       "run": 1,
+       "order": 1
+      },
+      {
+       "path": "gpu-nv12",
+       "encoder": "h264_nvenc",
+       "mode": "pipelined",
+       "nv12_output": "texture",
+       "pipeline_drops": 0,
+       "width": 2560,
+       "height": 1600,
+       "flushed_packets": 0,
+       "source_fps": 163.72365405289895,
+       "frames": 184,
+       "fps": 60.85889362774426,
+       "latency_ms_p50": 32.6175,
+       "latency_ms_p95": 39.1789,
+       "latency_ms_max": 115.2241,
+       "present_to_capture_ms_p50": 0.3164,
+       "capture_to_nv12_ms_p50": 13.5399,
+       "encode_ms_p50": 4.6114,
+       "encode_ms_p95": 5.4649,
+       "cpu_ms_per_frame": 5.604619565217392,
+       "mbps": 7.5459656639530515,
+       "psnr_db_median": 38.83506697912651,
+       "psnr_db_min": 37.77679412689839,
+       "decoded_frames": 184,
+       "timed_frames_identified": 184,
+       "undecodable_markers": 0,
+       "order_errors": 0,
+       "identity_checked": 19,
+       "identity_errors": 0,
+       "run": 2,
+       "order": 3
+      }
+     ],
+     "encoder|h264_qsv|reuse|release": [
+      {
+       "path": "encoder",
+       "encoder": "h264_qsv",
+       "mode": "reuse",
+       "nv12_output": "release",
+       "pipeline_drops": 0,
+       "width": 2560,
+       "height": 1600,
+       "flushed_packets": 0,
+       "source_fps": 164.86756049270264,
+       "frames": 253,
+       "fps": 84.09575162228583,
+       "latency_ms_p50": 26.5526,
+       "latency_ms_p95": 32.6529,
+       "latency_ms_max": 47.7166,
+       "present_to_capture_ms_p50": 3.3274,
+       "capture_to_nv12_ms_p50": 0.0,
+       "encode_ms_p50": 10.4881,
+       "encode_ms_p95": 15.7983,
+       "cpu_ms_per_frame": 1.6674901185770752,
+       "mbps": 12.833019675023422,
+       "psnr_db_median": null,
+       "psnr_db_min": null,
+       "decoded_frames": 253,
+       "timed_frames_identified": 253,
+       "undecodable_markers": 0,
+       "order_errors": 0,
+       "identity_checked": 0,
+       "identity_errors": 0,
+       "run": 1,
+       "order": 2
+      },
+      {
+       "path": "encoder",
+       "encoder": "h264_qsv",
+       "mode": "reuse",
+       "nv12_output": "release",
+       "pipeline_drops": 0,
+       "width": 2560,
+       "height": 1600,
+       "flushed_packets": 0,
+       "source_fps": 163.21048791250584,
+       "frames": 252,
+       "fps": 83.76587159664251,
+       "latency_ms_p50": 26.6576,
+       "latency_ms_p95": 32.9908,
+       "latency_ms_max": 50.071,
+       "present_to_capture_ms_p50": 3.2432,
+       "capture_to_nv12_ms_p50": 0.0,
+       "encode_ms_p50": 10.8214,
+       "encode_ms_p95": 15.899,
+       "cpu_ms_per_frame": 3.162202380952381,
+       "mbps": 12.490350387647517,
+       "psnr_db_median": null,
+       "psnr_db_min": null,
+       "decoded_frames": 252,
+       "timed_frames_identified": 252,
+       "undecodable_markers": 0,
+       "order_errors": 0,
+       "identity_checked": 0,
+       "identity_errors": 0,
+       "run": 2,
+       "order": 4
+      }
+     ]
+    }
+   }
+  },
+  {
+   "cores_kept_awake": true,
+   "block": 2,
+   "result": {
+    "width": 2560,
+    "height": 1600,
+    "hz": 165,
+    "seconds": 3.0,
+    "repeats": 2,
+    "seed": 14,
+    "unhealthy": [],
+    "failed": [],
+    "encoders": {
+     "h264_nvenc": {
+      "preset": "p1",
+      "tune": "ull",
+      "zerolatency": "1",
+      "delay": "0",
+      "rc": "cbr"
+     },
+     "hevc_nvenc": {
+      "preset": "p1",
+      "tune": "ull",
+      "zerolatency": "1",
+      "delay": "0",
+      "rc": "cbr"
+     },
+     "av1_nvenc": {
+      "preset": "p1",
+      "tune": "ull",
+      "zerolatency": "1",
+      "delay": "0",
+      "rc": "cbr"
+     },
+     "h264_qsv": {
+      "preset": "veryfast",
+      "async_depth": "1",
+      "look_ahead_depth": "0",
+      "low_delay_brc": "1"
+     },
+     "hevc_qsv": {
+      "preset": "veryfast",
+      "async_depth": "1",
+      "look_ahead_depth": "0",
+      "low_delay_brc": "1"
+     },
+     "h264_mf": {
+      "hw_encoding": "1",
+      "scenario": "display_remoting",
+      "rate_control": "cbr"
+     },
+     "libx264": {
+      "preset": "ultrafast",
+      "tune": "zerolatency"
+     },
+     "h264_qsv:low-power": {
+      "preset": "veryfast",
+      "async_depth": "1",
+      "look_ahead_depth": "0",
+      "low_delay_brc": "1",
+      "low_power": "1"
+     },
+     "hevc_qsv:low-power": {
+      "preset": "veryfast",
+      "async_depth": "1",
+      "look_ahead_depth": "0",
+      "low_delay_brc": "1",
+      "low_power": "1"
+     }
+    },
+    "bitrate": 20000000,
+    "medians": [
+     {
+      "path": "encoder",
+      "encoder": "h264_qsv",
+      "mode": "reuse",
+      "nv12_output": "release",
+      "runs": 2,
+      "range": {
+       "fps": [
+        84.46565249141005,
+        88.99540487057205
+       ],
+       "latency_ms_p50": [
+        25.7406,
+        26.27
+       ],
+       "latency_ms_p95": [
+        30.7634,
+        33.1231
+       ],
+       "latency_ms_max": [
+        34.1981,
+        49.9572
+       ],
+       "present_to_capture_ms_p50": [
+        3.2237,
+        3.3182
+       ],
+       "capture_to_nv12_ms_p50": [
+        0.0,
+        0.0
+       ],
+       "encode_ms_p50": [
+        9.8684,
+        10.561
+       ],
+       "encode_ms_p95": [
+        14.9954,
+        15.7457
+       ],
+       "cpu_ms_per_frame": [
+        1.9311797752808988,
+        2.153051181102362
+       ],
+       "mbps": [
+        13.263275614593285,
+        13.752825895752673
+       ],
+       "psnr_db_median": null,
+       "psnr_db_min": null,
+       "undecodable_markers": [
+        0,
+        0
+       ],
+       "order_errors": [
+        0,
+        0
+       ],
+       "source_fps": [
+        163.61063395973915,
+        166.3247454322676
+       ],
+       "timed_frames_identified": [
+        254,
+        267
+       ],
+       "identity_checked": [
+        0,
+        0
+       ],
+       "identity_errors": [
+        0,
+        0
+       ],
+       "pipeline_drops": [
+        0,
+        0
+       ]
+      },
+      "fps": 86.73052868099106,
+      "latency_ms_p50": 26.0053,
+      "latency_ms_p95": 31.94325,
+      "latency_ms_max": 42.07765,
+      "present_to_capture_ms_p50": 3.27095,
+      "capture_to_nv12_ms_p50": 0.0,
+      "encode_ms_p50": 10.2147,
+      "encode_ms_p95": 15.37055,
+      "cpu_ms_per_frame": 2.04211547819163,
+      "mbps": 13.50805075517298,
+      "psnr_db_median": null,
+      "psnr_db_min": null,
+      "undecodable_markers": 0.0,
+      "order_errors": 0.0,
+      "source_fps": 164.9676896960034,
+      "timed_frames_identified": 260.5,
+      "identity_checked": 0.0,
+      "identity_errors": 0.0,
+      "pipeline_drops": 0.0
+     },
+     {
+      "path": "gpu-nv12",
+      "encoder": "h264_nvenc",
+      "mode": "pipelined",
+      "nv12_output": "texture",
+      "runs": 2,
+      "range": {
+       "fps": [
+        62.45737823786396,
+        64.14275293687537
+       ],
+       "latency_ms_p50": [
+        30.554,
+        31.028
+       ],
+       "latency_ms_p95": [
+        37.6151,
+        38.9203
+       ],
+       "latency_ms_max": [
+        105.1926,
+        112.2156
+       ],
+       "present_to_capture_ms_p50": [
+        0.2684,
+        0.2999
+       ],
+       "capture_to_nv12_ms_p50": [
+        11.2434,
+        12.721
+       ],
+       "encode_ms_p50": [
+        4.3133,
+        4.6133
+       ],
+       "encode_ms_p95": [
+        5.3845,
+        5.5094
+       ],
+       "cpu_ms_per_frame": [
+        7.480053191489362,
+        7.893041237113402
+       ],
+       "mbps": [
+        7.694419436568607,
+        7.836305578457191
+       ],
+       "psnr_db_median": [
+        39.39839351913063,
+        39.54000388374246
+       ],
+       "psnr_db_min": [
+        36.607880740187305,
+        37.61124261013746
+       ],
+       "undecodable_markers": [
+        0,
+        0
+       ],
+       "order_errors": [
+        0,
+        0
+       ],
+       "source_fps": [
+        161.018147836383,
+        164.4489480199078
+       ],
+       "timed_frames_identified": [
+        188,
+        194
+       ],
+       "identity_checked": [
+        19,
+        20
+       ],
+       "identity_errors": [
+        0,
+        0
+       ],
+       "pipeline_drops": [
+        0,
+        0
+       ]
+      },
+      "fps": 63.300065587369666,
+      "latency_ms_p50": 30.790999999999997,
+      "latency_ms_p95": 38.2677,
+      "latency_ms_max": 108.7041,
+      "present_to_capture_ms_p50": 0.28415,
+      "capture_to_nv12_ms_p50": 11.982199999999999,
+      "encode_ms_p50": 4.4633,
+      "encode_ms_p95": 5.44695,
+      "cpu_ms_per_frame": 7.686547214301382,
+      "mbps": 7.765362507512899,
+      "psnr_db_median": 39.46919870143654,
+      "psnr_db_min": 37.10956167516238,
+      "undecodable_markers": 0.0,
+      "order_errors": 0.0,
+      "source_fps": 162.7335479281454,
+      "timed_frames_identified": 191.0,
+      "identity_checked": 19.5,
+      "identity_errors": 0.0,
+      "pipeline_drops": 0.0
+     }
+    ],
+    "runs": {
+     "encoder|h264_qsv|reuse|release": [
+      {
+       "path": "encoder",
+       "encoder": "h264_qsv",
+       "mode": "reuse",
+       "nv12_output": "release",
+       "pipeline_drops": 0,
+       "width": 2560,
+       "height": 1600,
+       "flushed_packets": 0,
+       "source_fps": 166.3247454322676,
+       "frames": 267,
+       "fps": 88.99540487057205,
+       "latency_ms_p50": 25.7406,
+       "latency_ms_p95": 30.7634,
+       "latency_ms_max": 34.1981,
+       "present_to_capture_ms_p50": 3.3182,
+       "capture_to_nv12_ms_p50": 0.0,
+       "encode_ms_p50": 9.8684,
+       "encode_ms_p95": 14.9954,
+       "cpu_ms_per_frame": 1.9311797752808988,
+       "mbps": 13.752825895752673,
+       "psnr_db_median": null,
+       "psnr_db_min": null,
+       "decoded_frames": 267,
+       "timed_frames_identified": 267,
+       "undecodable_markers": 0,
+       "order_errors": 0,
+       "identity_checked": 0,
+       "identity_errors": 0,
+       "run": 1,
+       "order": 1
+      },
+      {
+       "path": "encoder",
+       "encoder": "h264_qsv",
+       "mode": "reuse",
+       "nv12_output": "release",
+       "pipeline_drops": 0,
+       "width": 2560,
+       "height": 1600,
+       "flushed_packets": 0,
+       "source_fps": 163.61063395973915,
+       "frames": 254,
+       "fps": 84.46565249141005,
+       "latency_ms_p50": 26.27,
+       "latency_ms_p95": 33.1231,
+       "latency_ms_max": 49.9572,
+       "present_to_capture_ms_p50": 3.2237,
+       "capture_to_nv12_ms_p50": 0.0,
+       "encode_ms_p50": 10.561,
+       "encode_ms_p95": 15.7457,
+       "cpu_ms_per_frame": 2.153051181102362,
+       "mbps": 13.263275614593285,
+       "psnr_db_median": null,
+       "psnr_db_min": null,
+       "decoded_frames": 254,
+       "timed_frames_identified": 254,
+       "undecodable_markers": 0,
+       "order_errors": 0,
+       "identity_checked": 0,
+       "identity_errors": 0,
+       "run": 2,
+       "order": 4
+      }
+     ],
+     "gpu-nv12|h264_nvenc|pipelined|texture": [
+      {
+       "path": "gpu-nv12",
+       "encoder": "h264_nvenc",
+       "mode": "pipelined",
+       "nv12_output": "texture",
+       "pipeline_drops": 0,
+       "width": 2560,
+       "height": 1600,
+       "flushed_packets": 0,
+       "source_fps": 161.018147836383,
+       "frames": 194,
+       "fps": 64.14275293687537,
+       "latency_ms_p50": 30.554,
+       "latency_ms_p95": 37.6151,
+       "latency_ms_max": 105.1926,
+       "present_to_capture_ms_p50": 0.2684,
+       "capture_to_nv12_ms_p50": 11.2434,
+       "encode_ms_p50": 4.3133,
+       "encode_ms_p95": 5.3845,
+       "cpu_ms_per_frame": 7.893041237113402,
+       "mbps": 7.836305578457191,
+       "psnr_db_median": 39.54000388374246,
+       "psnr_db_min": 37.61124261013746,
+       "decoded_frames": 194,
+       "timed_frames_identified": 194,
+       "undecodable_markers": 0,
+       "order_errors": 0,
+       "identity_checked": 20,
+       "identity_errors": 0,
+       "run": 1,
+       "order": 2
+      },
+      {
+       "path": "gpu-nv12",
+       "encoder": "h264_nvenc",
+       "mode": "pipelined",
+       "nv12_output": "texture",
+       "pipeline_drops": 0,
+       "width": 2560,
+       "height": 1600,
+       "flushed_packets": 0,
+       "source_fps": 164.4489480199078,
+       "frames": 188,
+       "fps": 62.45737823786396,
+       "latency_ms_p50": 31.028,
+       "latency_ms_p95": 38.9203,
+       "latency_ms_max": 112.2156,
+       "present_to_capture_ms_p50": 0.2999,
+       "capture_to_nv12_ms_p50": 12.721,
+       "encode_ms_p50": 4.6133,
+       "encode_ms_p95": 5.5094,
+       "cpu_ms_per_frame": 7.480053191489362,
+       "mbps": 7.694419436568607,
+       "psnr_db_median": 39.39839351913063,
+       "psnr_db_min": 36.607880740187305,
+       "decoded_frames": 188,
+       "timed_frames_identified": 188,
+       "undecodable_markers": 0,
+       "order_errors": 0,
+       "identity_checked": 19,
+       "identity_errors": 0,
+       "run": 2,
+       "order": 3
+      }
+     ]
+    }
+   }
+  },
+  {
+   "cores_kept_awake": true,
+   "block": 3,
+   "result": {
+    "width": 2560,
+    "height": 1600,
+    "hz": 165,
+    "seconds": 3.0,
+    "repeats": 2,
+    "seed": 21,
+    "unhealthy": [],
+    "failed": [],
+    "encoders": {
+     "h264_nvenc": {
+      "preset": "p1",
+      "tune": "ull",
+      "zerolatency": "1",
+      "delay": "0",
+      "rc": "cbr"
+     },
+     "hevc_nvenc": {
+      "preset": "p1",
+      "tune": "ull",
+      "zerolatency": "1",
+      "delay": "0",
+      "rc": "cbr"
+     },
+     "av1_nvenc": {
+      "preset": "p1",
+      "tune": "ull",
+      "zerolatency": "1",
+      "delay": "0",
+      "rc": "cbr"
+     },
+     "h264_qsv": {
+      "preset": "veryfast",
+      "async_depth": "1",
+      "look_ahead_depth": "0",
+      "low_delay_brc": "1"
+     },
+     "hevc_qsv": {
+      "preset": "veryfast",
+      "async_depth": "1",
+      "look_ahead_depth": "0",
+      "low_delay_brc": "1"
+     },
+     "h264_mf": {
+      "hw_encoding": "1",
+      "scenario": "display_remoting",
+      "rate_control": "cbr"
+     },
+     "libx264": {
+      "preset": "ultrafast",
+      "tune": "zerolatency"
+     },
+     "h264_qsv:low-power": {
+      "preset": "veryfast",
+      "async_depth": "1",
+      "look_ahead_depth": "0",
+      "low_delay_brc": "1",
+      "low_power": "1"
+     },
+     "hevc_qsv:low-power": {
+      "preset": "veryfast",
+      "async_depth": "1",
+      "look_ahead_depth": "0",
+      "low_delay_brc": "1",
+      "low_power": "1"
+     }
+    },
+    "bitrate": 20000000,
+    "medians": [
+     {
+      "path": "encoder",
+      "encoder": "h264_qsv",
+      "mode": "reuse",
+      "nv12_output": "release",
+      "runs": 2,
+      "range": {
+       "fps": [
+        82.22713151118145,
+        84.69039731446004
+       ],
+       "latency_ms_p50": [
+        26.608,
+        27.1049
+       ],
+       "latency_ms_p95": [
+        31.4682,
+        32.4607
+       ],
+       "latency_ms_max": [
+        33.2847,
+        39.2217
+       ],
+       "present_to_capture_ms_p50": [
+        3.1361,
+        3.2639
+       ],
+       "capture_to_nv12_ms_p50": [
+        0.0,
+        0.0
+       ],
+       "encode_ms_p50": [
+        10.4907,
+        10.8862
+       ],
+       "encode_ms_p95": [
+        15.1559,
+        15.8236
+       ],
+       "cpu_ms_per_frame": [
+        1.838235294117647,
+        2.909919028340081
+       ],
+       "mbps": [
+        12.420427523159214,
+        12.792447981236624
+       ],
+       "psnr_db_median": null,
+       "psnr_db_min": null,
+       "undecodable_markers": [
+        0,
+        0
+       ],
+       "order_errors": [
+        0,
+        0
+       ],
+       "source_fps": [
+        164.78716638880493,
+        165.39536416706315
+       ],
+       "timed_frames_identified": [
+        247,
+        255
+       ],
+       "identity_checked": [
+        0,
+        0
+       ],
+       "identity_errors": [
+        0,
+        0
+       ],
+       "pipeline_drops": [
+        0,
+        0
+       ]
+      },
+      "fps": 83.45876441282076,
+      "latency_ms_p50": 26.856450000000002,
+      "latency_ms_p95": 31.96445,
+      "latency_ms_max": 36.2532,
+      "present_to_capture_ms_p50": 3.2,
+      "capture_to_nv12_ms_p50": 0.0,
+      "encode_ms_p50": 10.68845,
+      "encode_ms_p95": 15.48975,
+      "cpu_ms_per_frame": 2.374077161228864,
+      "mbps": 12.60643775219792,
+      "psnr_db_median": null,
+      "psnr_db_min": null,
+      "undecodable_markers": 0.0,
+      "order_errors": 0.0,
+      "source_fps": 165.09126527793404,
+      "timed_frames_identified": 251.0,
+      "identity_checked": 0.0,
+      "identity_errors": 0.0,
+      "pipeline_drops": 0.0
+     },
+     {
+      "path": "gpu-nv12",
+      "encoder": "h264_nvenc",
+      "mode": "pipelined",
+      "nv12_output": "texture",
+      "runs": 2,
+      "range": {
+       "fps": [
+        60.00648003675864,
+        60.699418502870756
+       ],
+       "latency_ms_p50": [
+        32.5268,
+        32.6072
+       ],
+       "latency_ms_p95": [
+        37.3741,
+        37.5137
+       ],
+       "latency_ms_max": [
+        107.6471,
+        117.274
+       ],
+       "present_to_capture_ms_p50": [
+        0.2976,
+        0.3416
+       ],
+       "capture_to_nv12_ms_p50": [
+        14.647,
+        15.3102
+       ],
+       "encode_ms_p50": [
+        4.6208,
+        4.6484
+       ],
+       "encode_ms_p95": [
+        5.3628,
+        5.4891
+       ],
+       "cpu_ms_per_frame": [
+        6.6470994475138125,
+        6.830601092896175
+       ],
+       "mbps": [
+        7.4748143020678794,
+        7.520364823481505
+       ],
+       "psnr_db_median": [
+        38.81606064696851,
+        38.834923581695534
+       ],
+       "psnr_db_min": [
+        36.87040043353733,
+        36.918717161710404
+       ],
+       "undecodable_markers": [
+        0,
+        0
+       ],
+       "order_errors": [
+        0,
+        0
+       ],
+       "source_fps": [
+        165.10070197959007,
+        165.18202412256633
+       ],
+       "timed_frames_identified": [
+        181,
+        183
+       ],
+       "identity_checked": [
+        19,
+        19
+       ],
+       "identity_errors": [
+        0,
+        0
+       ],
+       "pipeline_drops": [
+        0,
+        0
+       ]
+      },
+      "fps": 60.3529492698147,
+      "latency_ms_p50": 32.567,
+      "latency_ms_p95": 37.4439,
+      "latency_ms_max": 112.46055,
+      "present_to_capture_ms_p50": 0.3196,
+      "capture_to_nv12_ms_p50": 14.9786,
+      "encode_ms_p50": 4.6346,
+      "encode_ms_p95": 5.42595,
+      "cpu_ms_per_frame": 6.738850270204994,
+      "mbps": 7.497589562774692,
+      "psnr_db_median": 38.82549211433202,
+      "psnr_db_min": 36.894558797623866,
+      "undecodable_markers": 0.0,
+      "order_errors": 0.0,
+      "source_fps": 165.1413630510782,
+      "timed_frames_identified": 182.0,
+      "identity_checked": 19.0,
+      "identity_errors": 0.0,
+      "pipeline_drops": 0.0
+     }
+    ],
+    "runs": {
+     "encoder|h264_qsv|reuse|release": [
+      {
+       "path": "encoder",
+       "encoder": "h264_qsv",
+       "mode": "reuse",
+       "nv12_output": "release",
+       "pipeline_drops": 0,
+       "width": 2560,
+       "height": 1600,
+       "flushed_packets": 0,
+       "source_fps": 165.39536416706315,
+       "frames": 255,
+       "fps": 84.69039731446004,
+       "latency_ms_p50": 26.608,
+       "latency_ms_p95": 31.4682,
+       "latency_ms_max": 33.2847,
+       "present_to_capture_ms_p50": 3.2639,
+       "capture_to_nv12_ms_p50": 0.0,
+       "encode_ms_p50": 10.4907,
+       "encode_ms_p95": 15.1559,
+       "cpu_ms_per_frame": 1.838235294117647,
+       "mbps": 12.792447981236624,
+       "psnr_db_median": null,
+       "psnr_db_min": null,
+       "decoded_frames": 255,
+       "timed_frames_identified": 255,
+       "undecodable_markers": 0,
+       "order_errors": 0,
+       "identity_checked": 0,
+       "identity_errors": 0,
+       "run": 1,
+       "order": 1
+      },
+      {
+       "path": "encoder",
+       "encoder": "h264_qsv",
+       "mode": "reuse",
+       "nv12_output": "release",
+       "pipeline_drops": 0,
+       "width": 2560,
+       "height": 1600,
+       "flushed_packets": 0,
+       "source_fps": 164.78716638880493,
+       "frames": 247,
+       "fps": 82.22713151118145,
+       "latency_ms_p50": 27.1049,
+       "latency_ms_p95": 32.4607,
+       "latency_ms_max": 39.2217,
+       "present_to_capture_ms_p50": 3.1361,
+       "capture_to_nv12_ms_p50": 0.0,
+       "encode_ms_p50": 10.8862,
+       "encode_ms_p95": 15.8236,
+       "cpu_ms_per_frame": 2.909919028340081,
+       "mbps": 12.420427523159214,
+       "psnr_db_median": null,
+       "psnr_db_min": null,
+       "decoded_frames": 247,
+       "timed_frames_identified": 247,
+       "undecodable_markers": 0,
+       "order_errors": 0,
+       "identity_checked": 0,
+       "identity_errors": 0,
+       "run": 2,
+       "order": 4
+      }
+     ],
+     "gpu-nv12|h264_nvenc|pipelined|texture": [
+      {
+       "path": "gpu-nv12",
+       "encoder": "h264_nvenc",
+       "mode": "pipelined",
+       "nv12_output": "texture",
+       "pipeline_drops": 0,
+       "width": 2560,
+       "height": 1600,
+       "flushed_packets": 0,
+       "source_fps": 165.18202412256633,
+       "frames": 183,
+       "fps": 60.699418502870756,
+       "latency_ms_p50": 32.5268,
+       "latency_ms_p95": 37.5137,
+       "latency_ms_max": 107.6471,
+       "present_to_capture_ms_p50": 0.3416,
+       "capture_to_nv12_ms_p50": 15.3102,
+       "encode_ms_p50": 4.6484,
+       "encode_ms_p95": 5.4891,
+       "cpu_ms_per_frame": 6.830601092896175,
+       "mbps": 7.4748143020678794,
+       "psnr_db_median": 38.834923581695534,
+       "psnr_db_min": 36.87040043353733,
+       "decoded_frames": 183,
+       "timed_frames_identified": 183,
+       "undecodable_markers": 0,
+       "order_errors": 0,
+       "identity_checked": 19,
+       "identity_errors": 0,
+       "run": 1,
+       "order": 2
+      },
+      {
+       "path": "gpu-nv12",
+       "encoder": "h264_nvenc",
+       "mode": "pipelined",
+       "nv12_output": "texture",
+       "pipeline_drops": 0,
+       "width": 2560,
+       "height": 1600,
+       "flushed_packets": 0,
+       "source_fps": 165.10070197959007,
+       "frames": 181,
+       "fps": 60.00648003675864,
+       "latency_ms_p50": 32.6072,
+       "latency_ms_p95": 37.3741,
+       "latency_ms_max": 117.274,
+       "present_to_capture_ms_p50": 0.2976,
+       "capture_to_nv12_ms_p50": 14.647,
+       "encode_ms_p50": 4.6208,
+       "encode_ms_p95": 5.3628,
+       "cpu_ms_per_frame": 6.6470994475138125,
+       "mbps": 7.520364823481505,
+       "psnr_db_median": 38.81606064696851,
+       "psnr_db_min": 36.918717161710404,
+       "decoded_frames": 181,
+       "timed_frames_identified": 181,
+       "undecodable_markers": 0,
+       "order_errors": 0,
+       "identity_checked": 19,
+       "identity_errors": 0,
+       "run": 2,
+       "order": 3
+      }
+     ]
+    }
+   }
+  },
+  {
+   "cores_kept_awake": true,
+   "block": 4,
+   "result": {
+    "width": 2560,
+    "height": 1600,
+    "hz": 165,
+    "seconds": 3.0,
+    "repeats": 2,
+    "seed": 28,
+    "unhealthy": [],
+    "failed": [],
+    "encoders": {
+     "h264_nvenc": {
+      "preset": "p1",
+      "tune": "ull",
+      "zerolatency": "1",
+      "delay": "0",
+      "rc": "cbr"
+     },
+     "hevc_nvenc": {
+      "preset": "p1",
+      "tune": "ull",
+      "zerolatency": "1",
+      "delay": "0",
+      "rc": "cbr"
+     },
+     "av1_nvenc": {
+      "preset": "p1",
+      "tune": "ull",
+      "zerolatency": "1",
+      "delay": "0",
+      "rc": "cbr"
+     },
+     "h264_qsv": {
+      "preset": "veryfast",
+      "async_depth": "1",
+      "look_ahead_depth": "0",
+      "low_delay_brc": "1"
+     },
+     "hevc_qsv": {
+      "preset": "veryfast",
+      "async_depth": "1",
+      "look_ahead_depth": "0",
+      "low_delay_brc": "1"
+     },
+     "h264_mf": {
+      "hw_encoding": "1",
+      "scenario": "display_remoting",
+      "rate_control": "cbr"
+     },
+     "libx264": {
+      "preset": "ultrafast",
+      "tune": "zerolatency"
+     },
+     "h264_qsv:low-power": {
+      "preset": "veryfast",
+      "async_depth": "1",
+      "look_ahead_depth": "0",
+      "low_delay_brc": "1",
+      "low_power": "1"
+     },
+     "hevc_qsv:low-power": {
+      "preset": "veryfast",
+      "async_depth": "1",
+      "look_ahead_depth": "0",
+      "low_delay_brc": "1",
+      "low_power": "1"
+     }
+    },
+    "bitrate": 20000000,
+    "medians": [
+     {
+      "path": "encoder",
+      "encoder": "h264_qsv",
+      "mode": "reuse",
+      "nv12_output": "release",
+      "runs": 2,
+      "range": {
+       "fps": [
+        86.23821223159192,
+        86.7398123675791
+       ],
+       "latency_ms_p50": [
+        26.1237,
+        26.3837
+       ],
+       "latency_ms_p95": [
+        32.2623,
+        32.3171
+       ],
+       "latency_ms_max": [
+        34.6698,
+        45.762
+       ],
+       "present_to_capture_ms_p50": [
+        3.2354,
+        3.2625
+       ],
+       "capture_to_nv12_ms_p50": [
+        0.0,
+        0.0
+       ],
+       "encode_ms_p50": [
+        9.9873,
+        10.3472
+       ],
+       "encode_ms_p95": [
+        15.3048,
+        15.6071
+       ],
+       "cpu_ms_per_frame": [
+        1.8629807692307692,
+        2.6939655172413794
+       ],
+       "mbps": [
+        12.93376825698336,
+        13.379859992650333
+       ],
+       "psnr_db_median": null,
+       "psnr_db_min": null,
+       "undecodable_markers": [
+        0,
+        0
+       ],
+       "order_errors": [
+        0,
+        0
+       ],
+       "source_fps": [
+        164.83887714298558,
+        165.51103039832446
+       ],
+       "timed_frames_identified": [
+        260,
+        261
+       ],
+       "identity_checked": [
+        0,
+        0
+       ],
+       "identity_errors": [
+        0,
+        0
+       ],
+       "pipeline_drops": [
+        0,
+        0
+       ]
+      },
+      "fps": 86.48901229958551,
+      "latency_ms_p50": 26.253700000000002,
+      "latency_ms_p95": 32.2897,
+      "latency_ms_max": 40.215900000000005,
+      "present_to_capture_ms_p50": 3.24895,
+      "capture_to_nv12_ms_p50": 0.0,
+      "encode_ms_p50": 10.16725,
+      "encode_ms_p95": 15.455950000000001,
+      "cpu_ms_per_frame": 2.2784731432360745,
+      "mbps": 13.156814124816847,
+      "psnr_db_median": null,
+      "psnr_db_min": null,
+      "undecodable_markers": 0.0,
+      "order_errors": 0.0,
+      "source_fps": 165.174953770655,
+      "timed_frames_identified": 260.5,
+      "identity_checked": 0.0,
+      "identity_errors": 0.0,
+      "pipeline_drops": 0.0
+     },
+     {
+      "path": "gpu-nv12",
+      "encoder": "h264_nvenc",
+      "mode": "pipelined",
+      "nv12_output": "texture",
+      "runs": 2,
+      "range": {
+       "fps": [
+        61.40456403612911,
+        62.403047074392184
+       ],
+       "latency_ms_p50": [
+        31.5148,
+        31.9707
+       ],
+       "latency_ms_p95": [
+        36.9187,
+        38.0552
+       ],
+       "latency_ms_max": [
+        113.5095,
+        113.7783
+       ],
+       "present_to_capture_ms_p50": [
+        0.3127,
+        0.3249
+       ],
+       "capture_to_nv12_ms_p50": [
+        12.8302,
+        13.331
+       ],
+       "encode_ms_p50": [
+        4.5683,
+        4.6288
+       ],
+       "encode_ms_p95": [
+        5.4912,
+        5.5375
+       ],
+       "cpu_ms_per_frame": [
+        5.81781914893617,
+        6.888440860215054
+       ],
+       "mbps": [
+        7.5466288513040505,
+        7.554628603401882
+       ],
+       "psnr_db_median": [
+        40.16184452270639,
+        40.53294849231726
+       ],
+       "psnr_db_min": [
+        37.82439968386936,
+        37.83151678847058
+       ],
+       "undecodable_markers": [
+        0,
+        0
+       ],
+       "order_errors": [
+        0,
+        0
+       ],
+       "source_fps": [
+        164.6378263239283,
+        165.06603235518577
+       ],
+       "timed_frames_identified": [
+        186,
+        188
+       ],
+       "identity_checked": [
+        19,
+        19
+       ],
+       "identity_errors": [
+        0,
+        0
+       ],
+       "pipeline_drops": [
+        0,
+        0
+       ]
+      },
+      "fps": 61.90380555526065,
+      "latency_ms_p50": 31.74275,
+      "latency_ms_p95": 37.48695,
+      "latency_ms_max": 113.6439,
+      "present_to_capture_ms_p50": 0.3188,
+      "capture_to_nv12_ms_p50": 13.0806,
+      "encode_ms_p50": 4.5985499999999995,
+      "encode_ms_p95": 5.51435,
+      "cpu_ms_per_frame": 6.353130004575612,
+      "mbps": 7.550628727352967,
+      "psnr_db_median": 40.347396507511824,
+      "psnr_db_min": 37.82795823616997,
+      "undecodable_markers": 0.0,
+      "order_errors": 0.0,
+      "source_fps": 164.85192933955705,
+      "timed_frames_identified": 187.0,
+      "identity_checked": 19.0,
+      "identity_errors": 0.0,
+      "pipeline_drops": 0.0
+     }
+    ],
+    "runs": {
+     "encoder|h264_qsv|reuse|release": [
+      {
+       "path": "encoder",
+       "encoder": "h264_qsv",
+       "mode": "reuse",
+       "nv12_output": "release",
+       "pipeline_drops": 0,
+       "width": 2560,
+       "height": 1600,
+       "flushed_packets": 0,
+       "source_fps": 164.83887714298558,
+       "frames": 261,
+       "fps": 86.7398123675791,
+       "latency_ms_p50": 26.1237,
+       "latency_ms_p95": 32.2623,
+       "latency_ms_max": 45.762,
+       "present_to_capture_ms_p50": 3.2354,
+       "capture_to_nv12_ms_p50": 0.0,
+       "encode_ms_p50": 9.9873,
+       "encode_ms_p95": 15.3048,
+       "cpu_ms_per_frame": 2.6939655172413794,
+       "mbps": 13.379859992650333,
+       "psnr_db_median": null,
+       "psnr_db_min": null,
+       "decoded_frames": 261,
+       "timed_frames_identified": 261,
+       "undecodable_markers": 0,
+       "order_errors": 0,
+       "identity_checked": 0,
+       "identity_errors": 0,
+       "run": 1,
+       "order": 1
+      },
+      {
+       "path": "encoder",
+       "encoder": "h264_qsv",
+       "mode": "reuse",
+       "nv12_output": "release",
+       "pipeline_drops": 0,
+       "width": 2560,
+       "height": 1600,
+       "flushed_packets": 0,
+       "source_fps": 165.51103039832446,
+       "frames": 260,
+       "fps": 86.23821223159192,
+       "latency_ms_p50": 26.3837,
+       "latency_ms_p95": 32.3171,
+       "latency_ms_max": 34.6698,
+       "present_to_capture_ms_p50": 3.2625,
+       "capture_to_nv12_ms_p50": 0.0,
+       "encode_ms_p50": 10.3472,
+       "encode_ms_p95": 15.6071,
+       "cpu_ms_per_frame": 1.8629807692307692,
+       "mbps": 12.93376825698336,
+       "psnr_db_median": null,
+       "psnr_db_min": null,
+       "decoded_frames": 260,
+       "timed_frames_identified": 260,
+       "undecodable_markers": 0,
+       "order_errors": 0,
+       "identity_checked": 0,
+       "identity_errors": 0,
+       "run": 2,
+       "order": 3
+      }
+     ],
+     "gpu-nv12|h264_nvenc|pipelined|texture": [
+      {
+       "path": "gpu-nv12",
+       "encoder": "h264_nvenc",
+       "mode": "pipelined",
+       "nv12_output": "texture",
+       "pipeline_drops": 0,
+       "width": 2560,
+       "height": 1600,
+       "flushed_packets": 0,
+       "source_fps": 164.6378263239283,
+       "frames": 188,
+       "fps": 62.403047074392184,
+       "latency_ms_p50": 31.5148,
+       "latency_ms_p95": 38.0552,
+       "latency_ms_max": 113.7783,
+       "present_to_capture_ms_p50": 0.3249,
+       "capture_to_nv12_ms_p50": 12.8302,
+       "encode_ms_p50": 4.6288,
+       "encode_ms_p95": 5.4912,
+       "cpu_ms_per_frame": 5.81781914893617,
+       "mbps": 7.5466288513040505,
+       "psnr_db_median": 40.16184452270639,
+       "psnr_db_min": 37.83151678847058,
+       "decoded_frames": 188,
+       "timed_frames_identified": 188,
+       "undecodable_markers": 0,
+       "order_errors": 0,
+       "identity_checked": 19,
+       "identity_errors": 0,
+       "run": 1,
+       "order": 2
+      },
+      {
+       "path": "gpu-nv12",
+       "encoder": "h264_nvenc",
+       "mode": "pipelined",
+       "nv12_output": "texture",
+       "pipeline_drops": 0,
+       "width": 2560,
+       "height": 1600,
+       "flushed_packets": 0,
+       "source_fps": 165.06603235518577,
+       "frames": 186,
+       "fps": 61.40456403612911,
+       "latency_ms_p50": 31.9707,
+       "latency_ms_p95": 36.9187,
+       "latency_ms_max": 113.5095,
+       "present_to_capture_ms_p50": 0.3127,
+       "capture_to_nv12_ms_p50": 13.331,
+       "encode_ms_p50": 4.5683,
+       "encode_ms_p95": 5.5375,
+       "cpu_ms_per_frame": 6.888440860215054,
+       "mbps": 7.554628603401882,
+       "psnr_db_median": 40.53294849231726,
+       "psnr_db_min": 37.82439968386936,
+       "decoded_frames": 186,
+       "timed_frames_identified": 186,
+       "undecodable_markers": 0,
+       "order_errors": 0,
+       "identity_checked": 19,
+       "identity_errors": 0,
+       "run": 2,
+       "order": 4
+      }
+     ]
+    }
+   }
+  },
+  {
+   "cores_kept_awake": true,
+   "block": 5,
+   "result": {
+    "width": 2560,
+    "height": 1600,
+    "hz": 165,
+    "seconds": 3.0,
+    "repeats": 2,
+    "seed": 35,
+    "unhealthy": [],
+    "failed": [],
+    "encoders": {
+     "h264_nvenc": {
+      "preset": "p1",
+      "tune": "ull",
+      "zerolatency": "1",
+      "delay": "0",
+      "rc": "cbr"
+     },
+     "hevc_nvenc": {
+      "preset": "p1",
+      "tune": "ull",
+      "zerolatency": "1",
+      "delay": "0",
+      "rc": "cbr"
+     },
+     "av1_nvenc": {
+      "preset": "p1",
+      "tune": "ull",
+      "zerolatency": "1",
+      "delay": "0",
+      "rc": "cbr"
+     },
+     "h264_qsv": {
+      "preset": "veryfast",
+      "async_depth": "1",
+      "look_ahead_depth": "0",
+      "low_delay_brc": "1"
+     },
+     "hevc_qsv": {
+      "preset": "veryfast",
+      "async_depth": "1",
+      "look_ahead_depth": "0",
+      "low_delay_brc": "1"
+     },
+     "h264_mf": {
+      "hw_encoding": "1",
+      "scenario": "display_remoting",
+      "rate_control": "cbr"
+     },
+     "libx264": {
+      "preset": "ultrafast",
+      "tune": "zerolatency"
+     },
+     "h264_qsv:low-power": {
+      "preset": "veryfast",
+      "async_depth": "1",
+      "look_ahead_depth": "0",
+      "low_delay_brc": "1",
+      "low_power": "1"
+     },
+     "hevc_qsv:low-power": {
+      "preset": "veryfast",
+      "async_depth": "1",
+      "look_ahead_depth": "0",
+      "low_delay_brc": "1",
+      "low_power": "1"
+     }
+    },
+    "bitrate": 20000000,
+    "medians": [
+     {
+      "path": "gpu-nv12",
+      "encoder": "h264_nvenc",
+      "mode": "pipelined",
+      "nv12_output": "texture",
+      "runs": 2,
+      "range": {
+       "fps": [
+        65.57768191442307,
+        72.70139597965347
+       ],
+       "latency_ms_p50": [
+        28.1986,
+        30.2224
+       ],
+       "latency_ms_p95": [
+        36.0385,
+        39.0591
+       ],
+       "latency_ms_max": [
+        118.3024,
+        128.3076
+       ],
+       "present_to_capture_ms_p50": [
+        0.3066,
+        0.3755
+       ],
+       "capture_to_nv12_ms_p50": [
+        10.8518,
+        11.5755
+       ],
+       "encode_ms_p50": [
+        4.4598,
+        4.7866
+       ],
+       "encode_ms_p95": [
+        5.0609,
+        6.3119
+       ],
+       "cpu_ms_per_frame": [
+        6.313131313131313,
+        6.349885844748859
+       ],
+       "mbps": [
+        8.041567241686034,
+        8.839350430619003
+       ],
+       "psnr_db_median": [
+        39.84259255846618,
+        40.893992046436466
+       ],
+       "psnr_db_min": [
+        37.39757091999677,
+        38.90972792863911
+       ],
+       "undecodable_markers": [
+        0,
+        0
+       ],
+       "order_errors": [
+        0,
+        0
+       ],
+       "source_fps": [
+        163.99310326004024,
+        164.93780602718527
+       ],
+       "timed_frames_identified": [
+        198,
+        219
+       ],
+       "identity_checked": [
+        20,
+        22
+       ],
+       "identity_errors": [
+        0,
+        0
+       ],
+       "pipeline_drops": [
+        0,
+        0
+       ]
+      },
+      "fps": 69.13953894703826,
+      "latency_ms_p50": 29.2105,
+      "latency_ms_p95": 37.5488,
+      "latency_ms_max": 123.305,
+      "present_to_capture_ms_p50": 0.34104999999999996,
+      "capture_to_nv12_ms_p50": 11.213650000000001,
+      "encode_ms_p50": 4.623200000000001,
+      "encode_ms_p95": 5.6864,
+      "cpu_ms_per_frame": 6.3315085789400865,
+      "mbps": 8.44045883615252,
+      "psnr_db_median": 40.36829230245132,
+      "psnr_db_min": 38.15364942431793,
+      "undecodable_markers": 0.0,
+      "order_errors": 0.0,
+      "source_fps": 164.46545464361276,
+      "timed_frames_identified": 208.5,
+      "identity_checked": 21.0,
+      "identity_errors": 0.0,
+      "pipeline_drops": 0.0
+     },
+     {
+      "path": "encoder",
+      "encoder": "h264_qsv",
+      "mode": "reuse",
+      "nv12_output": "release",
+      "runs": 2,
+      "range": {
+       "fps": [
+        103.54495302601453,
+        104.77141670760169
+       ],
+       "latency_ms_p50": [
+        23.8211,
+        23.9346
+       ],
+       "latency_ms_p95": [
+        31.0815,
+        31.2716
+       ],
+       "latency_ms_max": [
+        44.5977,
+        48.8035
+       ],
+       "present_to_capture_ms_p50": [
+        2.9094,
+        3.0113
+       ],
+       "capture_to_nv12_ms_p50": [
+        0.0,
+        0.0
+       ],
+       "encode_ms_p50": [
+        8.4071,
+        8.6279
+       ],
+       "encode_ms_p95": [
+        14.6869,
+        15.1238
+       ],
+       "cpu_ms_per_frame": [
+        1.3888888888888888,
+        2.8637459807073955
+       ],
+       "mbps": [
+        15.259574878402315,
+        15.361892447157567
+       ],
+       "psnr_db_median": null,
+       "psnr_db_min": null,
+       "undecodable_markers": [
+        0,
+        0
+       ],
+       "order_errors": [
+        0,
+        0
+       ],
+       "source_fps": [
+        161.64732863458545,
+        162.80862388977846
+       ],
+       "timed_frames_identified": [
+        311,
+        315
+       ],
+       "identity_checked": [
+        0,
+        0
+       ],
+       "identity_errors": [
+        0,
+        0
+       ],
+       "pipeline_drops": [
+        0,
+        0
+       ]
+      },
+      "fps": 104.15818486680811,
+      "latency_ms_p50": 23.877850000000002,
+      "latency_ms_p95": 31.17655,
+      "latency_ms_max": 46.7006,
+      "present_to_capture_ms_p50": 2.96035,
+      "capture_to_nv12_ms_p50": 0.0,
+      "encode_ms_p50": 8.5175,
+      "encode_ms_p95": 14.905349999999999,
+      "cpu_ms_per_frame": 2.126317434798142,
+      "mbps": 15.310733662779942,
+      "psnr_db_median": null,
+      "psnr_db_min": null,
+      "undecodable_markers": 0.0,
+      "order_errors": 0.0,
+      "source_fps": 162.22797626218195,
+      "timed_frames_identified": 313.0,
+      "identity_checked": 0.0,
+      "identity_errors": 0.0,
+      "pipeline_drops": 0.0
+     }
+    ],
+    "runs": {
+     "gpu-nv12|h264_nvenc|pipelined|texture": [
+      {
+       "path": "gpu-nv12",
+       "encoder": "h264_nvenc",
+       "mode": "pipelined",
+       "nv12_output": "texture",
+       "pipeline_drops": 0,
+       "width": 2560,
+       "height": 1600,
+       "flushed_packets": 0,
+       "source_fps": 164.93780602718527,
+       "frames": 198,
+       "fps": 65.57768191442307,
+       "latency_ms_p50": 30.2224,
+       "latency_ms_p95": 39.0591,
+       "latency_ms_max": 128.3076,
+       "present_to_capture_ms_p50": 0.3755,
+       "capture_to_nv12_ms_p50": 11.5755,
+       "encode_ms_p50": 4.7866,
+       "encode_ms_p95": 6.3119,
+       "cpu_ms_per_frame": 6.313131313131313,
+       "mbps": 8.041567241686034,
+       "psnr_db_median": 39.84259255846618,
+       "psnr_db_min": 37.39757091999677,
+       "decoded_frames": 198,
+       "timed_frames_identified": 198,
+       "undecodable_markers": 0,
+       "order_errors": 0,
+       "identity_checked": 20,
+       "identity_errors": 0,
+       "run": 1,
+       "order": 1
+      },
+      {
+       "path": "gpu-nv12",
+       "encoder": "h264_nvenc",
+       "mode": "pipelined",
+       "nv12_output": "texture",
+       "pipeline_drops": 0,
+       "width": 2560,
+       "height": 1600,
+       "flushed_packets": 0,
+       "source_fps": 163.99310326004024,
+       "frames": 219,
+       "fps": 72.70139597965347,
+       "latency_ms_p50": 28.1986,
+       "latency_ms_p95": 36.0385,
+       "latency_ms_max": 118.3024,
+       "present_to_capture_ms_p50": 0.3066,
+       "capture_to_nv12_ms_p50": 10.8518,
+       "encode_ms_p50": 4.4598,
+       "encode_ms_p95": 5.0609,
+       "cpu_ms_per_frame": 6.349885844748859,
+       "mbps": 8.839350430619003,
+       "psnr_db_median": 40.893992046436466,
+       "psnr_db_min": 38.90972792863911,
+       "decoded_frames": 219,
+       "timed_frames_identified": 219,
+       "undecodable_markers": 0,
+       "order_errors": 0,
+       "identity_checked": 22,
+       "identity_errors": 0,
+       "run": 2,
+       "order": 3
+      }
+     ],
+     "encoder|h264_qsv|reuse|release": [
+      {
+       "path": "encoder",
+       "encoder": "h264_qsv",
+       "mode": "reuse",
+       "nv12_output": "release",
+       "pipeline_drops": 0,
+       "width": 2560,
+       "height": 1600,
+       "flushed_packets": 0,
+       "source_fps": 161.64732863458545,
+       "frames": 315,
+       "fps": 104.77141670760169,
+       "latency_ms_p50": 23.8211,
+       "latency_ms_p95": 31.0815,
+       "latency_ms_max": 48.8035,
+       "present_to_capture_ms_p50": 2.9094,
+       "capture_to_nv12_ms_p50": 0.0,
+       "encode_ms_p50": 8.6279,
+       "encode_ms_p95": 14.6869,
+       "cpu_ms_per_frame": 1.3888888888888888,
+       "mbps": 15.361892447157567,
+       "psnr_db_median": null,
+       "psnr_db_min": null,
+       "decoded_frames": 315,
+       "timed_frames_identified": 315,
+       "undecodable_markers": 0,
+       "order_errors": 0,
+       "identity_checked": 0,
+       "identity_errors": 0,
+       "run": 1,
+       "order": 2
+      },
+      {
+       "path": "encoder",
+       "encoder": "h264_qsv",
+       "mode": "reuse",
+       "nv12_output": "release",
+       "pipeline_drops": 0,
+       "width": 2560,
+       "height": 1600,
+       "flushed_packets": 0,
+       "source_fps": 162.80862388977846,
+       "frames": 311,
+       "fps": 103.54495302601453,
+       "latency_ms_p50": 23.9346,
+       "latency_ms_p95": 31.2716,
+       "latency_ms_max": 44.5977,
+       "present_to_capture_ms_p50": 3.0113,
+       "capture_to_nv12_ms_p50": 0.0,
+       "encode_ms_p50": 8.4071,
+       "encode_ms_p95": 15.1238,
+       "cpu_ms_per_frame": 2.8637459807073955,
+       "mbps": 15.259574878402315,
+       "psnr_db_median": null,
+       "psnr_db_min": null,
+       "decoded_frames": 311,
+       "timed_frames_identified": 311,
+       "undecodable_markers": 0,
+       "order_errors": 0,
+       "identity_checked": 0,
+       "identity_errors": 0,
+       "run": 2,
+       "order": 4
+      }
+     ]
+    }
+   }
+  }
+ ]
+}
