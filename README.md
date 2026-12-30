@@ -907,7 +907,8 @@ with rapidshot.Encoder("hevc", bitrate=8_000_000, fps=60) as encoder:
 **The GPU that drives the captured display does the encoding**, without a setting:
 an NVIDIA GPU through NVENC (driver 471.41 or newer), an Intel GPU from the 11th
 generation Core on through oneVPL. On most hybrid laptops that is the Intel GPU.
-Anywhere else the first `encode()` raises `EncoderUnavailable`. NVIDIA limits how many
+Anywhere else the first `encode()` raises `EncoderUnavailable`, and so does HEVC on a PC
+whose driver does not offer it; use `"h264"` there. NVIDIA limits how many
 encoders run at once on GeForce GPUs, over all programs: 12 on the one tested. Needs
 `rapidshot-native` 0.9.0.
 
@@ -1499,7 +1500,7 @@ run, which is a different claim:
 | Exact changed tiles at native 4K | **Offline replay only.** The 4K search figures are a replay from captured pixels, not a live 4K capture, and the history grows to 31.64 MiB there |
 | Capture through a real sleep, lock or monitor unplug | **Not run by hand.** Tests simulate them, and 457 rebuilds on a real desktop each recovered. A report from any PC is welcome |
 | Headless / virtual display (IDD) | Diagnostics exist; capture on one has not been run |
-| Hardware encoding of RapidShot's NV12 | **One machine**: the RTX 4060 laptop, hybrid. NVENC and Intel Quick Sync through FFmpeg, and Intel Quick Sync through Media Foundation, each stream decoded and checked. `rapidshot.Encoder` on its Intel UHD (hybrid) and its RTX 4060 (NVIDIA-only). NVIDIA's Media Foundation encoder refused to start in hybrid mode. Not run: AMD (AMF), Intel-only machines, HDR, and Intel GPUs before the 11th generation, which should be refused |
+| Hardware encoding of RapidShot's NV12 | **Mostly one machine**: the RTX 4060 laptop, hybrid. NVENC and Intel Quick Sync through FFmpeg, and Intel Quick Sync through Media Foundation, each stream decoded and checked. `rapidshot.Encoder` on its Intel UHD (hybrid) and its RTX 4060 (NVIDIA-only), and in H.264 on an Intel-only desktop (Core Ultra 5 235), whose driver offers no HEVC. NVIDIA's Media Foundation encoder refused to start in hybrid mode. Not run: AMD (AMF), HEVC on an Intel-only machine, HDR, and Intel GPUs before the 11th generation, which should be refused |
 
 ### Help wanted: AMD GPUs, HDR displays and unusual setups
 

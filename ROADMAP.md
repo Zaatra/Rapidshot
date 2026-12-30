@@ -3436,7 +3436,7 @@ in 8 shuffled rounds, every timed frame identified in the decoded stream.
 - **The gate for `rapidshot.Encoder` is passed on hybrid**: in place is 23% faster
   than the reference (95% 22.2 to 23.5) and 18% faster than the best PyAV can do
   without a CPU copy, and PyAV cannot wrap a D3D11 texture. NVIDIA-only and
-  Intel-only machines are still to be measured.
+  Intel-only machines are still to be measured. *(Done since: steps 7 and 9.)*
 - Step 4's conclusion, that the frame should go to the RTX for its encoder, was
   about Media Foundation (14.9 ms a frame). The same Intel GPU encodes HEVC in
   3.4 ms through oneVPL's low-power engine, which the driver does not choose itself.
@@ -3466,7 +3466,7 @@ a proven one.
   -14) when it needed another unit for the driver's 16-bit field: 65 to 66 Mbit/s, for
   one. The unit, buffer and level chosen at the start are now kept, and an increase the
   driver still refuses reopens it with a keyframe.
-- Open: measurements on an Intel-only machine. NVENC is step 8.
+- NVENC is step 8, an Intel-only machine step 9.
 
 #### 7.3a step 7 — encoding without a CPU copy, NVIDIA-only, 2026-12-29
 
@@ -3502,6 +3502,17 @@ prototype and 18% and 31% faster than PyAV's CUDA input.
   the next. One device for all encoders stopped the leak as well, but made encoders
   that run at once 18% slower.
 - Not run: any NVIDIA GPU or driver but this one.
+
+#### 7.3a step 9 — `rapidshot.Encoder` on an Intel-only PC, 2026-12-30
+
+Machine A, 1920x1080 at 100 Hz, by step 6's limits; `benchmarks/encoder-class-intel-only-2026-12-30.md`.
+**H.264 passes**: screen to packet 22% sooner than reading back into Quick Sync (95% 7 to
+32), and 75% less CPU. **HEVC could not be measured**: this PC's driver has no HEVC
+encoder, for FFmpeg either.
+
+- H.264 needs 64x64 there, not 32x32. Smaller pictures are refused.
+- The shared bus passes its gate: a paused reader changes p95 by a factor of 1.004
+  (95% 0.982 to 1.030), limit 1.10.
 
 ### 7.4 — 2.8: the freshness-aware runtime
 
@@ -4455,10 +4466,10 @@ make, so the question is open, but the default answer is no.
 | Work | Done when |
 | --- | --- |
 | **`SharedFrameBus`, inside one process** (§ 7.5; built 2026-12-29). A fixed ring of GPU frames; each consumer signals its own fence | One paused consumer adds at most 10%† to the others' p95 pixel age, and memory does not grow |
-| *Experiment:* **NV12 texture straight into NVENC and Intel's oneVPL**, no CPU copy (§ 7.3a, "not yet measured") | Measured on hybrid, NVIDIA-only and Intel-only configurations. **Hybrid done 2026-12-29, passed: 20.0 ms and 133 fps in place against 25.9 ms and 77 fps (§ 7.3a step 5). NVIDIA-only done the same day, passed: 15.7 ms and 164 fps against 28.2 ms and 119 fps (step 7). Intel-only open** |
+| *Experiment:* **NV12 texture straight into NVENC and Intel's oneVPL**, no CPU copy (§ 7.3a, "not yet measured") | Measured on hybrid, NVIDIA-only and Intel-only configurations. **Hybrid done 2026-12-29, passed: 20.0 ms and 133 fps in place against 25.9 ms and 77 fps (§ 7.3a step 5). NVIDIA-only done the same day, passed: 15.7 ms and 164 fps against 28.2 ms and 119 fps (step 7). Intel-only done 2026-12-30: H.264 passed, HEVC is not available on that PC (step 9)** |
 | **`rapidshot.Encoder`**, H.264 and HEVC: bitrate and keyframe control, packets out | Beats the read-back path re-run on the same machine; its best so far is 25.7 ms screen to packet, 80 fps, 5.0 ms CPU a frame. **Built 2026-12-29. NVIDIA: both codecs pass (§ 7.3a step 8). Intel: HEVC passes; H.264 missed its p95 limit once and passed it when repeated (step 6)** |
 | *Experiment:* **GPU-only change gate**: decide on the GPU, never read back | Ships only if it beats the CPU gate on both CPU use and detection latency. **NVIDIA-only done 2026-12-29, passed: 67-83% less CPU, 64-72% sooner, no change missed. Hybrid the same day: 30-52% less CPU, but in one of three scenes not surely sooner, because the idle RTX clocks down. Ships as `GpuConverter(detect_changes=True)`, with that said in the README (`benchmarks/change-gate-2026-12-29.md`)** |
-| Example: detector, OCR and recorder from one capture | Runs on every test machine. **`examples/detect_read_record.py`, built 2026-12-29; runs in NVIDIA-only and in hybrid mode, YOLO11n included. Intel-only open** |
+| Example: detector, OCR and recorder from one capture | Runs on every test machine. **`examples/detect_read_record.py`, built 2026-12-29; runs in NVIDIA-only and in hybrid mode, YOLO11n included, and on the Intel-only PC since 2026-12-30, there without Tesseract** |
 
 **The encoder gate is real.** If direct encoding does not beat the read-back
 path, ship a documented PyAV recipe rather than an `Encoder` class. Muxing stays
