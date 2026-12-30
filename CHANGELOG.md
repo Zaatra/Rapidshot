@@ -10,6 +10,17 @@ each release can be traced back to the plan it implements.
 
 ## [Unreleased]
 
+## [2.12.0] - 2026-12-30: Capture once, on the GPU, with rapidshot-native 0.9.0
+
+One capture can now feed a detector, a video encoder and more at the same time, and
+none of them holds up the others. Frames are encoded as H.264 or HEVC on the GPU that
+captured them, and the GPU says whether a model's input changed, so the model can rest
+while nothing does.
+
+The native floor stays at `rapidshot-native >= 0.5.0`; what needs 0.8.0 or 0.9.0 says so
+below, and `pip install --upgrade "rapidshot[native]" rapidshot-native` brings both. No
+existing code needs to change. AMD GPUs cannot encode yet, and nothing here has run on one.
+
 ### Added — one GPU capture for several consumers
 
 - **`camera.share()`** returns a running **`SharedFrameBus`**. It captures once and
@@ -51,12 +62,20 @@ each release can be traced back to the plan it implements.
 - Screen to packet at 2560×1600 in HEVC, against reading NV12 back and encoding it
   through PyAV: 15.6 ms and 163 frames a second against 25.1 ms and 143 on an
   RTX 4060 laptop, 19.1 ms and 134 against 26.3 ms and 70 on its Intel GPU.
+- On a desktop with only an Intel GPU (Core Ultra 5 235), H.264 is 22% sooner from screen
+  to packet than reading back into Quick Sync, with 75% less CPU. **That PC's driver
+  offers no HEVC**, which `Encoder` reports as `EncoderUnavailable`; use `"h264"` there.
 - **`encoder.encode_again()`** encodes the last picture once more, for a keyframe while
   nothing changes.
 - **`encode(frame, release=True)`** gives the frame back before it is encoded, so that
   capture goes on meanwhile.
 - `examples/record_screen.py`: an MP4 of the screen, with PyAV as the muxer.
 - `native/NOTICE.md`: the licences of the oneVPL and NVENC interfaces.
+
+### Changed — rapidshot-native 0.9.0
+
+- `VideoEncoder` is new: H.264 and HEVC through oneVPL on Intel and NVENC on NVIDIA.
+- `GpuConverter12` can compare each tensor with the one before.
 
 ### Fixed
 

@@ -7,9 +7,9 @@
 
 **The Windows desktop, in Python, fresher than DXcam and mss on every PC we
 measured: a NumPy array when you want one, a model-ready GPU tensor when you
-don't (letterboxed and normalized, with the model's boxes mapped back to the screen,
-new in 2.11), and only the tiles that actually changed, verified byte for byte and
-delivered as a stream, a callback or an `async for`. Python 3.9 to 3.15.**
+don't (letterboxed and normalized, with the model's boxes mapped back to the screen),
+H.264 or HEVC encoded on the GPU (new in 2.12), and only the tiles that actually changed,
+verified byte for byte and delivered as a stream, a callback or an `async for`. Python 3.9 to 3.15.**
 
 ```text
 Windows desktop ─┬─ native GPU frame → fused preprocessing → Torch / CuPy / DLPack
@@ -227,7 +227,8 @@ stops `GpuConverter` blocking other Python threads while the GPU works,
 (`RAPIDSHOT_DUPLICATOR=native`) cheaper, 0.7.0 has it name a locked PC or a
 sleeping display when capture is refused, 0.8.0 adds letterboxing, a mean and
 std per colour, upright tensors from rotated displays, and GPU objects that any
-thread may release, and 0.9.0 (not released yet) adds `Encoder` on Intel and NVIDIA GPUs. With
+thread may release, and 0.9.0 adds `Encoder` on Intel and
+NVIDIA GPUs and change detection on the GPU. With
 an older extension, RapidShot names the version a feature needs instead of
 failing obscurely:
 
@@ -825,7 +826,7 @@ mean that is plainly for the other range is refused. Values that differ between 
 colours need `rapidshot-native` 0.8.0. The resize stays bilinear, where CLIP's own
 preprocessing is bicubic and crops the middle: `crop=` does the second.
 
-**Skip the model when nothing changed.** *Not released yet: planned for 2.12.* The
+**Skip the model when nothing changed** (2.12). The
 same input gives the same answer, so there is no need to ask again:
 
 ```python
@@ -874,7 +875,7 @@ faster on an Intel UHD at 2560x1600 (2.9 against 7.5 ms), and
 
 ### Hardware encoding
 
-*Not released yet: planned for 2.12.* `Encoder` turns captured frames into H.264 or
+New in 2.12. `Encoder` turns captured frames into H.264 or
 HEVC on the Intel or NVIDIA GPU that captured them. Only the finished packets reach the CPU:
 
 ```python
@@ -950,7 +951,7 @@ and ROADMAP § 7.3a. No AMD encoder has been run.
 
 ### Several GPU consumers of one capture
 
-*Not released yet: planned for 2.12.* A detector, a recorder and a preview can
+New in 2.12. A detector, a recorder and a preview can
 use the same capture, each at its own pace. `camera.share()` captures on a thread
 of its own and keeps the newest frames on the GPU:
 
@@ -1712,6 +1713,12 @@ worked, commented versions. You should not need any of this to use
 
 ## What's new
 
+- **2.12** (with rapidshot-native 0.9.0): **capture once, on the GPU.**
+  `camera.share()` gives any number of consumers the newest frame on the GPU, and a slow
+  one holds up nobody. `rapidshot.Encoder` and `bus.encode()` make H.264 or HEVC on the
+  Intel or NVIDIA GPU that captured the frame, with no copy to the CPU.
+  `GpuConverter(detect_changes=True)` says whether a tensor differs from the last, so a
+  model can skip it.
 - **2.11** (with rapidshot-native 0.8.0): **model-ready tensors.**
   `GpuConverter(fit="letterbox")` keeps the shape and pads as Ultralytics does, and
   `tensor.to_screen(boxes)` puts a model's boxes back on the desktop.
@@ -1772,6 +1779,10 @@ worked, commented versions. You should not need any of this to use
 
 Every change, with the measurement behind it, is in
 [`CHANGELOG.md`](https://github.com/Zaatra/Rapidshot/blob/main/CHANGELOG.md).
+
+**Upgrading from 2.11:** no code needs to change. The new features need
+`rapidshot-native` 0.9.0, and an installed older one stays until you run
+`pip install --upgrade rapidshot-native`.
 
 **Upgrading from 2.10:** no code needs to change unless you turned the tensors of a
 rotated display yourself: with `rapidshot-native` 0.8.0 they are upright already. The

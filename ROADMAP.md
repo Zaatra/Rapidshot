@@ -10,12 +10,17 @@ This document is written to be read cold. It states where the project actually i
 
 **Current state.** Rapidshot captures the desktop via DXGI Desktop Duplication and can hand a frame to a GPU consumer as a **model-ready tensor that never touches the CPU** — `float16` or `float32`, NCHW or NHWC, produced by one fused dispatch and exported zero-copy to Torch, CuPy or DLPack (2.6). Since 2.7 it also captures single windows, and monitors through Windows.Graphics.Capture. Since 2.9 it can tell a consumer **exactly which 128x128 tiles changed**, verified byte for byte against a private history rather than trusted from the compositor's hint, and can stage only those tiles off the GPU (§ 7.4b). The CPU path for the same work costs ~8 ms per 1080p frame on a toolchain-free install. Core capture is pure Python; an *optional* Rust extension provides GPU interop **and byte-exact AVX2 conversion kernels** — with it, colour conversion drops to 0.26–0.36 ms and stops being the dominant CPU cost (§ 3, § 10).
 
-> **The current release is 2.11.0 with `rapidshot-native` 0.8.0
-> (2026-12-29).** 2.11 is § 7.7's "model-ready tensors": letterboxing and
+> **The current release is 2.12.0 with `rapidshot-native` 0.9.0
+> (2026-12-30).** 2.12 is § 7.7's "capture once, on the GPU": `camera.share()`,
+> `rapidshot.Encoder` for H.264 and HEVC on Intel and NVIDIA, and
+> `GpuConverter(detect_changes=True)`. HEVC on an Intel-only PC, AMD and HDR are
+> untested. **2.13 is next.**
+>
+> **2.11.0 (2026-12-29) with `rapidshot-native` 0.8.0.** 2.11 is § 7.7's "model-ready tensors": letterboxing and
 > `to_screen()`, a mean and std per colour, rotated displays, GPU objects that any
 > thread may release, and `rapidshot-ort` as a package of its own. It ends a leak of
 > CUDA memory in every release since 2.6.0. AMD and displays with different scaling
-> are untested. **2.12 is next.**
+> are untested.
 >
 > **2.10.0 (2026-12-29) with `rapidshot-native` 0.7.0.** 2.10 is § 7.7's "changes as a stream": exact changed tiles from
 > a running stream, several readers of one capture, `wait_for_change()`,
@@ -4103,7 +4108,7 @@ only when it must.
 > Still open: sleep, lock, unplugging and a mode change by hand, the 24-hour run,
 > and the HDR PC.
 >
-> **Public API, built 2026-12-29 on Machine B (hybrid) for 2.12, not released.**
+> **Public API, built 2026-12-29 on Machine B (hybrid), released in 2.12.**
 > `camera.share()` returns a running `SharedFrameBus` with `bus.tensors()` and
 > `bus.frames()`, in `rapidshot/frame_bus.py`. Needs `rapidshot-native` 0.8.0,
 > because readers are closed on any thread.
