@@ -132,13 +132,13 @@ def test_a_request_before_the_first_frame(screen, bus, encoding):
 
 
 def test_requests_keep_to_max_rate(screen, bus, encoding):
-    video = bus.encode(keyframe_interval=None, max_rate=5)
+    video = bus.encode(keyframe_interval=None, max_rate=2)
     show(screen, bus)
+    started = time.monotonic()      # the rate counts from here, and the first encode takes some of it
     video.latest()
     video.request_keyframe()
     assert video.latest(0.05) is None
-    started = time.monotonic()
-    assert video.latest(5).keyframe and time.monotonic() - started > 0.05
+    assert video.latest(5).keyframe and time.monotonic() - started > 0.45
 
 
 @pytest.mark.parametrize("options, fps", [({}, 60), (dict(max_rate=30), 30), (dict(max_rate=30, fps=25), 25),

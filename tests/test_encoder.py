@@ -576,7 +576,12 @@ def test_sizes_it_cannot_do_are_refused(real):
     for size in ((width - 2, height), (width, height - 2)):
         with pytest.raises(rapidshot.EncoderUnavailable, match=f"{size[0]}x{size[1]} is too small"):
             encode(real(size=size), Drawn(), [0])
-    assert encode(real(size=(width, height)), Drawn(), [0])[0].keyframe
+    try:
+        packet = encode(real(size=(width, height)), Drawn(), [0])[0]
+    except rapidshot.EncoderUnavailable:
+        # A GPU's own minimum can be higher: a Core Ultra 5 235 refuses H.264 below 64x64.
+        packet = encode(real(size=(2 * width, 2 * height)), Drawn(), [0])[0]
+    assert packet.keyframe
     with pytest.raises((rapidshot.EncoderUnavailable, RapidShotDeviceError)):
         encode(real(size=(16384, 16384)), Drawn(), [0])
 
