@@ -429,7 +429,12 @@ class Encoder:
         if kind not in ("", "d3d11", "d3d12"):
             raise ValueError(f"RAPIDSHOT_CONVERTER must be 'd3d11' or 'd3d12', got {kind!r}")
         if kind == "d3d11":
-            return _VideoProcessor(self._ext, frame, size, options, "RAPIDSHOT_CONVERTER is d3d11")
+            try:
+                return _VideoProcessor(self._ext, frame, size, options, "RAPIDSHOT_CONVERTER is d3d11")
+            except self._ext.DeviceLost:
+                raise
+            except RuntimeError as error:
+                raise EncoderUnavailable(f"cannot convert the picture on this GPU: {error}") from error
         try:
             return _converter.GpuConverter(frame, size, pixel_format="nv12", output="texture", **options)
         except self._ext.DeviceLost:

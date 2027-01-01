@@ -237,6 +237,17 @@ def test_what_the_video_processor_cannot_do_is_refused(without_d3d12, option):
         rapidshot.Encoder(**option).encode(Picture())
 
 
+@pytest.mark.parametrize("converter", ["", "d3d11"])
+def test_a_driver_that_converts_neither_way_is_unavailable(without_d3d12, monkeypatch, converter):
+    def refuse(*args):
+        raise RuntimeError("no video interface")
+
+    without_d3d12.VideoProcessor = refuse
+    monkeypatch.setenv("RAPIDSHOT_CONVERTER", converter)
+    with pytest.raises(rapidshot.EncoderUnavailable, match="no video interface"):
+        rapidshot.Encoder().encode(Picture())
+
+
 def test_an_older_native_build_gives_the_first_reason(without_d3d12):
     del without_d3d12.VideoProcessor
     with pytest.raises(RuntimeError, match="^no Direct3D 12 here$"):

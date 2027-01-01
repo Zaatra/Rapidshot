@@ -145,6 +145,9 @@ README lists them under "Preparing for 3.0".
   one. Not yet checked on a display with scaling.
 - `create()` no longer returns a camera whose capture has failed for good: it releases that
   one and makes a new one.
+- `Encoder` raises `EncoderUnavailable` where the graphics driver has no video support, such
+  as Windows' basic display driver. It was a general error, which a program could not tell
+  from one that passes.
 - A released camera stays released. `shot()` or `start()` on one could open the display
   again, and keep it from the next camera.
 

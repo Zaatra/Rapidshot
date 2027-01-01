@@ -793,7 +793,7 @@ impl<'a> Picture<'a> {
     /// Another device on the same adapter, for any thread.
     pub fn new_device(&self) -> Res<ID3D11Device> {
         let mut device = None;
-        d3d("D3D11CreateDevice", unsafe {
+        let made = unsafe {
             D3D11CreateDevice(
                 &self.adapter,
                 D3D_DRIVER_TYPE_UNKNOWN,
@@ -805,7 +805,17 @@ impl<'a> Picture<'a> {
                 None,
                 None,
             )
-        })?;
+        };
+        if made
+            .as_ref()
+            .is_err_and(|e| e.code() == DXGI_ERROR_UNSUPPORTED)
+        {
+            return Err(Error::Unsupported(format!(
+                "the graphics driver of {} has no video support",
+                self.gpu
+            )));
+        }
+        d3d("D3D11CreateDevice", made)?;
         let device: ID3D11Device = device.expect("D3D11CreateDevice reported success");
         unsafe {
             let _ = d3d("ID3D11Multithread", device.cast::<ID3D11Multithread>())?
@@ -1094,5 +1104,55 @@ mod tests {
             ("b", Box::new(|| panic!("same device"))),
         ]);
         assert!(matches!(lost, Error::Lost(_)));
+    }
+
+    /// On GitHub every GPU is like this: such a PC has no encoder, which is no failure.
+    #[test]
+    fn a_driver_without_video_support_is_unsupported() {
+        use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
+        use windows::Win32::Graphics::Direct3D11::*;
+        let mut device = None;
+        unsafe {
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_WARP,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: 64,
+            Height: 64,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_NV12,
+            SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            MiscFlags: (D3D11_RESOURCE_MISC_SHARED.0 | D3D11_RESOURCE_MISC_SHARED_NTHANDLE.0)
+                as u32,
+            ..Default::default()
+        };
+        let mut texture = None;
+        unsafe {
+            device
+                .unwrap()
+                .CreateTexture2D(&desc, None, Some(&mut texture))
+        }
+        .unwrap();
+        let texture = texture.unwrap();
+        match Picture::of(&texture).unwrap().new_device() {
+            Err(Error::Unsupported(why)) => assert!(why.ends_with("has no video support"), "{why}"),
+            Err(other) => panic!("{}", other.message()),
+            Ok(_) => eprintln!("skipped: this software driver does video"),
+        }
     }
 }
