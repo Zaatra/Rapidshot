@@ -38,7 +38,7 @@ start_time = time.perf_counter()
 fps = 0
 
 # Create screencapture with specified options
-screencapture = rapidshot.create(output_color=args.color, nvidia_gpu=args.gpu)
+screencapture = rapidshot.create(output_color=args.color, output_memory="gpu" if args.gpu else "cpu")
 
 # Warm-up (some systems need this for stable measurements)
 _ = screencapture.grab(region=region)

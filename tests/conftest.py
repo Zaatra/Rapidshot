@@ -63,6 +63,20 @@ def tk_root():
             pass
 
 
+def pytest_collection_modifyitems(items):
+    for item in items:
+        if item.get_closest_marker("old_form"):
+            item.add_marker(pytest.mark.filterwarnings(r"ignore:(?s).*RapidShot 3\.0"))
+
+
+@pytest.fixture(scope="session", autouse=True)
+def decided_dpi():
+    """What RapidShot 2.x does to a program anyway; on a scaled display it would warn."""
+    if sys.platform == "win32":
+        from rapidshot.util.dpi import settle_process_awareness
+        settle_process_awareness(quiet=True)
+
+
 @pytest.fixture(autouse=True)
 def rapidshot_log_level():
     """The benchmarks' ``main()`` turns RapidShot's warnings off, for every test after it too."""

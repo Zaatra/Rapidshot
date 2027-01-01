@@ -68,7 +68,7 @@ LABELS = {
     "rapidshot-cpu": "RapidShot grab()",
     "rapidshot-wgc": "RapidShot grab(), WGC",
     "rapidshot-wgc-window": "RapidShot grab() of the window, WGC",
-    "rapidshot-cupy": "RapidShot grab(), nvidia_gpu=True",
+    "rapidshot-cupy": 'RapidShot grab(), output_memory="gpu"',
     "rapidshot-direct": "RapidShot direct, single adapter",
     "rapidshot-xadapter": "RapidShot full frame across adapters",
     "rapidshot-converter": "RapidShot GpuConverter",

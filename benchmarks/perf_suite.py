@@ -520,7 +520,7 @@ def bench_com_overhead(reps: int) -> List[Result]:
     import rapidshot
     from rapidshot._libs.dxgi import DXGI_OUTPUT_DESC
 
-    cam = rapidshot.create(output_idx=0)
+    cam = rapidshot.create()
     try:
         desc = DXGI_OUTPUT_DESC()
         out_iface = cam._output.output
@@ -543,7 +543,7 @@ def bench_live_grab(duration_s: float) -> List[Result]:
     """
     import rapidshot
 
-    cam = rapidshot.create(output_idx=0)
+    cam = rapidshot.create()
     productive: List[float] = []
     empty = 0
     try:
@@ -581,7 +581,7 @@ def bench_live_grab_frame(duration_s: float) -> List[Result]:
     """
     import rapidshot
 
-    cam = rapidshot.create(output_idx=0)
+    cam = rapidshot.create()
     productive: List[float] = []
     empty = 0
     try:

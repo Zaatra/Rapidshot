@@ -79,7 +79,8 @@ class Adapter:
                 output_color="BGRA")
         else:
             import rapidshot
-            self.cam = rapidshot.create(output_color="BGRA", nvidia_gpu=path == "rapidshot-cupy")
+            self.cam = rapidshot.create(output_color="BGRA",
+                                        output_memory="gpu" if path == "rapidshot-cupy" else "cpu")
 
     def sync(self):
         if self.cp is not None:
@@ -111,18 +112,22 @@ class Adapter:
                 # Only GpuConverter finishes without CUDA (NO_CUDA_PATHS).
                 return self._converter_capture(frame, stages, None)
             if raw is None:
-                from .gpu_tensor_to_cupy import CudaTensor
+                from .gpu_tensor_to_cupy import CudaTensor, shared_output
+                import rapidshot
                 from rapidshot import native
                 if self.path.startswith("rapidshot-converter"):
                     return self._converter_capture(frame, stages, CudaTensor)
                 t0 = time.perf_counter()
                 if self.path == "rapidshot-direct":
                     if self.pre is None:
-                        # Preserve native shader behavior: source-size D3D conversion,
-                        # followed by the shared canonical CUDA bilinear contract.
-                        self.pre = native.GpuPreprocessor12(frame, frame.width, frame.height)
-                        self.view = CudaTensor(self.pre, (1, 3, frame.height, frame.width))
-                    self.pre.process(frame)
+                        # Source-size D3D conversion, followed by the shared
+                        # canonical CUDA bilinear contract.
+                        self.pre = rapidshot.GpuConverter(
+                            frame, size=(frame.width, frame.height), sampling="nearest")
+                    tensor = self.pre.process(frame)
+                    if self.view is None:
+                        self.view = CudaTensor(shared_output(self.pre, tensor),
+                                               (1, 3, frame.height, frame.width))
                     stages["d3d_preprocess_and_fence_ms"] = (time.perf_counter() - t0) * 1000
                     rgb = cp.rint(self.view.array[0].transpose(1, 2, 0) * 255).clip(0, 255).astype(cp.uint8)
                     raw = cp.empty((*rgb.shape[:2], 4), cp.uint8)

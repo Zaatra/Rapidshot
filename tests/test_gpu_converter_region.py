@@ -126,6 +126,7 @@ def preprocessor_reference(pixels):
     return rgb.transpose(2, 0, 1)[None]
 
 
+@pytest.mark.old_form
 def test_preprocessor12_converts_only_the_region(region_frame, surface):
     """Verified broken 2026-09-14: the output was bit-identical to the whole
     1920x1080 monitor resized, and matched the region not at all."""
@@ -146,6 +147,7 @@ def test_preprocessor12_converts_only_the_region(region_frame, surface):
     np.testing.assert_array_equal(pre.read_back(), expected)
 
 
+@pytest.mark.old_form
 def test_preprocessor12_downscaled_region_matches_decimation(region_frame, surface):
     """Nearest decimation of the *region*, with the region's own stride."""
     skip_on_an_hdr_desktop(region_frame, LEGACY_PREPROCESSOR)
@@ -161,6 +163,7 @@ def test_preprocessor12_downscaled_region_matches_decimation(region_frame, surfa
     )
 
 
+@pytest.mark.old_form
 def test_preprocessor12_matches_the_converter_on_a_region(region_frame):
     """The two nearest paths agree on full frames (test_gpu_converter.py); they
     must agree on region frames too, or one of them is wrong."""
@@ -173,6 +176,7 @@ def test_preprocessor12_matches_the_converter_on_a_region(region_frame):
     np.testing.assert_array_equal(pre.read_back(), converted)
 
 
+@pytest.mark.old_form
 def test_d3d11_preprocessor_converts_only_the_region(region_frame, surface):
     """The D3D11 `native.GpuPreprocessor` — verified broken 2026-09-14, output
     bit-identical to the whole monitor on this region camera. It reads on the
@@ -186,6 +190,7 @@ def test_d3d11_preprocessor_converts_only_the_region(region_frame, surface):
     np.testing.assert_array_equal(pre.read_back(), expected)
 
 
+@pytest.mark.old_form
 def test_d3d11_and_d3d12_preprocessors_agree_on_a_region(region_frame):
     """Same shader, two APIs: on a region frame they must produce one tensor."""
     skip_on_an_hdr_desktop(region_frame, LEGACY_PREPROCESSOR)

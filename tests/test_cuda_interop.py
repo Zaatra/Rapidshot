@@ -42,6 +42,8 @@ except Exception:  # pragma: no cover - driver present but unusable
 import rapidshot  # noqa: E402
 
 OUT = 64
+
+pytestmark = pytest.mark.old_form      # most of it imports the output of GpuPreprocessor12
 EXAMPLE = Path(__file__).resolve().parent.parent / "examples" / "gpu_tensor_to_cupy.py"
 
 

@@ -51,17 +51,16 @@ Whatever 2.13 does not warn about stays until 4.0, so these come first.
 - [x] **B2. Old options the 3.0 table does not mention** (2027-01-01): retire
   `prefer_integrated`, warning in 2.13. Keep `pool_output=False`, `video_mode`,
   `target_fps`, and `RAPIDSHOT_DUPLICATOR` for diagnosis and benchmarks.
-- [ ] **B3. Confirm the stream rules as they are:** `finish()` apart from
-  `release()`, and `policy="block"` holding capture back for every reader. Both are
-  deliberate (roadmap § 7.5). *Suggested: keep both.*
-- [ ] **B4. Native version policy.** *Suggested: `rapidshot-native` 1.0 with 3.0,
-  and a higher floor than 0.5.0.* **Constraint:** published 2.x releases ask for
+- [x] **B3. The stream rules stay** (2027-01-01): `finish()` apart from `release()`, and
+  `policy="block"` holding capture back for every reader (roadmap § 7.5).
+- [x] **B4. Native version policy** (2027-01-01): `rapidshot-native` 0.10.0 with 2.13, and
+  1.0.0 with 3.0, which also asks for more than 0.5.0. **Constraint:** published 2.x releases ask for
   `rapidshot-native>=0.5.0` with no upper limit, so a new wheel that drops the old
   classes would break them. Remove `GpuPreprocessor` and `GpuPreprocessor12` from
   the Python API only, and keep them in the wheel.
-- [ ] **B5. Protect `main`?** It has no protection and no required checks today.
-  *Suggested: require CI to pass; no required review, since there is one maintainer.*
-- [ ] **B6. How long between 2.13 and 3.0?** *Suggested: at least a month.*
+- [x] **B5. Protect `main`: yes** (2027-01-01), by requiring CI to pass.
+  - [ ] Still to be set on GitHub, by the owner.
+- [x] **B6. At least 30 days between 2.13 and 3.0** (2027-01-01).
 - [x] **B7. One release** (2026-12-30). Every feature on this list goes into 2.13, and
   testing starts when all of them are built. The agent builds from a RapidShot commit, so
   it can still try each piece of part R as it lands.
@@ -69,10 +68,9 @@ Whatever 2.13 does not warn about stays until 4.0, so these come first.
 - [x] **B9. Media Foundation: measure it and find its best settings first** (2026-12-30),
   the way x264 and HEVC were measured. See R5a. The roadmap's reason for closing it does
   not hold: that run used Windows' default timer.
-- [ ] **B10. After 3.0, may an update of the Rust core break programs that use it?** Today
-  any version may rename or change a function, and the agent then has to be edited before
-  it builds again. *Suggested: from 3.0, no such change until the next major version. New
-  functions can still be added at any time.*
+- [x] **B10. The Rust core's public functions stay compatible throughout 3.x**
+  (2027-01-01). New ones can still be added at any time.
+- [x] **B11. No more features for 3.0** (2027-01-01). What is not on this list waits.
 
 ## R. Build: capture and encoding gaps (2.13)
 
@@ -332,15 +330,23 @@ A warning has to name a replacement, so each replacement has to exist in 2.13.
     For H1: refuse them with a message that names the replacement.
   - For H1: `create()` in 3.0 should refuse options given by position.
   - Not run: a really scaled display (RTX laptop), only made-up ones.
-- [ ] **D8. Move our own code off the old forms** (M): README, examples, benchmarks,
-  `rapidshot/_bench` (which ships, so its users would see the warnings), tests. Then make our own deprecation warnings fail the tests.
+- [x] **D8. Move our own code off the old forms** (M): README, examples, benchmarks,
+  `rapidshot/_bench` (which ships, so its users would see the warnings), tests. Our own
+  deprecation warnings now fail the tests, here and on GitHub.
+  - A test that uses an old form on purpose carries the `old_form` marker. For H1: those
+    are the tests to delete or change.
+  - Only a warning still: plain `create()` where the primary display is on another adapter.
+    It depends on the PC, not on our code.
+  - For H1: `perf_suite.py`, `cross_adapter_ordering*.py` and `test_gpu_preprocess.py` use
+    the native `GpuPreprocessor` classes directly, which give no warning.
+  - Not run: `examples/gpu_tensor_to_cupy.py` and the benchmark's `rapidshot-direct` path
+    on an NVIDIA GPU, since both moved to `GpuConverter`.
 
 ## E. Clean up, document and prepare
 
 **Repository**
 
-- [ ] **E1. Merge `main` back into `dev`** (S), before other work. `dev` lacks the RTX
-  harness fixes in `.test/`, which part F needs. The library code is the same.
+- [x] **E1. Merge `main` back into `dev`** (S): the RTX harness fixes in `.test/`.
 - [ ] **E2. Delete `deps/windows-0.101` and its worktree** (S). Nothing to merge: `dev`
   already uses `windows` 0.101.
 - [ ] **E3. Correct `ROADMAP.md`** (S). Out of date: "2.9.0 is the current release"; the
@@ -397,6 +403,8 @@ Start when R, C, D and E are finished and nothing else is planned to change.
   monitors at once with their time skew.
 - [ ] **F6.** 24-hour soak, with an encoder running, and 1,000† camera create/destroy
   cycles: no unexplained growth. Unattended.
+  - The same for opening and closing each encoder. Intel's Windows encoder is known to
+    leave 3 to 4 handles each time; a program that does it for days must still run.
 - [ ] **F7.** The agent before and after, on one screen, one run. Hold what 2.12 gave it:
   at most 1.0 Mbit/s and 7.9 ms from capture to send while scrolling at 60 fps, 1.2 Mbit/s
   and 4.7 ms for a new page each second. Include the privacy cover (no needless frames),

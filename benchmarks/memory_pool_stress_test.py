@@ -56,16 +56,10 @@ def main():
         help="Number of buffers in the ScreenCapture memory pool."
     )
     parser.add_argument(
-        "--display_idx",
+        "--monitor",
         type=int,
-        default=0,
-        help="Index of the display/monitor to capture from."
-    )
-    parser.add_argument(
-        "--output_idx",
-        type=int,
-        default=0,
-        help="Index of the output on the selected display."
+        default=None,
+        help="Which display to capture, as rapidshot.output_info() numbers them. Default: the primary one."
     )
 
 
@@ -82,9 +76,8 @@ def main():
         # Assuming rapidshot.create is the simplified way to get a ScreenCapture instance
         # The 'create' function should internally handle device/output selection and processor init.
         screencapture = rapidshot.create(
-            display_idx=args.display_idx,
-            output_idx=args.output_idx,
-            use_nvidia_gpu=(args.processor == 'cupy'),
+            source=rapidshot.Monitor(args.monitor),
+            output_memory="gpu" if args.processor == "cupy" else "cpu",
             pool_size_frames=args.pool_size,
             # region is passed to grab, Screencapture initializes with full screen or its own default
         )

@@ -177,6 +177,7 @@ def test_a_resized_window_is_recaptured_at_its_new_size(painted_window, tk_root)
         camera.release()
 
 
+@pytest.mark.old_form
 def test_a_closed_window_ends_capture(painted_window, tk_root):
     window, hwnd = painted_window
     camera = rapidshot.create(source=Window(hwnd), output_color="RGB")

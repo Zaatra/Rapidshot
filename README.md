@@ -2032,7 +2032,7 @@ Four things stay but behave differently, so check whether you depend on them:
 | RapidShot makes your whole program DPI aware | It leaves your program alone. `set_process_dpi_aware()` decides it now; the warning comes only where a display is scaled |
 | `create()` takes the primary display only if it is on the first graphics adapter | It takes the primary one |
 
-The `dxcam_compat` module stays as it is.
+The `dxcam_compat` module keeps its `device_idx` and `output_idx`, as DXcam has them.
 
 ## What's new
 

@@ -316,6 +316,7 @@ def test_what_a_stream_does_after_each_kind_of_loss(replay, error, rebuilds):  #
         assert "protected player" in camera.last_capture_error
 
 
+@pytest.mark.old_form
 def test_a_display_that_never_comes_back_ends_the_stream(replay):  # noqa: F811
     timeline = steady(3)
     timeline.lose(30, refusals=1000)

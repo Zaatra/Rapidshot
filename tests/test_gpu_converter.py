@@ -155,6 +155,7 @@ def nearest_reference(source, out_w, out_h, bgr=False, normalize=True):
 # --------------------------------------------------------------------------
 
 
+@pytest.mark.old_form
 def test_nearest_float32_matches_the_old_preprocessor_exactly(live_frame):
     """`sampling="nearest"` must reproduce `GpuPreprocessor12` bit for bit.
 

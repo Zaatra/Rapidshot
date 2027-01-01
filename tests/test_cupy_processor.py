@@ -146,7 +146,7 @@ def test_held_frames_do_not_share_storage(mode):
     """
     import rapidshot
 
-    camera = rapidshot.create(output_color=mode, nvidia_gpu=True,
+    camera = rapidshot.create(output_color=mode, output_memory="gpu",
                               pool_size_frames=2)
     held, pointers = [], []
     try:

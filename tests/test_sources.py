@@ -142,6 +142,7 @@ def test_monitor_source_still_takes_a_crop(monkeypatch):
     assert camera.kwargs["region"] == (0, 0, 100, 100)
 
 
+@pytest.mark.old_form
 def test_prefer_integrated_does_not_move_an_explicit_monitor(monkeypatch):
     """It reorders the adapters tried for duplication, but must not swap the
     display the caller named for the one the Intel adapter owns."""

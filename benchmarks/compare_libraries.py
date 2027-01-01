@@ -305,7 +305,7 @@ def _adapter_rapidshot_gpu(scenario: str, colour: str):
     import rapidshot
     from rapidshot import native
 
-    cam = rapidshot.create(output_color=colour, nvidia_gpu=True)
+    cam = rapidshot.create(output_color=colour, output_memory="gpu")
     region = active_region() if scenario == "region" else None
 
     def grab():
@@ -313,7 +313,7 @@ def _adapter_rapidshot_gpu(scenario: str, colour: str):
         return None if frame is None else True
 
     return grab, cam, {"native_extension": native.is_available(),
-                       "nvidia_gpu": True}
+                       "output_memory": "gpu"}
 
 
 def _adapter_dxcam_numpy(scenario: str, colour: str):

@@ -45,6 +45,7 @@ def cupy(monkeypatch, count=1, **missing):
 # source=
 # --------------------------------------------------------------------------
 
+@pytest.mark.old_form
 def test_each_display_has_a_monitor_and_the_listing_names_it(factory):
     lines = factory.output_info().splitlines()
     assert len(lines) == 3
@@ -86,6 +87,7 @@ def test_the_listing_on_this_pc():
 # output_memory=
 # --------------------------------------------------------------------------
 
+@pytest.mark.old_form
 def test_both_forms_ask_for_the_same_camera(factory, monkeypatch):
     cupy(monkeypatch)
     camera = factory.create(output_memory="gpu")
@@ -101,6 +103,7 @@ def test_both_forms_ask_for_the_same_camera(factory, monkeypatch):
 
 
 @pytest.mark.parametrize("count, why", [(0, "no CUDA device"), (OSError("no driver"), "no driver")])
+@pytest.mark.old_form
 def test_it_raises_where_the_old_form_gives_something_else(factory, monkeypatch, count, why):
     cupy(monkeypatch, count)
     with pytest.raises(UnavailableError, match=why) as caught:

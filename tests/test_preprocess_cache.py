@@ -25,6 +25,8 @@ if not native.is_available():
 
 OUT = 64
 
+pytestmark = pytest.mark.old_form      # all of it tests GpuPreprocessor12
+
 
 def first_frame(camera, tries=600):
     for _ in range(tries):

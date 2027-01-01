@@ -28,7 +28,7 @@ print(f"Starting {title} ({gpu_mode} mode, {args.color} format)")
 print(f"Region: {region}, Video mode: {video_mode}, Target FPS: {args.target_fps}")
 
 # Create screencapture with specified options
-screencapture = rapidshot.create(output_idx=0, output_color=args.color, nvidia_gpu=args.gpu)
+screencapture = rapidshot.create(output_color=args.color, output_memory="gpu" if args.gpu else "cpu")
 
 # Start performance timing
 start_time = time.perf_counter()

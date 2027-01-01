@@ -50,6 +50,7 @@ def nothing_left_over():
     gc.collect()
 
 
+@pytest.mark.old_form
 def test_what_a_camera_keeps_without_a_stream(replay):  # noqa: F811
     camera, player = replay(busy(5), pool_size_frames=3)
     player.horizon = float("inf")

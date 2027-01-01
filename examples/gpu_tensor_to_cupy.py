@@ -20,6 +20,7 @@ import ctypes
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -118,7 +119,7 @@ class CudaTensor:
         self._device_ptr = None
         # Hold the preprocessor. It owns the D3D12 resource this array points
         # into *and* the shared handle, both released when it is collected --
-        # so without this reference `CudaTensor(native.GpuPreprocessor12(...))`
+        # so without this reference `CudaTensor(shared_output(converter, tensor))`
         # would leave `self.array` addressing freed VRAM as soon as the
         # temporary went out of scope. The handle is an integer; nothing about
         # it would look wrong afterwards.
@@ -309,6 +310,16 @@ class CudaTensor:
 OUT = 640
 
 
+def shared_output(converter, tensor):
+    """What `CudaTensor` needs to know about a `GpuConverter`'s output.
+
+    `tensor.to_cupy()` does all of this for you. The handle is the converter's,
+    so the converter comes along to keep it open.
+    """
+    return SimpleNamespace(converter=converter, adapter_luid=tensor.adapter_luid,
+                           shared_output_handle=tensor.shared_handle, output_byte_size=tensor.nbytes)
+
+
 def main() -> int:
     if not native.is_available():
         print("the native extension is not built; see ROADMAP § 2")
@@ -329,21 +340,21 @@ def main() -> int:
 
         print(f"captured {frame.width}x{frame.height}")
 
-        pre = native.GpuPreprocessor12(frame, OUT, OUT)
-        pre.process(frame)
+        pre = rapidshot.GpuConverter(frame, size=(OUT, OUT))
+        converted = pre.process(frame)
 
-        with CudaTensor(pre, (1, 3, OUT, OUT)) as view:
+        with CudaTensor(shared_output(pre, converted), (1, 3, OUT, OUT)) as view:
             tensor = view.array
             print(f"tensor  {tensor.shape} {tensor.dtype} "
                   f"on {tensor.device} at 0x{view.device_ptr:x}")
 
             # The check that matters. Shape and dtype would agree even if the
             # import had mapped unrelated memory; the pixels would not.
-            reference = pre.read_back()
+            reference = converted.numpy()
             if not np.array_equal(cp.asnumpy(tensor), reference):
-                print("MISMATCH: the CuPy view disagrees with read_back()")
+                print("MISMATCH: the CuPy view disagrees with numpy()")
                 return 1
-            print("verified: CuPy view is byte-identical to read_back()")
+            print("verified: CuPy view is byte-identical to numpy()")
 
             # --- what the tensor path costs, per frame -----------------------
             #

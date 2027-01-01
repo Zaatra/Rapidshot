@@ -647,6 +647,7 @@ def test_prefer_integrated_reaches_an_output_less_igpu(monkeypatch):
     assert cam._device is igpu
 
 
+@pytest.mark.old_form
 def test_capture_cache_separates_adapter_preferences(monkeypatch):
     """Opposite duplication orders must not share a cached capture.
 
@@ -726,14 +727,14 @@ def test_create_does_not_return_a_released_camera(monkeypatch):
     monkeypatch.setattr(rapidshot, "ScreenCapture", Capture)
     monkeypatch.setattr(rapidshot.time, "sleep", lambda _seconds: None)
 
-    camera = factory.create(output_idx=0)
-    assert factory.create(output_idx=0) is camera, "a live camera is still shared"
+    camera = factory.create()
+    assert factory.create() is camera, "a live camera is still shared"
 
     camera.release()
-    replacement = factory.create(output_idx=0)
+    replacement = factory.create()
     assert replacement is not camera
     assert replacement.released is False
-    assert factory.create(output_idx=0) is replacement
+    assert factory.create() is replacement
 
 
 def _fake_factory(monkeypatch):
@@ -778,6 +779,7 @@ def _fake_factory(monkeypatch):
     # to detect: this was 2 until 2026-09-14, when 2 became the default.
     {"pool_size_frames": 3},
 ])
+@pytest.mark.old_form
 def test_create_refuses_to_return_a_camera_built_with_other_settings(monkeypatch, change):
     """The cache is keyed by output; the settings must match too.
 
@@ -788,24 +790,25 @@ def test_create_refuses_to_return_a_camera_built_with_other_settings(monkeypatch
     import rapidshot
 
     factory = _fake_factory(monkeypatch)
-    camera = factory.create(output_idx=0)
+    camera = factory.create()
     with pytest.raises(rapidshot.ConfigurationError) as err:
-        factory.create(output_idx=0, **change)
+        factory.create(**change)
     (name,) = change
     name = {"nvidia_gpu": "output_memory"}.get(name, name)      # what it is called now
     assert name in str(err.value) and "release()" in str(err.value)
-    assert factory.create(output_idx=0) is camera, "matching settings still share"
+    assert factory.create() is camera, "matching settings still share"
 
 
 def test_settings_can_change_once_the_camera_is_released(monkeypatch):
     factory = _fake_factory(monkeypatch)
-    rgb = factory.create(output_idx=0, output_color="RGB")
+    rgb = factory.create(output_color="RGB")
     rgb.release()
-    bgra = factory.create(output_idx=0, output_color="BGRA")
+    bgra = factory.create(output_color="BGRA")
     assert bgra is not rgb
     assert bgra.kwargs["output_color"] == "BGRA"
 
 
+@pytest.mark.old_form
 def test_a_repeat_request_matches_even_after_the_cupy_fallback(monkeypatch):
     """nvidia_gpu is compared as requested, not as the fallback rewrote it."""
     import builtins

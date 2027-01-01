@@ -355,8 +355,7 @@ def test_every_kind_of_pointer_looks_as_windows_draws_it(tk_root, tmp_path):
     user32, at = ctypes.windll.user32, ctypes.wintypes.POINT()
     user32.GetCursorPos(ctypes.byref(at))
     factory = rapidshot.get_factory()
-    for device, output in [(d, o) for d, found in enumerate(factory.outputs) for o in range(len(found))]:
-        found = factory.outputs[device][output]
+    for number, found in enumerate(output for outputs in factory.outputs for output in outputs):
         (left, top), (width, height) = found.screen_origin(), found.resolution
         if 0 <= at.x - left < width and 0 <= at.y - top < height:
             break
@@ -375,7 +374,8 @@ def test_every_kind_of_pointer_looks_as_windows_draws_it(tk_root, tmp_path):
     label.pack()
     camera = None
     try:
-        camera = rapidshot.create(device, output, backend="dxgi", cursor=True, region=(x, y, x + size, y + size))
+        camera = rapidshot.create(source=rapidshot.Monitor(number), backend="dxgi", cursor=True,
+                                  region=(x, y, x + size, y + size))
         kinds = set()
         for kind, name in _cursors(tmp_path):
             label.config(cursor=name)

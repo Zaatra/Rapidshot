@@ -272,6 +272,7 @@ def test_create_without_a_primary_uses_the_first_output(monkeypatch):
     assert factory.create().kwargs["output"] is outputs[0]
 
 
+@pytest.mark.old_form
 def test_prefer_integrated_selects_an_output_owning_igpu(monkeypatch):
     dgpu, igpu = FakeDevice("NVIDIA"), FakeDevice("Intel(R) UHD")
     factory = factory_over(monkeypatch, [dgpu, igpu],
@@ -350,8 +351,8 @@ def test_output_info_survives_an_output_missing_from_the_metadata(monkeypatch):
 def test_clean_up_releases_every_camera_and_tolerates_failures(monkeypatch):
     factory, _ = one_display(monkeypatch)
     factory.outputs[0].append(FakeOutput("DISPLAY2"))
-    first = factory.create(output_idx=0)
-    second = factory.create(output_idx=1)
+    first = factory.create(source=rapidshot.Monitor(0))
+    second = factory.create(source=rapidshot.Monitor(1))
     first.release_error = RuntimeError("already gone")
 
     factory.clean_up()

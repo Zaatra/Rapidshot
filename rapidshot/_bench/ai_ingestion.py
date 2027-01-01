@@ -232,7 +232,7 @@ def _adapter_rapidshot_cpu(cp, np, verify=False):
 def _adapter_rapidshot_cupy(cp, np, verify=False):
     import rapidshot
 
-    cam = rapidshot.create(output_color="BGRA", nvidia_gpu=True)
+    cam = rapidshot.create(output_color="BGRA", output_memory="gpu")
 
     def produce():
         frame = cam.grab()

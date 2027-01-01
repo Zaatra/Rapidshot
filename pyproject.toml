@@ -219,3 +219,8 @@ python_functions = "test_*"
 # skip on a headless runner, and a green run that hides how much was skipped
 # reads as coverage it is not.
 addopts = "-rs"
+# Our own code and tests use nothing that 3.0 removes or changes. A test of such a
+# form says so with the `old_form` marker.
+# Which display a plain create() captures depends on the PC, so that one only warns.
+filterwarnings = ['error:(?s).*RapidShot 3\.0', 'default:create\(\) captures Monitor']
+markers = ["old_form: uses what 3.0 removes or changes, on purpose"]

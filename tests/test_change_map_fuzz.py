@@ -452,6 +452,7 @@ def test_random_omitted_hints_are_found_by_the_next_audit():
 
 
 @pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+@pytest.mark.old_form
 def test_random_public_calls_match_a_full_pixel_scan(tiled_pipeline, rotation):  # noqa: F811
     """grab_tiles(), grab_with_changes() and grab() in any order on one camera.
 

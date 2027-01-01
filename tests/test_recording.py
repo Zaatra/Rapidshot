@@ -133,6 +133,7 @@ def path(tmp_path):
 # -- what is recorded is what is played ---------------------------------------
 
 @pytest.mark.parametrize("seed", range(10))
+@pytest.mark.old_form
 def test_a_played_camera_returns_what_the_recorded_one_did(replay, play, path, seed):  # noqa: F811
     """Random screens with moves, pointers, lost duplications, other sizes and rotations."""
     rng = random.Random(seed)
@@ -178,6 +179,7 @@ def test_a_played_camera_returns_what_the_recorded_one_did(replay, play, path, s
     assert again.generation == generation
 
 
+@pytest.mark.old_form
 def test_a_rectangle_windows_forgot_is_forgotten_again(replay, play, path):  # noqa: F811
     """The recorded camera kept old pixels where it was told that nothing had changed. So
     does the one that plays, and the recording has what was really there."""
@@ -204,6 +206,7 @@ def test_a_rectangle_windows_forgot_is_forgotten_again(replay, play, path):  # n
     assert frames[1] == ([(10, 10, 20, 20)], [], 1)
 
 
+@pytest.mark.old_form
 def test_everything_told_about_an_image(replay, play, path):  # noqa: F811
     timeline = Timeline(200, 100)
     timeline.draw(10, (0, 0, 9, 9))
@@ -231,6 +234,7 @@ def test_everything_told_about_an_image(replay, play, path):  # noqa: F811
     assert until_the_end(play(path), tell) == told
 
 
+@pytest.mark.old_form
 def test_the_pointer(path, play):
     file = File(path)
     shape = bytes(range(256))
@@ -255,6 +259,7 @@ def test_the_pointer(path, play):
 # -- only a part ----------------------------------------------------------------
 
 @pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+@pytest.mark.old_form
 def test_only_the_region_is_in_the_file(replay, play, path, rotation):  # noqa: F811
     timeline = Timeline(200, 160, rotation)
     timeline.draw(10, (0, 0, 200, 160))
@@ -325,6 +330,7 @@ def test_rectangles_after_a_rebuild(path, play):
 
 # -- errors ----------------------------------------------------------------------
 
+@pytest.mark.old_form
 def test_errors_happen_again(pipeline, play, path):  # noqa: F811
     camera, *_ = pipeline(script=["frame", RapidShotDXGIError("odd", hresult=-2005270524), "frame",
                                   RapidShotReinitError("lost", hresult=-2005270490), "frame", "timeout"],
@@ -494,6 +500,7 @@ def told(camera):
         return frame.dirty_rects, frame.move_rects, frame.accumulated_frames, frame._present_time_qpc / QPC_PER_MS
 
 
+@pytest.mark.old_form
 def test_by_the_clock(path, play, monkeypatch):
     file = File(path)
     file.image(100, 1)
@@ -540,6 +547,7 @@ def test_images_before_an_error_are_not_lost(path, play, monkeypatch):
     assert take(camera)[0, 0, 0] == 3
 
 
+@pytest.mark.old_form
 def test_a_late_start_is_not_late(path, play, monkeypatch):
     file = File(path)
     for number in range(5):
@@ -564,6 +572,7 @@ def test_every_image_is_new_when_it_is_delivered(path, play):
 # -- what the image is made of ---------------------------------------------------------
 
 @pytest.mark.parametrize("source_format, size", [(10, 8), (24, 4), (28, 4)])
+@pytest.mark.old_form
 def test_other_formats(path, play, source_format, size):
     """HDR: as Windows delivered it, with the brightness of the display that it was."""
     rng = np.random.default_rng(source_format)
@@ -644,6 +653,7 @@ def three_images(path):
     return file.close(5)
 
 
+@pytest.mark.old_form
 def test_a_file_cut_off_anywhere(path, play):
     """A program that was ended by force, or a download that stopped."""
     with open(three_images(path), "rb") as file:
@@ -661,6 +671,7 @@ def test_a_file_cut_off_anywhere(path, play):
     assert [image[0, 0, 0] for image in until_the_end(camera)] == list(range(1, read_all(path) + 1))
 
 
+@pytest.mark.old_form
 def test_a_changed_byte_is_noticed(path, play):
     with open(three_images(path), "rb") as file:
         data = file.read()
@@ -687,6 +698,7 @@ WRONG = [None, -1, 0, 3, 2**31, 2**70, 1.5, True, "x", "", [], {}, [1], [[1, 2]]
          [True, float("inf")], [True, 0]]
 
 
+@pytest.mark.old_form
 def test_wrong_descriptions_with_right_checksums(path, play):
     """A file somebody made to do harm. It may be refused or played, and nothing else."""
     play(three_images(path))
@@ -761,6 +773,7 @@ def test_what_is_no_recording(path, tmp_path):
     os.remove(path)     # and none of them is still open
 
 
+@pytest.mark.old_form
 def test_unknown_chunks_are_skipped(path, play):
     file = File(path)
     file.chunk(b"NEWS", {"at": 0, "what": "ever"}, b"123")
@@ -807,6 +820,7 @@ def test_without_a_display(path, play, monkeypatch):
         camera.release()
 
 
+@pytest.mark.old_form
 def test_every_way_to_capture(path, play):
     """Tiles, views, GPU frames, streams: all get the same pixels."""
     rng = np.random.default_rng(5)
@@ -846,6 +860,7 @@ def test_every_way_to_capture(path, play):
     assert same([image.pixels for image in Recording(path + "2").images()], images)
 
 
+@pytest.mark.old_form
 def test_on_the_gpu(path, play):
     """The first picture must not be black: nothing waits for an upload by itself."""
     rng = np.random.default_rng(6)
@@ -871,6 +886,7 @@ def test_on_the_gpu(path, play):
 
 # -- a real screen ------------------------------------------------------------------------
 
+@pytest.mark.old_form
 def test_live_a_recording_of_this_screen(path, tk_root):
     import tkinter as tk
 

@@ -79,6 +79,7 @@ def first_vs_settled(camera, build, read, frames=FRAMES):
     return stale, unstable
 
 
+@pytest.mark.old_form
 def test_preprocessor12_first_read_is_current(camera):
     def read(pre, frame):
         pre.process(frame, 1.0, 0.0, False)

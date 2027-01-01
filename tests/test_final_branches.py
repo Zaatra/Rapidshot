@@ -193,6 +193,7 @@ def test_probes_and_descriptions_come_back_as_dicts(ext):
     assert native.probe_cross_adapter(64, 32, 3) == {"kwargs": {"width": 64, "height": 32, "iterations": 3}}
 
 
+@pytest.mark.old_form
 def test_d3d11_preprocessor_wrapper(ext, monkeypatch):
     impl = Recorder(returns={"read_back": lambda: np.arange(12, dtype=np.float32).tobytes()},
                     shape=[1, 3, 2, 2])
@@ -206,6 +207,7 @@ def test_d3d11_preprocessor_wrapper(ext, monkeypatch):
     assert pre.read_back().shape == (1, 3, 2, 2)
 
 
+@pytest.mark.old_form
 def test_d3d12_preprocessor_wrapper(ext, monkeypatch):
     impl = Recorder(returns={"read_back": lambda: np.zeros(12, np.float32).tobytes()},
                     shape=[1, 3, 2, 2], shared_output_handle=0x40, output_byte_size=48,
@@ -342,6 +344,7 @@ def test_a_flagged_region_without_a_recorded_request_is_kept(pipeline):
 # factory
 # --------------------------------------------------------------------------
 
+@pytest.mark.old_form
 def test_create_with_cupy_installed_keeps_the_gpu_request(monkeypatch):
     from test_factory_paths import FakeCapture, one_display
 

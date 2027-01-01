@@ -208,6 +208,7 @@ def test_an_idle_grab_releases_the_acquired_frame(pipeline):
     assert pool_idle(cam.memory_pool)
 
 
+@pytest.mark.old_form
 def test_a_permanently_failed_camera_does_not_touch_the_duplicator(pipeline):
     cam, _, _, _ = pipeline()
     cam._capture_permanently_failed = True
@@ -392,6 +393,7 @@ def test_construction_rejects_bad_numbers_before_touching_dxgi(pipeline, kwargs)
 # --------------------------------------------------------------------------
 
 @pytest.mark.parametrize("state", ["failed", "uninitialized"])
+@pytest.mark.old_form
 def test_grab_frame_refuses_a_camera_that_cannot_capture(pipeline, state):
     cam, _, _, _ = pipeline()
     if state == "failed":
@@ -551,6 +553,7 @@ def test_shot_reports_capture_failures_the_way_grab_does(pipeline, error, rebuil
     assert (len(FakeDuplicator.built) == 2) is rebuilds
 
 
+@pytest.mark.old_form
 def test_shot_on_a_camera_that_has_given_up_captures_nothing(pipeline):
     cam, _, _, _ = pipeline()
     cam._capture_permanently_failed = True

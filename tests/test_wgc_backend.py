@@ -131,6 +131,7 @@ def test_camera_builds_a_wgc_backend_on_its_first_candidate(wgc_pipeline):
         assert frame.source == Window(0x1234)
 
 
+@pytest.mark.old_form
 def test_a_closed_source_stops_the_camera_instead_of_rebuilding(wgc_pipeline):
     """A closed window cannot come back, so the re-init loop -- five attempts
     with back-off -- would only delay the answer."""
@@ -147,6 +148,7 @@ def test_a_closed_source_stops_the_camera_instead_of_rebuilding(wgc_pipeline):
     assert FakeDuplicator.built[-1].calls == calls      # nothing more was tried
 
 
+@pytest.mark.old_form
 def test_grab_on_a_closed_source_stops_the_camera(wgc_pipeline):
     cam, *_ = wgc_pipeline(backend="wgc",
                            script=[RapidShotSourceClosedError("window closed")])

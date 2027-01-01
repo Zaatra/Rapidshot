@@ -104,6 +104,7 @@ class Interrupted(Exception):
 
 @pytest.mark.parametrize("part", range(3))
 @pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+@pytest.mark.old_form
 def test_every_map_of_every_tracker_matches_a_full_pixel_scan(replay, monkeypatch, rotation, part):  # noqa: F811
     """Trackers that come and go, both methods, other calls and failures, in any order."""
     rng = np.random.default_rng([SEED, 41, rotation, part])
@@ -211,6 +212,7 @@ def test_what_one_tracker_captured_is_there_for_the_others(replay):  # noqa: F81
     assert len(FakeDuplicator.built) == 1
 
 
+@pytest.mark.old_form
 def test_the_old_calls_keep_their_own_histories(replay):  # noqa: F811
     """Until 3.0, trackers or not, each compares with what that call returned."""
     camera, player = replay(drawing(A, B, FAR))

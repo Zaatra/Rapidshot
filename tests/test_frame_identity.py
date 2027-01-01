@@ -67,6 +67,7 @@ def test_each_image_gets_the_next_number(replay, call):  # noqa: F811
     assert {(i.camera, i.generation) for i in ids} == {(camera._camera_id, 0)}
 
 
+@pytest.mark.old_form
 def test_calls_of_every_kind_share_one_numbering(replay):  # noqa: F811
     """shot() returns no id, but the image it took still shows as a gap."""
     camera, player = replay(steady(20))
