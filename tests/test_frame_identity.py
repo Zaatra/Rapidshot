@@ -219,7 +219,8 @@ def test_the_numbers_go_on_across_stop_start_and_recovery(replay):  # noqa: F811
     buffer.release()
     assert (first.sequence, first.generation) == (3, 0)
     assert (second.sequence, second.generation) == (5, 1)   # 4 was the image on recovery
-    assert third.sequence == 6 and third.generation == 1
+    # 6 is the still screen that the second start() found.
+    assert third.sequence == 7 and third.generation == 1
     assert first.camera == second.camera == third.camera
 
 

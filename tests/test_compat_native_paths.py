@@ -10,6 +10,7 @@ extension objects.
 import ctypes
 import sys
 import types
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -132,12 +133,14 @@ def test_shim_module_functions_delegate(monkeypatch):
 
     captured = {}
     monkeypatch.setattr(rapidshot, "create", lambda **kw: captured.update(kw) or object())
+    monkeypatch.setattr(rapidshot, "get_factory",
+                        lambda: SimpleNamespace(_monitor_at=lambda *place: ("the display at", *place)))
 
     camera = dxcam.create(output_idx=1, region=(0, 0, 5, 5), nvidia_gpu=True)
 
     assert isinstance(camera, dxcam.DXCamera)
-    assert captured == {"device_idx": 0, "output_color": "RGB", "max_buffer_len": 64,
-                        "backend": "dxgi", "output_idx": 1, "region": (0, 0, 5, 5),
+    assert captured == {"source": ("the display at", 0, 1), "output_color": "RGB", "max_buffer_len": 64,
+                        "backend": "dxgi", "region": (0, 0, 5, 5),
                         "nvidia_gpu": True}
     assert [dxcam.device_info(), dxcam.output_info()] == ["device_info", "output_info"]
     dxcam.reset()
@@ -152,6 +155,7 @@ def test_shim_maps_dxcam_backend_names(monkeypatch, dxcam_backend, rapidshot_bac
     backend gets DXcam's default, "dxgi", not RapidShot's "auto"."""
     captured = {}
     monkeypatch.setattr(rapidshot, "create", lambda **kw: captured.update(kw) or object())
+    monkeypatch.setattr(rapidshot, "get_factory", lambda: SimpleNamespace(_monitor_at=lambda *place: place))
 
     dxcam.create(backend=dxcam_backend)
     assert captured["backend"] == rapidshot_backend

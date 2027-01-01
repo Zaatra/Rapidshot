@@ -305,63 +305,6 @@ def test_require_cupy_reports_absence_once(monkeypatch):
 
 
 # --------------------------------------------------------------------------
-# video mode, one loop iteration at a time
-# --------------------------------------------------------------------------
-
-def run_one_idle_tick(cam, dup_source):
-    """Drive _capture_thread_func for exactly one tick with no new frame."""
-    cam._pooled_frames_deque = collections.deque(maxlen=4)
-    cam._last_dup_source = dup_source
-    cam._stop_capture_event.clear()
-
-    def idle_grab(region):
-        cam._stop_capture_event.set()      # this is the last tick
-        return None
-
-    cam._grab = idle_grab
-    cam._capture_thread_func(cam.region, target_fps=0, video_mode=True)
-    return list(cam._pooled_frames_deque)
-
-
-def test_video_mode_waits_while_there_is_nothing_to_repeat(pipeline):
-    cam, _, _, _ = pipeline()
-    assert run_one_idle_tick(cam, None) == []
-
-
-def test_video_mode_without_a_pool_skips_the_repeat(pipeline):
-    cam, _, _, _ = pipeline(output_color="BGRA", pool_size_frames=2)
-    source = cam.memory_pool.checkout()
-    cam.memory_pool = None
-
-    assert run_one_idle_tick(cam, source) == []
-    assert cam._capture_permanently_failed is False
-
-
-def test_video_mode_repeat_on_the_gpu_path_copies_through_the_pool(pipeline):
-    cam, _, _, _ = pipeline(output_color="BGRA", pool_size_frames=3)
-    source = cam.memory_pool.checkout()
-    source.array[:] = 7
-    cam.nvidia_gpu = True
-
-    queued = run_one_idle_tick(cam, source)
-
-    assert len(queued) == 1 and queued[0] is not source
-    assert (queued[0].array == 7).all()
-    queued[0].release()
-    source.release()
-
-
-def test_a_failed_repeat_is_dropped_not_fatal(pipeline):
-    cam, _, _, _ = pipeline()
-
-    class Uncopyable:
-        array = None               # _frame_array returns None; .copy() fails
-
-    assert run_one_idle_tick(cam, Uncopyable()) == []
-    assert cam._capture_permanently_failed is False
-
-
-# --------------------------------------------------------------------------
 # Frame.changed_fraction edge cases
 # --------------------------------------------------------------------------
 

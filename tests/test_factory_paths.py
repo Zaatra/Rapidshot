@@ -7,6 +7,7 @@ out of range, a metadata gap, a diagnostic section that fails -- had never run.
 Those are the messages people paste into issues.
 """
 import weakref
+from types import SimpleNamespace
 
 import pytest
 
@@ -47,8 +48,10 @@ class FakeDevice:
 
 
 class FakeOutput:
-    def __init__(self, name="DISPLAY1", resolution=(1920, 1080), rotation=0):
+    def __init__(self, name="DISPLAY1", resolution=(1920, 1080), rotation=0, at=(0, 0)):
         self.devicename = name
+        bounds = SimpleNamespace(left=at[0], top=at[1], right=at[0] + resolution[0], bottom=at[1] + resolution[1])
+        self.desc = SimpleNamespace(DesktopCoordinates=bounds)
         self.resolution = resolution
         self.rotation_angle = rotation
         self.update_desc_calls = 0
@@ -326,12 +329,12 @@ def test_device_and_topology_info(monkeypatch):
 
 def test_output_info_lists_every_output(monkeypatch):
     device = FakeDevice()
-    outputs = [FakeOutput("DISPLAY1", (2560, 1600)), FakeOutput("DISPLAY2", (1080, 1920), 90)]
+    outputs = [FakeOutput("DISPLAY1", (2560, 1600)), FakeOutput("DISPLAY2", (1080, 1920), 90, at=(-1080, 40))]
     factory = factory_over(monkeypatch, [device], [outputs])
 
     assert factory.output_info() == (
-        "Device[0] Output[0]: Resolution:(2560, 1600) Rotation:0 Primary:True\n"
-        "Device[0] Output[1]: Resolution:(1080, 1920) Rotation:90 Primary:False\n")
+        "Device[0] Output[0]: Resolution:(2560, 1600) Rotation:0 Primary:True Position:(0, 0) Source:Monitor(0)\n"
+        "Device[0] Output[1]: Resolution:(1080, 1920) Rotation:90 Primary:False Position:(-1080, 40) Source:Monitor(1)\n")
 
 
 def test_output_info_survives_an_output_missing_from_the_metadata(monkeypatch):
@@ -341,7 +344,7 @@ def test_output_info_survives_an_output_missing_from_the_metadata(monkeypatch):
     factory = factory_over(monkeypatch, [device], [[FakeOutput("DISPLAY9")]], metadata={})
 
     assert factory.output_info() == (
-        "Device[0] Output[0]: Resolution:(1920, 1080) Rotation:0 Primary:unknown\n")
+        "Device[0] Output[0]: Resolution:(1920, 1080) Rotation:0 Primary:unknown Position:(0, 0) Source:Monitor(0)\n")
 
 
 def test_clean_up_releases_every_camera_and_tolerates_failures(monkeypatch):

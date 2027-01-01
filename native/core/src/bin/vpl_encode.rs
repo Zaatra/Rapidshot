@@ -1,4 +1,4 @@
-//! H.264 or HEVC encoding of captured frames on an Intel GPU, in place, through
+//! H.264, HEVC or AV1 encoding of captured frames on an Intel GPU, in place, through
 //! oneVPL (Quick Sync). A measurement binary for ROADMAP § 7.3a and § 7.7.
 //!
 //! `mf_encode` fed the same NV12 texture to Intel's encoder through Media
@@ -7,7 +7,9 @@
 //! without the system memory: the NV12 texture `Converter12` writes is copied
 //! on the GPU into a surface the encoder allocated, and encoded.
 //!
-//! - `vpl_encode --seconds 5 --out run.h264 --times run.json [--codec hevc]
+//! - `vpl_encode --seconds 5 --out run.h264 --times run.json [--codec hevc|av1]
+//!   [--rate vbr] [--qp 120] [--min-qp 60] [--usage 4] [--change BPS]
+//!   [--keyframe-at N]
 //!   [--depth 2] [--low-power] [--fps 165] [--bitrate 20000000] [--verify DIR]`
 //!
 //! `--depth` 1 captures the next picture once the encoder has finished the last,
@@ -94,6 +96,8 @@ unsafe impl Send for Session {}
 
 struct Packet {
     pts: u64,
+    /// The driver calls it a keyframe.
+    key: bool,
     out_qpc: i64,
     bytes: Vec<u8>,
 }
@@ -123,7 +127,8 @@ fn main() -> Res<()> {
     let (codec_id, profile) = match codec.as_str() {
         "h264" => (fourcc(b"AVC "), 77),
         "hevc" => (fourcc(b"HEVC"), 1),
-        other => return Err(format!("--codec is h264 or hevc, not {other}").into()),
+        "av1" => (fourcc(b"AV1 "), 1),
+        other => return Err(format!("--codec is h264, hevc or av1, not {other}").into()),
     };
     if !(1..=2).contains(&depth) {
         return Err("--depth is 1 or 2".into());
@@ -243,12 +248,25 @@ fn main() -> Res<()> {
     param.io_pattern = 1; // input in video memory
     param.mfx.codec_id = codec_id;
     param.mfx.codec_profile = profile;
-    param.mfx.target_usage = 7; // best speed, as the FFmpeg runs ask for
+    // 7 is best speed, as the FFmpeg runs ask for
+    param.mfx.target_usage = arg("--usage").map_or(7, |v| v.parse().unwrap());
     param.mfx.gop_pic_size = (fps * 2) as u16;
     param.mfx.gop_ref_dist = 1; // no B-frames
-    param.mfx.rate_control = 1; // constant bitrate
+    param.mfx.rate_control = match arg("--rate").as_deref() {
+        None | Some("cbr") => 1,
+        Some("vbr") => 2,
+        Some(other) => return Err(format!("--rate is cbr or vbr, not {other}").into()),
+    };
     param.mfx.target_kbps = (bitrate / 1000) as u16;
     param.mfx.max_kbps = (bitrate / 1000) as u16;
+    if let Some(qp) = arg("--qp") {
+        // One quantiser for every frame, in the fields the rates were in.
+        let qp: u16 = qp.parse()?;
+        param.mfx.rate_control = 3;
+        param.mfx.initial_delay_kb = qp;
+        param.mfx.target_kbps = qp;
+        param.mfx.max_kbps = qp;
+    }
     param.mfx.low_power = if has("--low-power") {
         0x10
     } else if has("--no-low-power") {
@@ -266,12 +284,30 @@ fn main() -> Res<()> {
     info.crop_h = height as u16;
     info.frame_rate_n = fps;
     info.frame_rate_d = 1;
+    // The finest quantiser a frame may get, as an extension buffer.
+    let mut limits = CodingOption2 {
+        header: ExtBuffer {
+            id: fourcc(b"CDO2"),
+            size: size_of::<CodingOption2>() as u32,
+        },
+        before: [0; 20],
+        qp: [0; 6],
+        after: [0; 7],
+    };
+    let mut extensions = [(&raw mut limits).cast::<std::ffi::c_void>()];
+    if let Some(finest) = arg("--min-qp") {
+        limits.qp = [finest.parse()?, 0, finest.parse()?, 0, 0, 0];
+        param.ext_param = extensions.as_mut_ptr().cast();
+        param.num_ext_param = 1;
+    }
     let mut accepted = param;
     let queried = check("ENCODE_Query", unsafe {
         (vpl.query)(session, &mut param, &mut accepted)
     })?;
     let initialised = check("ENCODE_Init", unsafe { (vpl.init)(session, &mut accepted) })?;
     let mut in_use = accepted;
+    let finest = limits.qp;
+    limits.qp = [0; 6];
     check("ENCODE_GetVideoParam", unsafe {
         (vpl.get_param)(session, &mut in_use)
     })?;
@@ -279,7 +315,8 @@ fn main() -> Res<()> {
     // be measured as if it applied.
     let applied = format!(
         "Query {queried}, Init {initialised}; async depth {}, target usage {}, GOP {} / ref \
-         distance {}, rate control {}, {} kbps, low power {:#x}, {} reference frames, buffer {} KB",
+         distance {}, rate control {}, {} kbps, low power {:#x}, {} reference frames, buffer {} KB, finest quantiser asked \
+         for {finest:?}, in use {:?}",
         in_use.async_depth,
         in_use.mfx.target_usage,
         in_use.mfx.gop_pic_size,
@@ -289,7 +326,12 @@ fn main() -> Res<()> {
         in_use.mfx.low_power,
         in_use.mfx.num_ref_frame,
         in_use.mfx.buffer_size_kb as u32 * in_use.mfx.brc_multiplier.max(1) as u32,
+        limits.qp,
     );
+    // `--change BPS`: that bitrate from the middle of the run on, without a new sequence;
+    // `--keyframe-at N`: ask for one.
+    let mut change: Option<u32> = arg("--change").map(|v| v.parse().unwrap());
+    let keyframe_at: Option<u64> = arg("--keyframe-at").map(|v| v.parse().unwrap());
     let packet_bytes =
         (in_use.mfx.buffer_size_kb as usize * in_use.mfx.brc_multiplier.max(1) as usize * 1000)
             .max(4 << 20);
@@ -315,6 +357,7 @@ fn main() -> Res<()> {
                     .to_vec();
                     packets.lock().unwrap().push(Packet {
                         pts: pending.pts,
+                        key: s.frame_type & 0x80 != 0,
                         out_qpc,
                         bytes,
                     });
@@ -438,21 +481,42 @@ fn main() -> Res<()> {
             (*surface).data.time_stamp = pts;
         }
 
+        if let Some(to) = change.filter(|_| start.elapsed().as_secs_f64() > seconds / 2.0) {
+            change = None;
+            let mut option = ResetOption {
+                header: ExtBuffer {
+                    id: fourcc(b"ENRO"),
+                    size: size_of::<ResetOption>() as u32,
+                },
+                start_new_sequence: 0x20,
+                reserved: [0; 11],
+            };
+            let mut buffers = [(&raw mut option).cast::<std::ffi::c_void>()];
+            let mut new = in_use;
+            new.mfx.target_kbps = (to / 1000) as u16;
+            new.mfx.max_kbps = (to / 1000) as u16;
+            new.ext_param = buffers.as_mut_ptr().cast();
+            new.num_ext_param = 1;
+            let status = unsafe { (vpl.reset)(session, &mut new) };
+            println!("at frame {pts}: {to} bits a second, status {status}");
+        }
+        // SAFETY: numbers and null pointers.
+        let mut control: EncodeCtrl = unsafe { std::mem::zeroed() };
+        control.frame_type = 0x1 | 0x40 | 0x80;
+        let control: *mut EncodeCtrl = if keyframe_at == Some(pts) {
+            &mut control
+        } else {
+            std::ptr::null_mut()
+        };
+
         let mut bytes = vec![0u8; packet_bytes];
         let mut stream = Box::new(unsafe { std::mem::zeroed::<Bitstream>() });
         stream.data = bytes.as_mut_ptr();
         stream.max_length = packet_bytes as u32;
         let mut sync: Handle = std::ptr::null_mut();
         loop {
-            let status = unsafe {
-                (vpl.encode)(
-                    session,
-                    std::ptr::null_mut(),
-                    surface,
-                    &mut *stream,
-                    &mut sync,
-                )
-            };
+            let status =
+                unsafe { (vpl.encode)(session, control, surface, &mut *stream, &mut sync) };
             if status == WRN_DEVICE_BUSY {
                 std::thread::yield_now();
                 continue;
@@ -525,6 +589,8 @@ fn main() -> Res<()> {
             ),
         ),
     )?;
+    let keys: Vec<u64> = packets.iter().filter(|p| p.key).map(|p| p.pts).collect();
+    println!("keyframes: {keys:?}");
     println!(
         "oneVPL {codec} on {gpu}: {} frames, {} packets, {:.1} fps, {:.2} ms CPU a frame{}{}\n  {applied}",
         frames.len(),

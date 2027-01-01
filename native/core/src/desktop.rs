@@ -128,7 +128,7 @@ unsafe extern "system" fn display_state_received(
 /// Whether the display is asleep; `None` when Windows does not say. No call
 /// returns it, but subscribing delivers the current value at once, on another
 /// thread.
-fn display_off() -> Option<bool> {
+pub(crate) fn display_off() -> Option<bool> {
     // One at a time, so nobody reads the answer to somebody else's question.
     static ASKING: Mutex<()> = Mutex::new(());
     let _asking = ASKING.lock().ok()?;

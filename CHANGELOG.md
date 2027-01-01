@@ -10,6 +10,178 @@ each release can be traced back to the plan it implements.
 
 ## [Unreleased]
 
+Needs rapidshot-native 0.10.0, which is not released yet; with 0.9.0 everything else
+works as before.
+
+**Added**
+
+- `camera.track_changes()`: a change history for each part of a program that grabs on
+  demand. Both methods of a `ChangeTracker`, `grab_tiles()` and `grab_with_changes()`,
+  compare with the last image that tracker returned, so they can be mixed, and several
+  trackers do not take changes away from each other. They share one capture and one
+  private image. At 1080p on Intel graphics a whole image with its map took 1.58 ms
+  instead of 1.98, and tiles 0.82 instead of 0.70. The camera's own two methods work
+  as before; in 3.0 they will share one history.
+- `camera.grab_view()`: the captured image to look at, read-only and without a copy, for
+  programs that read some of its pixels. Only what changed is brought from the GPU. Reading
+  144 pixels at 1080p on an Intel GPU took 0.75 ms an image instead of 1.89 with a small
+  window changing, and 1.8 instead of 2.5 with a big one. An array that outlives its view,
+  a rebuild or the camera stays valid. Needs no native extension.
+- `MonitorGroup`: several displays, or a `Region` across them. `capture()` returns a
+  `FrameBundle` with the image of each, `skew_ms`, and which displays are missing and why;
+  `compose()` makes one array. Displays are not synchronised: after a change the others get
+  1 ms to follow, and the skew says whether all the images were ever on the screen
+  together. One that sleeps or is unplugged does not hold up the others. For NumPy; needs
+  no native extension. Tried live on two displays of one Intel GPU without scaling or
+  rotation.
+- One base for every error, `rapidshot.RapidshotError`, and four groups below it that say
+  what to do: `TryAgainError`, `SourceGoneError`, `UnavailableError` and `MisuseError`.
+  What the native extension raises has the same base now. An `except` written for 2.12
+  still catches what it did: for example `BufferReleasedError`, `PoolExhaustedError` and
+  `EncoderUnavailable` are still `RuntimeError`s too. Three things differ.
+  `except RapidshotError` now also catches the `RapidShot…Error`s of
+  `rapidshot.util.errors` and the three just named. `create()` raises the error itself,
+  such as `RapidShotSourceClosedError`, where it raised a plain `RapidshotError` with its
+  text. And a wrong argument to `create()`, such as an empty region, raises
+  `ConfigurationError`, which is a `RapidshotError` as before.
+- `set_process_dpi_aware(False)` stops RapidShot from making your whole program per-monitor
+  DPI aware, which it does when it first looks at the displays and which changes the
+  program's own windows on a scaled display. RapidShot's positions stay in real pixels.
+  `True` asks for the change. Without the call nothing is different, except that it is now
+  logged at the INFO level. `diagnose()` shows the program's DPI awareness.
+- `create(output_memory="gpu")`, or `"cpu"`: where `grab()` puts the pixels, without naming a
+  vendor. It does what `nvidia_gpu=True` does, which still works, but raises an
+  `UnavailableError` where CuPy or an NVIDIA GPU is missing, instead of delivering NumPy
+  arrays. `camera.output_memory` tells where the pixels are.
+- `output_info()` shows the position of each display and its `Monitor(n)`, so that
+  `source=` can replace any `device_idx` and `output_idx`.
+- `create(raise_on_failure=True)`: when there will never be another image, `grab()` and every
+  other call for one raise, instead of returning `None` as if nothing were new. That is a
+  `SourceGoneError` once the window was closed, a recording is over or capture has failed
+  for good, and a `MisuseError` once the camera was released. 3.0 always does so. Without
+  the option the first such call now gives a `FutureWarning`, once for each camera.
+- `camera.record("bug.rsrec")` and `create(source=Recording("bug.rsrec"))`: record what a
+  camera captures, without loss, and play it back as a camera, on this PC or another, to
+  repeat a bug or to test without a screen. Errors, rotations and changes of size happen
+  again too. `Recording.images()` reads the pixels without a GPU. **The file contains what
+  was on the screen**, and is not encrypted; `region=` saves only a part. Needs no native
+  extension. So far played back only on the PC that recorded it.
+- `create(cursor=True)`: the mouse pointer in every image, on both backends. With Desktop
+  Duplication it is drawn on the GPU before anything reads the frame, and a pointer that
+  moves over a still screen gives new images, at most one for each refresh of the display.
+  All three kinds of pointer match what Windows draws. Tried live on SDR displays without
+  rotation; HDR and rotation only in tests with made-up images.
+- `create(source=Window(...), client_area=True)`: a window without its title bar, menu and
+  frame. Tried at 100% display scaling only so far.
+- `create(backend="wgc", border=True)`: Windows' border around what is captured.
+- `Encoder(timeout=...)`, also through `bus.encode()`: how long one frame may take. A
+  frame that takes longer raises `EncoderTimeout`, has no packet, and the next is a
+  keyframe. Until now an NVIDIA GPU could block for ever and an Intel GPU for 10 s.
+  `bus.encode()` raises nothing: it sends a newer picture, or the same one again.
+- `Encoder(quantiser=...)`, also through `bus.encode()`: how coarse each picture is (1 to
+  51), instead of a bitrate. `encoder.quantiser` changes it for any picture, without a
+  keyframe. On a simulated 1 Mbit/s link and an Intel GPU, with a program that picks each
+  picture's quantiser, a new page is at about 40 dB when it arrives after 353 ms; with a bitrate
+  it arrives after 176 ms at 32 dB and reaches 40 dB after about a second.
+- `Encoder("av1")`, also through `bus.encode()`: AV1 on Intel GPUs that encode it. On the
+  one tested (Core Ultra 5 235) at 2 Mbit/s it is 3 dB finer than H.264 for scrolling text and
+  5 for video, at 8 ms a frame at 1080p. A new page is coarser than in H.264. On any other GPU,
+  NVIDIA's included, it raises `EncoderUnavailable`.
+- `Encoder(finest_quantiser=...)`: no bytes for a finer picture than that. On Intel GPUs
+  through oneVPL only.
+- `Encoder(preset=...)`: `"fast"`, `"balanced"` or `"quality"`. On an Intel GPU `"quality"`
+  took 1.7 ms more a frame at 1080p, for up to 14% fewer bytes and up to 1 dB more.
+- `Encoder(buffer=...)`: how many seconds the packets may run ahead of the bitrate. At
+  3 Mbit/s on an Intel GPU, half a second instead of its own two brought scrolling text from
+  493 to 153 ms behind, and cost 3 dB. The defaults have not changed.
+- `Encoder` works where oneVPL and NVENC are missing, as on Intel GPUs before the 11th
+  generation Core and AMD's: through the encoder the GPU's driver gives to Windows, and last
+  Microsoft's own on the CPU (H.264 only). Tried on one newer Intel PC; no AMD GPU and no
+  older Intel GPU has run it. While the first of them is open, the whole program has a 1 ms
+  Windows timer. `RAPIDSHOT_ENCODER` = `maker`, `windows` or `software` allows only one kind.
+- `grab(now=True)` and `grab_frame(now=True)`: the screen as it is, changed or not, where a
+  normal grab returns `None` for as long as nothing moves. They raise rather than return
+  `None` or an old picture. About 25 ms at 1080p.
+- `Encoder` works without Direct3D 12, through the GPU's video processor.
+- `PictureCheck`: whether a frame shows anything new, before it is converted or encoded.
+  Exact, on the GPU, also for a part of the frame; 0.5 ms for an unchanged 1080p picture on
+  an Intel GPU. While a window hidden from capture repainted, Windows delivered 41 frames
+  in 2.5 s, and only the first was a change. Not for frames of a `SharedFrameBus`.
+- `Encoder.chosen`: which encoder was opened, its settings as the driver took them, and
+  why a better one was not used.
+
+**Deprecated**
+
+Each of these gives a warning at the line that uses it, with what to write instead. The
+README lists them under "Preparing for 3.0".
+
+- Removed in 3.0 (`DeprecationWarning`): `device_idx`, `output_idx`, `nvidia_gpu` and
+  `prefer_integrated` of `create()`, also given by position; `native.GpuPreprocessor` and
+  `native.GpuPreprocessor12`.
+- Different in 3.0 (`FutureWarning`): `grab_tiles()` and `grab_with_changes()` of one camera
+  will share a history; RapidShot will not make your program DPI aware, said only where a
+  display is scaled; `create()` will take the primary display on any graphics adapter, said
+  only where that is another one; and the calls that return `None` after a permanent failure.
+- `rapidshot.dxcam_compat` gives none of them for DXcam's own options.
+
+**Fixed**
+
+- `start(video_mode=True)` did not repeat frames for a program that read them, so a video
+  played too fast wherever the screen had stood still. A repeat was copied from the newest
+  frame in the queue, and reading took that away. In the default setup it failed without a
+  reader too: `RGB`, `BGR` and `GRAY` with a logged error, and `RGBA` until it ran out of
+  buffers. The stream now keeps its own copy to repeat, one image more of memory.
+- `target_fps` was rounded to whole milliseconds: 60 gave 62.5 looks at the screen a second,
+  144 gave 166.7, and above 1000 the stream stopped. The rate is now exact and may be a
+  fraction, and with `video_mode` it also holds above 100 on a still screen. Four seconds
+  recorded at 30, 60 and 144 gave files that long, to within two frames.
+- A stream started on a still screen after a `grab()`, or for a second time, delivered
+  nothing until something changed. It now starts with what is on the screen.
+- `BGRA` with `pool_output=False` kept only one frame waiting, whatever `max_buffer_len`.
+- Two examples read video frames with `get_latest_frame()`, which mixes up their order when
+  the writer falls behind.
+- In a program that had chosen another DPI awareness first, RapidShot took the scaled size
+  of a display for the real one: 1707x1067 for 2560x1600 at 150 %. It now reads the real
+  one. Not yet checked on a display with scaling.
+- `create()` no longer returns a camera whose capture has failed for good: it releases that
+  one and makes a new one.
+- A released camera stays released. `shot()` or `start()` on one could open the display
+  again, and keep it from the next camera.
+
+**Changed, for Rust callers of `rapidshot-core`**
+
+- `Encoder::encode()` returns an `Output`: a packet, "not yet" or "timed out", within
+  `Settings::wait`. A packet carries the number of its picture.
+- `Settings` is made with `Settings::new()`, and `bitrate` became
+  `rate: Rate::Bitrate(...)` or `Rate::Quantiser(...)`, the latter with
+  `Encoder::set_quantiser()`. `preset` and `buffer` are fields of it. `Encoder` is a type
+  of its own instead of one case for each GPU maker, and `chosen()` tells which it is.
+- `Codec`, `Settings`, `Rate`, `Error`, `Packet` and `Output` can grow without breaking
+  callers again (`#[non_exhaustive]`).
+- New: `Codec::Av1` and `Settings::finest`.
+- New: `picture_check::PictureCheck`, which needs no Direct3D 12.
+- New: `pointer_overlay::PointerOverlay`, which draws the pointer into a copy of the image,
+  and `wgc::WgcSession::with_options()` with `client_area`, and `wgc::client_area()`.
+- New: `screen::pixels()`, `texture()` and `update()`, the screen as it is now, from the
+  calling thread's desktop.
+- `VideoProcessorNv12::process()` waits for what was drawn into its input. It could overtake
+  an upload, and the first picture was black. It also refuses a texture of another size,
+  format or device.
+- `Encoder::new()` goes on to Windows' own encoders (`Kind::Windows`, `Kind::Software`)
+  where it used to return `Error::Unsupported`. `Settings::only` allows one kind.
+- An NVIDIA encoder runs on a thread of its own, since its driver cannot be told to stop
+  waiting.
+- `VideoProcessorNv12`, the conversion that needs no Direct3D 12, turns a rotated display's
+  picture upright (`process_turned()`), and `Encoder` can read its output. Both are up to the
+  driver: `can_turn()` and `shareable()` tell. A crop outside the picture is refused now.
+
+**Fixed, for Rust callers of `rapidshot-core`**
+
+- `VideoProcessorNv12::wait()` returned before the picture was finished. Now that another
+  device can read the output, it would mostly have got the picture before: 1,705 of 1,800
+  times on an Intel GPU, and none with the fix. The wait is as long as the conversion: about
+  3 ms at 1080p and 9 ms at 4K. Reading on the same device was not affected in our tests.
+
 ## [2.12.0] - 2026-12-30: Capture once, on the GPU, with rapidshot-native 0.9.0
 
 One capture can now feed a detector, a video encoder and more at the same time, and

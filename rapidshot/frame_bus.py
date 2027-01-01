@@ -49,12 +49,15 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from rapidshot import native
 from rapidshot._libs.d3d11 import ID3D11Texture2D
-from rapidshot.encoder import EncodedPacket, Encoder, EncoderUnavailable
+from rapidshot.encoder import EncodedPacket, Encoder, EncoderTimeout, EncoderUnavailable
 from rapidshot.frame import Frame
 from rapidshot.memory_pool import PoolExhaustedError
 from rapidshot.tensor_stream import _Converting
 from rapidshot.tile_stream import WAIT_S
-from rapidshot.util.errors import RapidShotDeviceError
+from rapidshot.util.failure import reported_here
+from rapidshot.util.errors import (
+    NativeExtensionError, OperationFailedError, RapidShotDeviceError, StateError, StreamEndedError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -306,6 +309,7 @@ class PacketReader:
     def __init__(self, reader: FrameReader, encoder: Encoder):
         self._reader, self._encoder = reader, encoder
         self._repeated = 0
+        self._late = False      # the last picture timed out, and nobody has seen it
 
     def latest(self, timeout: Optional[float] = 0) -> Optional[EncodedPacket]:
         """The newest frame this reader has not had, encoded.
@@ -313,7 +317,8 @@ class PacketReader:
         Waits up to ``timeout`` seconds for one, None for as long as it takes.
         Returns None if there was none, or the bus was closed. When a keyframe was
         requested and the screen has not changed, that is the last picture again,
-        with the same timestamp.
+        with the same timestamp. So is a picture that took longer than the encoder's
+        ``timeout=``, unless there is a newer one.
 
         Raises:
             EncoderUnavailable: This GPU, driver or size cannot do it.
@@ -323,20 +328,24 @@ class PacketReader:
         while True:
             left = None if deadline is None else max(0.0, deadline - time.monotonic())
             try:
-                frame = self._reader.latest(left)
+                frame = self._reader.latest(0 if self._late else left)
                 if frame is not None:
+                    self._late = False
                     return self._encoder.encode(frame, release=True)
                 if self._reader.closed:
                     self._encoder.close()       # NVIDIA limits how many there may be
                     return None
                 unchanged, self._reader._unchanged = self._reader._unchanged, False
-                if unchanged and self._encoder._wants_keyframe.is_set():
+                late, self._late = self._late, False
+                if late or unchanged and self._encoder._wants_keyframe.is_set():
                     packet = self._encoder.encode_again()
                     if packet is not None:
                         self._repeated += 1
                         return packet
             except EncoderUnavailable:
                 raise
+            except EncoderTimeout:
+                self._late = True               # a newer picture, or else this one again
             except RapidShotDeviceError:
                 self._let_go()
             except RuntimeError:
@@ -361,13 +370,23 @@ class PacketReader:
             bus._changed.notify_all()
 
     @property
-    def bitrate(self) -> int:
+    def bitrate(self) -> Optional[int]:
         """The most bits a second. Can be set at any time, from any thread."""
         return self._encoder.bitrate
 
     @bitrate.setter
     def bitrate(self, value: int) -> None:
         self._encoder.bitrate = value
+
+    @property
+    def quantiser(self) -> Optional[int]:
+        """How coarse the pictures are, if made with ``quantiser=``. Can be set at any
+        time, from any thread, for the next picture on."""
+        return self._encoder.quantiser
+
+    @quantiser.setter
+    def quantiser(self, value: int) -> None:
+        self._encoder.quantiser = value
 
     @property
     def encoder(self) -> Encoder:
@@ -397,8 +416,8 @@ class PacketReader:
 
     @property
     def stats(self) -> Dict[str, int]:
-        """As of :attr:`FrameReader.stats`, and ``frames_repeated``: encoded again for
-        a keyframe on a still screen."""
+        """As of :attr:`FrameReader.stats`, and ``frames_repeated``: encoded again on
+        a still screen, for a keyframe or because the first try took too long."""
         return {**self._reader.stats, "frames_repeated": self._repeated}
 
     def close(self) -> None:
@@ -435,7 +454,7 @@ class SharedFrameBus:
         native.require()
         installed = native.extension_version()
         if installed is not None and native._version_tuple(installed) < native._version_tuple(_NATIVE_SINCE):
-            raise RuntimeError(
+            raise NativeExtensionError(
                 f"The shared frame bus requires rapidshot-native >= {_NATIVE_SINCE}; the installed "
                 f"extension is {installed}. Upgrade it, or rebuild it if you build it yourself.")
         self._ring_type = native.require_feature("FrameRing")
@@ -464,7 +483,8 @@ class SharedFrameBus:
     def _pump(self) -> bool:
         """Capture once and publish what changed. True if there was a new frame.
         What the bus's thread does in a loop."""
-        frame = self._camera.grab_frame()
+        with reported_here():
+            frame = self._camera.grab_frame()
         if self._ring is not None and self._ring.lost:
             self._lose_device()
         if frame is None:
@@ -525,7 +545,7 @@ class SharedFrameBus:
                 return
             sequence = self._ring.publish(address)
             if sequence is None:        # frames() has ruled this out
-                raise RuntimeError("the frame bus found no free texture")
+                raise OperationFailedError("the frame bus found no free texture")
             self._generation, self._confirmed = frame.generation, time.monotonic()
             self._newest = {
                 "sequence": sequence, "cursor": frame._cursor,
@@ -552,7 +572,7 @@ class SharedFrameBus:
     def _start(self) -> "SharedFrameBus":
         """Capture on a thread of its own until :meth:`close`."""
         if self._thread is not None or self._closed:
-            raise RuntimeError("this frame bus was started or closed before")
+            raise StateError("this frame bus was started or closed before")
         self._thread = Thread(target=self._run, name="rapidshot-frame-bus", daemon=True)
         self._thread.start()
         return self
@@ -570,7 +590,7 @@ class SharedFrameBus:
                 if self._pump():
                     continue
                 if camera._capture_permanently_failed:
-                    raise RuntimeError(f"capture has permanently failed: {camera._last_capture_error_message}")
+                    raise StreamEndedError(f"capture has permanently failed: {camera._last_capture_error_message}")
                 if (self._newest is None and started >= self._ask_again
                         and not (camera._needs_reinit or camera._gap_suspended)):
                     # Windows delivers each change once. An earlier grab() had the
@@ -611,7 +631,7 @@ class SharedFrameBus:
         max_age_ms = _limit("max_age_ms", max_age_ms, "milliseconds")
         with self._changed:
             if self._closed:
-                raise RuntimeError("this frame bus is closed")
+                raise StateError("this frame bus is closed")
             reserved = sum(consumer._max_in_use for consumer in self._consumers)
             if reserved + max_in_use + 1 > self._slots:
                 raise ValueError(
@@ -648,7 +668,7 @@ class SharedFrameBus:
         reader = self.frames(max_rate=max_rate, max_age_ms=max_age_ms)
         return TensorReader(reader, size, regions=regions, sync=sync, options=options)
 
-    def encode(self, codec: str = "h264", *, bitrate: int = 8_000_000, max_rate: Optional[float] = None,
+    def encode(self, codec: str = "h264", *, bitrate: Optional[int] = None, max_rate: Optional[float] = None,
                fps: Optional[float] = None, max_age_ms: Optional[float] = None, **options: Any) -> PacketReader:
         """A reader of video packets, encoded on the GPU. ::
 
@@ -660,8 +680,8 @@ class SharedFrameBus:
             codec, bitrate: As for :class:`~rapidshot.Encoder`.
             max_rate, max_age_ms: As for :meth:`frames`.
             fps: What the bitrate is spread over: ``max_rate`` unless given, or 60.
-            **options: As for :class:`~rapidshot.Encoder`: ``keyframe_interval``,
-                ``size``, ``crop``, ``fit``, and so on.
+            **options: As for :class:`~rapidshot.Encoder`: ``quantiser``,
+                ``keyframe_interval``, ``timeout``, ``size``, ``crop``, ``fit``, and so on.
 
         Raises:
             ValueError, RuntimeError: As for :meth:`frames`.
@@ -687,9 +707,9 @@ class SharedFrameBus:
         with self._changed:
             while True:
                 if self._error is not None:
-                    raise RuntimeError("the frame bus stopped") from self._error
+                    raise StreamEndedError("the frame bus stopped") from self._error
                 if consumer._closed:
-                    raise RuntimeError("this reader is closed")
+                    raise StateError("this reader is closed")
                 if self._closed:
                     return None
                 if consumer._losses != self._losses:

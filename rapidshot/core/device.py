@@ -5,6 +5,7 @@ from typing import List, Optional
 import comtypes  # type: ignore[import-untyped]
 from rapidshot._libs.d3d11 import *
 from rapidshot._libs.dxgi import *
+from rapidshot.util.errors import OperationFailedError
 
 # Configure logging
 logger = logging.getLogger("rapidshot.core.device")
@@ -108,14 +109,14 @@ class Device:
                         result, None,
                         f"D3D11CreateDevice failed with code {result & 0xFFFFFFFF:#010x}")
                 if not device_ptr.value or not context_ptr.value:
-                    raise RuntimeError("D3D11CreateDevice succeeded but returned no device")
+                    raise OperationFailedError("D3D11CreateDevice succeeded but returned no device")
 
                 self.device = ctypes.cast(device_ptr, ctypes.POINTER(ID3D11Device))
                 self.context = ctypes.cast(context_ptr, ctypes.POINTER(ID3D11DeviceContext))
                 im_context_ptr = ctypes.POINTER(ID3D11DeviceContext)()
                 self.device.GetImmediateContext(ctypes.byref(im_context_ptr))
                 if not bool(im_context_ptr):
-                    raise RuntimeError("Failed to get immediate context")
+                    raise OperationFailedError("Failed to get immediate context")
                 self.im_context = im_context_ptr
                 self.feature_level = feature_level.value
                 logger.info(
@@ -130,7 +131,7 @@ class Device:
             f"Failed to create a D3D11 device on {self.desc.Description}. "
             f"Last error: {last_error}")
         logger.error(error_msg)
-        raise RuntimeError(error_msg)
+        raise OperationFailedError(error_msg)
 
     def feature_level_to_str(self, feature_level):
         """Convert feature level to string representation"""

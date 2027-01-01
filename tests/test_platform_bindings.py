@@ -83,7 +83,7 @@ def test_a_real_timer_round_trips():
     handle = timer_module.create_high_resolution_timer()
     assert handle, "no handle returned"
     try:
-        timer_module.set_periodic_timer(handle, 5)
+        timer_module.set_timer(handle, 0.005)
         assert timer_module.wait_for_timer(handle, 1000) == 0  # WAIT_OBJECT_0
         timer_module.cancel_timer(handle)
     finally:

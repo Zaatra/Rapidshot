@@ -26,6 +26,10 @@ mod py_duplicator;
 mod py_encoder;
 mod py_frame_ring;
 mod py_kernels;
+mod py_picture_check;
+mod py_pointer_overlay;
+mod py_screen;
+mod py_video_processor;
 
 // The implementation lives in `rapidshot-core`; this crate is the binding.
 use rapidshot_core::{converter12, cross_adapter, preprocess, preprocess12, wgc};
@@ -2113,13 +2117,14 @@ impl WgcSession {
     ///
     /// `cursor` draws the pointer into the image; off by default, to match
     /// Desktop Duplication, whose image never contains it. `border` asks for
-    /// the yellow capture border. `min_update_interval_us` is the shortest
+    /// the yellow capture border. `client_area` leaves out a window's title bar,
+    /// menu and frame. `min_update_interval_us` is the shortest
     /// gap WGC leaves between frames: its default (16 ms on Windows 11 build
     /// 26300) holds a 165 Hz display to 55 fps.
     #[new]
     #[pyo3(signature = (
         device_ptr, *, monitor=0, window=0, pixel_format="bgra", buffers=wgc::DEFAULT_BUFFERS,
-        cursor=false, border=false, min_update_interval_us=1000
+        cursor=false, border=false, client_area=false, min_update_interval_us=1000
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -2130,6 +2135,7 @@ impl WgcSession {
         buffers: i32,
         cursor: bool,
         border: bool,
+        client_area: bool,
         min_update_interval_us: i64,
     ) -> PyResult<Self> {
         let target = wgc_target(monitor, window)?;
@@ -2145,16 +2151,15 @@ impl WgcSession {
         let device = unsafe { ID3D11Device::from_raw_borrowed(&raw) }.ok_or_else(|| {
             PyRuntimeError::new_err("could not interpret the pointer as an ID3D11Device")
         })?;
-        let inner = wgc::WgcSession::new(
-            device,
-            target,
-            format,
+        let options = wgc::Options {
             buffers,
             cursor,
             border,
-            min_update_interval_us.saturating_mul(10),
-        )
-        .map_err(|e| PyRuntimeError::new_err(format!("WGC session setup failed: {e}")))?;
+            client_area,
+            min_update_interval_100ns: min_update_interval_us.saturating_mul(10),
+        };
+        let inner = wgc::WgcSession::with_options(device, target, format, options)
+            .map_err(|e| PyRuntimeError::new_err(format!("WGC session setup failed: {e}")))?;
         Ok(Self {
             inner: Mutex::new(inner),
         })
@@ -2261,6 +2266,14 @@ fn wgc_release_items() -> usize {
     wgc::release_items()
 }
 
+/// `(left, top, width, height)` on the desktop, in physical pixels, of the part of a
+/// window that `client_area=True` captures; None while it has none, as when minimised.
+#[pyfunction]
+fn window_client_area(window: isize) -> Option<(i32, i32, u32, u32)> {
+    let area = wgc::client_area(window)?;
+    Some((area.left, area.top, area.width, area.height))
+}
+
 /// Whether Windows.Graphics.Capture is available on this system.
 #[pyfunction]
 fn wgc_is_supported() -> bool {
@@ -2313,7 +2326,8 @@ impl TestTexture {
         unkeyed: bool,
     ) -> PyResult<Self> {
         use windows::Win32::Graphics::Direct3D11::{
-            D3D11_BIND_SHADER_RESOURCE, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
+            D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_TEXTURE2D_DESC,
+            D3D11_USAGE_DEFAULT,
         };
         use windows::Win32::Graphics::Dxgi::Common::{
             DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
@@ -2342,7 +2356,8 @@ impl TestTexture {
                 Quality: 0,
             },
             Usage: D3D11_USAGE_DEFAULT,
-            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            // As a captured surface has. A video processor takes no other.
+            BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
             CPUAccessFlags: 0,
             MiscFlags: if shared {
                 // SHARED_NTHANDLE, optionally with SHARED_KEYEDMUTEX or SHARED
@@ -2427,6 +2442,7 @@ fn _rapidshot_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_kernels::bgra_swizzle_into, m)?)?;
     m.add_function(wrap_pyfunction!(build_info, m)?)?;
     m.add_function(wrap_pyfunction!(wgc_is_supported, m)?)?;
+    m.add_function(wrap_pyfunction!(window_client_area, m)?)?;
     m.add_function(wrap_pyfunction!(wgc_item_size, m)?)?;
     m.add_function(wrap_pyfunction!(wgc_release_items, m)?)?;
     m.add_class::<GpuPreprocessor>()?;
@@ -2436,6 +2452,12 @@ fn _rapidshot_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<TestTexture>()?;
     m.add_class::<CrossAdapterTransfer>()?;
     m.add_class::<WgcSession>()?;
+    m.add_class::<py_picture_check::PictureCheck>()?;
+    m.add_class::<py_pointer_overlay::PointerOverlay>()?;
+    m.add_class::<py_screen::ScreenTexture>()?;
+    m.add_class::<py_video_processor::VideoProcessor>()?;
+    m.add_function(wrap_pyfunction!(py_screen::display_area, m)?)?;
+    m.add_function(wrap_pyfunction!(py_screen::screen_pixels, m)?)?;
     py_duplicator::register(m)?;
     py_frame_ring::register(m)?;
     py_encoder::register(m)?;

@@ -16,8 +16,10 @@ for the same function.
 """
 
 import ctypes
+import math
 from ctypes import wintypes
 from ctypes.wintypes import LARGE_INTEGER
+from typing import Callable, Optional
 
 
 INFINITE = 0xFFFFFFFF
@@ -66,11 +68,13 @@ def create_high_resolution_timer():
     return handle
 
 
-def set_periodic_timer(handle, period: int):
+def set_timer(handle, seconds: float):
+    """Have the timer signal once, ``seconds`` from now."""
     res = __kernel32.SetWaitableTimer(
         handle,
-        ctypes.byref(LARGE_INTEGER(0)),
-        period,
+        # Negative is relative, in units of 100 ns. Zero signals at once.
+        ctypes.byref(LARGE_INTEGER(-max(0, round(seconds * 1e7)))),
+        0,
         None,
         None,
         0,
@@ -78,6 +82,43 @@ def set_periodic_timer(handle, period: int):
     if res == 0:
         raise ctypes.WinError(ctypes.get_last_error())
     return True
+
+
+class Pacer:
+    """When each tick of a frame rate is due.
+
+    Tick ``n`` is due ``n / fps`` after the first, whatever the ticks before it did. A
+    period in whole milliseconds, as this used to be, ran 62.5 times a second for 60 and
+    166.7 for 144, and a rate above 1000 stopped after one tick.
+
+    Args:
+        fps: Ticks a second, which need not be a whole number.
+        clock: Returns seconds.
+        catch_up_s: Ticks late by no more than this are all made up for, without a wait
+            between them. Otherwise those missed are left out, and the next is on time.
+    """
+
+    def __init__(self, fps: float, clock: Callable[[], float], catch_up_s: float = 0.0):
+        self._fps, self._clock, self._catch_up_s = float(fps), clock, catch_up_s
+        self._start: Optional[float] = None
+        self._tick = 0
+
+    def next(self) -> float:
+        """Go on to the next tick, and return when it is due on the clock."""
+        now = self._clock()
+        if self._start is None:
+            self._start = now
+            return now
+        self._tick += 1
+        due = self._start + self._tick / self._fps
+        if now - due > self._catch_up_s:
+            self._tick = max(self._tick, math.floor((now - self._start) * self._fps))
+            due = self._start + self._tick / self._fps
+        return due
+
+    def undo(self) -> None:
+        """Nothing was done in this tick: :meth:`next` returns it again."""
+        self._tick -= 1
 
 
 wait_for_timer = __kernel32.WaitForSingleObject

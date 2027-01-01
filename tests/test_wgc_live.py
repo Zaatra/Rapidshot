@@ -194,6 +194,28 @@ def test_a_closed_window_ends_capture(painted_window, tk_root):
         camera.release()
 
 
+@pytest.mark.parametrize("streamed", [False, True])
+def test_a_closed_window_raises_if_asked_to(painted_window, tk_root, streamed):
+    window, hwnd = painted_window
+    camera = rapidshot.create(source=Window(hwnd), raise_on_failure=True)
+    try:
+        if streamed:
+            camera.start()
+            get = camera.get_latest_frame
+        else:
+            get = camera.grab
+        deadline = time.monotonic() + 5
+        while get() is None and time.monotonic() < deadline:
+            tk_root.update()
+        window.destroy()
+        tk_root.update()
+        with pytest.raises(rapidshot.SourceGoneError, match="closed|no longer exists"):
+            while time.monotonic() < deadline + 5:
+                get()
+    finally:
+        camera.release()
+
+
 def test_a_minimised_window_blocks_instead_of_spinning(painted_window, tk_root):
     """No frames arrive while minimised; each grab waits its timeout rather
     than returning at once and spinning a capture loop."""

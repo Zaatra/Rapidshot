@@ -96,7 +96,7 @@ class InstantReplayRecorder:
 
         try:
             while not self.stop_event.is_set():
-                frame_data = self.screencapture.get_latest_frame()
+                frame_data = self.screencapture.get_next_frame()
                 if frame_data is None:
                     continue
                 try:

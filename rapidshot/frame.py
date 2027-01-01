@@ -39,7 +39,7 @@ from threading import RLock
 from typing import Any, List, Optional, Tuple
 
 from rapidshot.identity import FrameId
-from rapidshot.util.errors import RapidShotError
+from rapidshot.util.errors import MisuseError, RapidShotError
 
 logger = logging.getLogger(__name__)
 
@@ -69,7 +69,7 @@ def _qpc_now() -> int:
     return value.value
 
 
-class FrameReleasedError(RapidShotError):
+class FrameReleasedError(RapidShotError, MisuseError):
     """
     Raised when a Frame's GPU resources are touched after release.
 
@@ -78,7 +78,7 @@ class FrameReleasedError(RapidShotError):
     """
 
 
-class FrameQuarantinedError(RapidShotError):
+class FrameQuarantinedError(RapidShotError, MisuseError):
     """Raised when releasing a frame could invalidate untracked GPU work."""
 
 
@@ -93,8 +93,7 @@ class CursorInfo:
     of three encodings named by :attr:`shape_type` -- monochrome (a 1-bit AND
     mask stacked above a 1-bit XOR mask, so its height is twice the cursor's),
     colour (BGRA), or masked colour. Compositing correctly means handling all
-    three, which is why this exposes the buffer and does not attempt to blend
-    it for you.
+    three; ``create(cursor=True)`` does that for you.
     """
 
     __slots__ = ("visible", "position", "hotspot", "shape", "shape_type",

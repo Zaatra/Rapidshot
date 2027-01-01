@@ -33,7 +33,7 @@ from rapidshot.core.backend import CaptureBackend
 from rapidshot.core.duplicator import Duplicator
 from rapidshot.core.native_duplicator import NativeDuplicator
 from rapidshot.util.errors import (
-    RapidShotConfigError,
+    CaptureRefusedError,
     RapidShotDeviceError,
     RapidShotDXGIError,
     RapidShotProtectedContentError,
@@ -283,7 +283,7 @@ def test_the_legacy_switch_is_honoured(target, monkeypatch):
         ("reinit", DXGI_ERROR_ACCESS_LOST, RapidShotReinitError),
         ("device", DXGI_ERROR_DEVICE_REMOVED, RapidShotDeviceError),
         ("protected_content", E_ACCESSDENIED, RapidShotProtectedContentError),
-        ("config", DXGI_ERROR_UNSUPPORTED, RapidShotConfigError),
+        ("config", DXGI_ERROR_UNSUPPORTED, CaptureRefusedError),
         ("dxgi", -1, RapidShotDXGIError),
     ],
 )

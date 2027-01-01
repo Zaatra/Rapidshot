@@ -47,7 +47,7 @@ def _camera(policy="drop_oldest", max_buffer_len=8, max_age_ms=None, pool_size=8
     cam._capture_lock = threading.Lock()
     cam._frame_available_event = threading.Event()
     cam._stop_capture_event = threading.Event()
-    cam._last_dup_source = None
+    cam._newest_queued = cam._repeat = None
     cam.max_buffer_len = max_buffer_len
     cam.nvidia_gpu = False
     cam.memory_pool = NumpyMemoryPool(SHAPE, np.uint8, pool_size)
@@ -550,6 +550,7 @@ def test_capture_drops_count_merged_updates_but_not_before_the_first_frame(clock
 
 def test_video_mode_repeats_carry_their_source_time_and_are_counted(clock):
     cam = _camera()
+    cam._pool_output = False
     # One idle tick, plus the idle tick that stops the script: two repeats.
     _produce(cam, [(1, 9_980, 1), None], video_mode=True)
     clock["qpc"] = 10_000

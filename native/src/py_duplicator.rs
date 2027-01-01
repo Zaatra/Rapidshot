@@ -245,6 +245,11 @@ impl DesktopDuplicator {
     }
 
     #[getter]
+    fn last_mouse_update_time(&self) -> PyResult<i64> {
+        Ok(self.lock()?.0.last_mouse_update_time)
+    }
+
+    #[getter]
     fn used_duplicate_output1(&self) -> PyResult<bool> {
         Ok(self.lock()?.0.used_duplicate_output1)
     }

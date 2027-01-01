@@ -3,6 +3,7 @@ import itertools
 import logging
 import os
 import comtypes  # type: ignore[import-untyped]
+from rapidshot.util.dpi import PER_MONITOR, PerMonitorDpiForThisThread, awareness_name, thread_awareness
 from rapidshot.util.logging import get_logger
 from time import sleep
 from dataclasses import dataclass, field, InitVar
@@ -45,6 +46,8 @@ from rapidshot.util.errors import (
     RapidShotReinitError,
     RapidShotDeviceError,
     RapidShotConfigError,
+    CaptureRefusedError,
+    DesktopAwayError,
     RapidShotProtectedContentError,
     RapidShotTimeoutError # Though timeout is handled locally, good to have if needed
 )
@@ -130,6 +133,13 @@ def _protected_refusal(hresult) -> str:
             "is on screen. Close or move the protected player window and retry.")
 
 
+def _config_error(message: str, hresult=None) -> RapidShotConfigError:
+    """A desktop that is locked or asleep comes back. An adapter that does not duplicate this
+    display, and a service or a thread on another desktop, never will."""
+    away = hresult == E_ACCESSDENIED and "is attached to desktop" not in message
+    return (DesktopAwayError if away else CaptureRefusedError)(message, hresult=hresult)
+
+
 def _desktop_refusal(hresult, detail: str = "") -> Optional[RapidShotError]:
     """Return a desktop-specific error if that is what a refusal really means.
 
@@ -156,7 +166,7 @@ def _desktop_refusal(hresult, detail: str = "") -> Optional[RapidShotError]:
     if state.blocked_reason is None:
         return None
     prefix = f"{detail} — " if detail else ""
-    return RapidShotConfigError(
+    return _config_error(
         f"{prefix}Desktop duplication was denied: {state.blocked_reason}",
         hresult=hresult,
     )
@@ -166,83 +176,12 @@ def _desktop_refusal(hresult, detail: str = "") -> Optional[RapidShotError]:
 # is not per-monitor DPI aware. Measured 2026-11-11 on an Intel UHD (7d67) PC:
 # an unaware or system-aware process was refused every time, per-monitor v1
 # and v2 accepted, and so did a thread-only v2 context in an otherwise unaware
-# process. `core/output.py` asks for per-monitor awareness process-wide, but a
+# process. `util/dpi.py` may ask for per-monitor awareness process-wide, but a
 # host that fixed a different awareness first (its manifest, or an earlier
 # call) keeps it, and every such process silently got the legacy path with no
 # 10-bit or HDR formats. So the call is made with the calling thread raised,
-# and the thread's own setting is put back after, exactly as rapidshot-core
-# does it. Context handles are the documented negative pseudo-handles.
-_DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE = -3
-_DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
-_DPI_AWARENESS_PER_MONITOR = 2
-_DPI_AWARENESS_NAMES = {
-    0: "DPI unaware",
-    1: "system DPI aware",
-    2: "per-monitor DPI aware",
-}
-_thread_dpi_api = None
-
-
-def _thread_dpi():
-    """user32's thread DPI calls on a private handle, or None where Windows
-    predates them (10 1607)."""
-    global _thread_dpi_api
-    if _thread_dpi_api is None:
-        try:
-            user32 = ctypes.WinDLL("user32")  # private handle; see util/io.py
-            get = user32.GetThreadDpiAwarenessContext
-            set_ = user32.SetThreadDpiAwarenessContext
-            awareness = user32.GetAwarenessFromDpiAwarenessContext
-        except (OSError, AttributeError):
-            _thread_dpi_api = False
-            return None
-        get.restype, get.argtypes = ctypes.c_void_p, []
-        set_.restype, set_.argtypes = ctypes.c_void_p, [ctypes.c_void_p]
-        awareness.restype, awareness.argtypes = ctypes.c_int, [ctypes.c_void_p]
-        _thread_dpi_api = (get, set_, awareness)
-    return _thread_dpi_api or None
-
-
-def _thread_dpi_awareness() -> int:
-    """0 unaware, 1 system, 2 per-monitor; -1 when it cannot be read."""
-    api = _thread_dpi()
-    if api is None:
-        return -1
-    get, _, awareness = api
-    return awareness(get())
-
-
-def _dpi_awareness_name(awareness: int) -> str:
-    return _DPI_AWARENESS_NAMES.get(awareness, "of unknown DPI awareness")
-
-
-class _PerMonitorDpiForThisThread:
-    """The calling thread made per-monitor DPI aware inside the ``with``, then
-    put back. A process-wide change is the host's business: it also moves
-    every coordinate the process reads."""
-
-    def __enter__(self):
-        self.before = _thread_dpi_awareness()
-        self.previous = None
-        api = _thread_dpi()
-        if api is None or self.before == _DPI_AWARENESS_PER_MONITOR:
-            return self
-        _, set_, _ = api
-        # V2 needs Windows 10 1703; V1 is the fallback before that.
-        for context in (
-            _DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-            _DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE,
-        ):
-            previous = set_(ctypes.c_void_p(context))
-            if previous:
-                self.previous = previous
-                break
-        return self
-
-    def __exit__(self, *exc):
-        if self.previous is not None:
-            _thread_dpi()[1](ctypes.c_void_p(self.previous))
-        return False
+# and the thread's own setting is put back after (util/dpi.py), exactly as
+# rapidshot-core does it.
 
 
 def _legacy_duplication_forced() -> bool:
@@ -330,6 +269,8 @@ class Duplicator:
     # True when the driver merged rects rather than reporting them individually,
     # so the regions are an over-estimate of what actually changed.
     rects_coalesced: bool = False
+    # QPC of the pointer's last move or change of shape; 0 before the first.
+    last_mouse_update_time: int = 0
     # See _duplicator_ids: identifies which duplicator a texture came from.
     instance_id: int = field(default_factory=lambda: next(_duplicator_ids))
     _frame_acquired: bool = False
@@ -408,8 +349,8 @@ class Duplicator:
                 )
                 duplicator = ctypes.POINTER(IDXGIOutputDuplication)()
                 failure = None
-                with _PerMonitorDpiForThisThread() as dpi:
-                    during = _thread_dpi_awareness()
+                with PerMonitorDpiForThisThread() as dpi:
+                    during = thread_awareness()
                     try:
                         output5.DuplicateOutput1(
                             device.device,
@@ -422,7 +363,7 @@ class Duplicator:
                         failure = ce
                 if dpi.previous is not None:
                     logger.info(
-                        f"This thread is {_dpi_awareness_name(dpi.before)}; it was "
+                        f"This thread is {awareness_name(dpi.before)}; it was "
                         "made per-monitor DPI aware for DuplicateOutput1, which "
                         "requires it, and put back afterwards."
                     )
@@ -445,9 +386,9 @@ class Duplicator:
                 # Say whether DPI awareness can be the reason, so a refusal is
                 # not blamed on it when it is not.
                 why = ""
-                if during != _DPI_AWARENESS_PER_MONITOR:
+                if during != PER_MONITOR:
                     why = (
-                        f" The calling thread is {_dpi_awareness_name(during)} "
+                        f" The calling thread is {awareness_name(during)} "
                         "and could not be made per-monitor DPI aware, which "
                         "DuplicateOutput1 requires."
                     )
@@ -490,7 +431,7 @@ class Duplicator:
             # duplicate this output, try another" (UNSUPPORTED) apart from a
             # desktop refusal, which is also a RapidShotConfigError but is not
             # adapter-specific and must not trigger a retry on other adapters.
-            return RapidShotConfigError(detail, hresult=hresult)
+            return _config_error(detail, hresult=hresult)
         return RapidShotDXGIError(detail, hresult=hresult)
 
     def update_frame(self) -> bool:
@@ -591,6 +532,7 @@ class Duplicator:
                         logger.debug(f"Cursor shape not updated: {error_msg}")
                 self.cursor.PointerPositionInfo = info.PointerPosition
                 self.cursor_visible = info.PointerPosition.Visible
+                self.last_mouse_update_time = mouse_update_time
             
             last_present_time = info.LastPresentTime
 

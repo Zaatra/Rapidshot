@@ -3,15 +3,17 @@ import logging
 import threading
 import numpy as np
 
+from rapidshot.util.errors import MisuseError, StateError, TryAgainError
+
 logger = logging.getLogger(__name__)
 
 
 # Custom Exception
-class PoolExhaustedError(RuntimeError):
+class PoolExhaustedError(TryAgainError, RuntimeError):
     """Raised when no buffers are available in the pool."""
     pass
 
-class BufferReleasedError(RuntimeError):
+class BufferReleasedError(MisuseError, RuntimeError):
     """Raised when a buffer is used after being returned to its pool."""
     pass
 
@@ -225,7 +227,7 @@ class BaseMemoryPool:
             RuntimeError: If the pool is not initialized.
         """
         if not self._initialized:
-            raise RuntimeError("Memory pool is not initialized. Call initialize_pool() first.")
+            raise StateError("Memory pool is not initialized. Call initialize_pool() first.")
 
         with self._lock:
             if self._available_buffers:
@@ -249,7 +251,7 @@ class BaseMemoryPool:
         """
         if not self._initialized:
             # This case might be less critical if buffers are only checked in post-init
-            raise RuntimeError("Memory pool is not initialized.")
+            raise StateError("Memory pool is not initialized.")
 
         with self._lock:
             if buffer_wrapper._pool is not self:

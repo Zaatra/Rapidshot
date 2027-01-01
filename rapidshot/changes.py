@@ -10,6 +10,7 @@ import numpy as np
 
 from rapidshot.identity import FrameId
 from rapidshot.memory_pool import BufferReleasedError, PooledBuffer, PoolExhaustedError
+from rapidshot.util.errors import OperationFailedError
 
 
 TILE_SIZE = 128
@@ -246,11 +247,16 @@ class TiledFrame:
             self.release()
 
 
-def _copy_out(pages, size, rect):
-    """A new array with one rectangle of a tiled image."""
+def _copy_out(pages, size, rect, image=None):
+    """One rectangle of a tiled image, in a new array or in the one given."""
     width, height = size
     left, top, right, bottom = rect
-    image = np.empty((bottom - top, right - left, 4), dtype=np.uint8)
+    if image is None:
+        image = np.empty((bottom - top, right - left, 4), dtype=np.uint8)
+    first = pages[0]
+    if not isinstance(first, bytes) and all(page is first for page in pages):
+        np.copyto(image, first[top:bottom, left:right])
+        return image
     columns = (width + TILE_SIZE - 1) // TILE_SIZE
     for row in range(top // TILE_SIZE, (bottom - 1) // TILE_SIZE + 1):
         tile_top = row * TILE_SIZE
@@ -297,10 +303,10 @@ class _RegionPages:
             return page[top:bottom, left:right]
         return self.copy(self._rectangles[index]).tobytes()
 
-    def copy(self, rect):
+    def copy(self, rect, image=None):
         x, y = self._region[:2]
         left, top, right, bottom = rect
-        return _copy_out(self._pages, self._size, (left + x, top + y, right + x, bottom + y))
+        return _copy_out(self._pages, self._size, (left + x, top + y, right + x, bottom + y), image)
 
 
 def _page_array(page, rect):
@@ -856,7 +862,7 @@ class _TiledHistory:
         busy screen is kept as one whole frame. The change map is the same.
         """
         if plan.revision is not self._revision:
-            raise RuntimeError("The tile plan no longer matches the frame history")
+            raise OperationFailedError("The tile plan no longer matches the frame history")
         initial = plan.initial_reason is not None
         many = len(plan.read_indices) >= BUSY_SHARE * len(plan.rectangles)
         if many and not initial and pixels is not None and self._hint_accuracy >= BUSY_ACCURACY:

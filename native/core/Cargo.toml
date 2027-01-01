@@ -45,6 +45,8 @@ features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_HiDpi",
     "Win32_Graphics_Gdi",
+    # wgc.rs: the frame of a window without its shadow.
+    "Win32_Graphics_Dwm",
     # mf_encode (a measurement binary for ROADMAP § 7.3a): hardware Media
     # Foundation encoders fed D3D11 textures in place.
     "Win32_Media_MediaFoundation",

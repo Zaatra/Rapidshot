@@ -26,6 +26,7 @@ import rapidshot  # noqa: E402
 import rapidshot.core.duplicator as duplicator_module  # noqa: E402
 from rapidshot._libs.dxgi import DXGI_ERROR_UNSUPPORTED  # noqa: E402
 from rapidshot.core.duplicator import Duplicator  # noqa: E402
+from rapidshot.util import dpi  # noqa: E402
 
 LOGGER = "rapidshot.core.duplicator"
 DPI_AWARENESS_CONTEXT_UNAWARE = -1
@@ -37,13 +38,13 @@ def com_error(hresult):
 
 
 def _thread_context(context, expected_awareness):
-    api = duplicator_module._thread_dpi()
+    api = dpi._thread_dpi()
     if api is None:
         pytest.skip("this Windows has no per-thread DPI awareness (before 10 1607)")
     _, set_context, _ = api
     previous = set_context(ctypes.c_void_p(context))
     assert previous, "could not set the test thread's DPI awareness"
-    assert duplicator_module._thread_dpi_awareness() == expected_awareness
+    assert dpi.thread_awareness() == expected_awareness
     return set_context, previous
 
 
@@ -74,7 +75,7 @@ class WindowsLikeOutput:
         return self
 
     def DuplicateOutput1(self, device, flags, count, formats, out_ref):
-        awareness = duplicator_module._thread_dpi_awareness()
+        awareness = dpi.thread_awareness()
         self.seen.append(awareness)
         self.calls.append("DuplicateOutput1")
         if self.refuse_anyway or awareness != 2:
@@ -106,7 +107,7 @@ def test_an_unaware_thread_gets_duplicate_output1_and_keeps_its_setting(
     assert dup.used_duplicate_output1 is True
     assert inner.calls == ["DuplicateOutput1"]
     assert inner.seen == [2], "the call was not made per-monitor DPI aware"
-    assert duplicator_module._thread_dpi_awareness() == 0, "the thread was not put back"
+    assert dpi.thread_awareness() == 0, "the thread was not put back"
     assert "This thread is DPI unaware; it was made per-monitor DPI aware" in caplog.text
 
 
@@ -119,7 +120,7 @@ def test_a_refusal_for_another_reason_does_not_blame_dpi(unaware_thread, caplog)
     assert inner.calls == ["DuplicateOutput1", "DuplicateOutput"]
     assert "which offers no 10-bit or HDR formats" in caplog.text
     assert "could not be made per-monitor" not in caplog.text
-    assert duplicator_module._thread_dpi_awareness() == 0
+    assert dpi.thread_awareness() == 0
 
 
 def test_a_thread_already_per_monitor_is_left_alone(per_monitor_thread, caplog):
@@ -145,7 +146,7 @@ def test_a_real_duplicator_from_an_unaware_thread(unaware_thread, caplog, deskto
     with caplog.at_level(logging.INFO, logger=LOGGER):
         dup = Duplicator(output=output, device=device)
     try:
-        assert duplicator_module._thread_dpi_awareness() == 0
+        assert dpi.thread_awareness() == 0
         if not dup.used_duplicate_output1:
             assert "could not be made per-monitor" not in caplog.text, caplog.text
     finally:

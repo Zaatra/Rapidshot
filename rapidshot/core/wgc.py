@@ -15,6 +15,8 @@ show here:
 - No dirty or move rectangles and no cursor shape: ``None``, never guessed.
 - The frame's time is the acquisition QPC (WGC's ``SystemRelativeTime`` lands
   after it and is not a capture time).
+- ``cursor``, ``border`` and ``client_area`` are Windows' and the native session's work;
+  the client area is cut out while copying, in physical pixels.
 - A resized source ends the session with ``RapidShotReinitError``, so the
   camera rebuilds at the new size; a closed window raises
   ``RapidShotSourceClosedError``, which no rebuild can fix.
@@ -31,7 +33,9 @@ from rapidshot.core import hdr
 from rapidshot.core.duplicator import _duplicator_ids
 from rapidshot.util.ctypes_helpers import pointer_to_address
 from rapidshot.util.errors import (
-    RapidShotConfigError,
+    NotPossibleError,
+    CaptureRefusedError,
+    DesktopAwayError,
     RapidShotReinitError,
     RapidShotSourceClosedError,
 )
@@ -44,8 +48,8 @@ __all__ = ["WgcBackend", "WgcMonitorGeometry", "WindowGeometry", "is_available"]
 #: (16 ms on build 26300) held a 165 Hz display to 55 fps; 1 ms gave 164.
 MIN_UPDATE_INTERVAL_US = 1000
 
-#: What it costs when this Windows build refuses one of the session settings.
-#: Each is optional -- capture runs without it -- but none is free.
+#: What it costs when this Windows build refuses to turn one of the session settings off
+#: (or the interval down); it then does what it is set to by itself. Each is optional -- capture runs without it -- but none is free.
 _UNSUPPORTED_CONSEQUENCES = {
     "min_update_interval": "frames arrive at WGC's default rate, which held a 165 Hz "
                            "display to 55 fps (the setting needs Windows 11 24H2)",
@@ -78,7 +82,7 @@ def _require():
     try:
         native.require_feature("WgcSession")
     except RuntimeError as e:
-        raise RapidShotConfigError(
+        raise CaptureRefusedError(
             f"backend='wgc' needs rapidshot-native >= 0.3.0. {e}") from e
     return native._ext
 
@@ -100,6 +104,8 @@ _user32.IsWindow.restype = wintypes.BOOL
 _user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
 _user32.MonitorFromWindow.restype = wintypes.HMONITOR
 _MONITOR_DEFAULTTONEAREST = 2
+_user32.IsIconic.argtypes = [wintypes.HWND]
+_user32.IsIconic.restype = wintypes.BOOL
 _user32.IsWindowVisible.argtypes = [wintypes.HWND]
 _user32.IsWindowVisible.restype = wintypes.BOOL
 _user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
@@ -192,12 +198,16 @@ class WgcMonitorGeometry:
 
 class WindowGeometry:
     """One window, at the size WGC captures it (its frame bounds, without the
-    drop shadow), on whichever display it is on now."""
+    drop shadow), on whichever display it is on now.
+
+    With ``client_area``, the part inside its title bar, menu and frame. All of it is in
+    physical pixels, whatever the display's scaling."""
 
     rotation_angle = 0
 
-    def __init__(self, hwnd: int):
+    def __init__(self, hwnd: int, client_area: bool = False):
         self.hwnd = int(hwnd)
+        self.client_area = bool(client_area)
         self._size: Tuple[int, int] = (0, 0)
         self._devicename = ""
         self.update_desc()
@@ -208,18 +218,42 @@ class WindowGeometry:
         try:
             self._size = tuple(_require().wgc_item_size(window=self.hwnd))
         except RuntimeError as error:
-            raise RuntimeError(
+            raise NotPossibleError(
                 f"Windows refused to capture window 0x{self.hwnd:x}. "
                 f"{_why_refused(self.hwnd)} ({error})") from error
         if self._size[0] <= 0 or self._size[1] <= 0:
             raise RapidShotSourceClosedError(
                 f"Window 0x{self.hwnd:x} has no content to capture.")
+        if self.client_area:
+            area = self._client_area()
+            if area is None:
+                # Not for good: a minimised window comes back.
+                raise DesktopAwayError(
+                    f"Window 0x{self.hwnd:x} shows no client area. Is it minimised?")
+            self._size = area[2:]
         monitor = _user32.MonitorFromWindow(self.hwnd, _MONITOR_DEFAULTTONEAREST)
         self._devicename = _monitor_device_name(monitor) if monitor else ""
 
+    def _client_area(self) -> Optional[Tuple[int, int, int, int]]:
+        ext = _require()
+        if not hasattr(ext, "window_client_area"):
+            raise CaptureRefusedError(
+                "client_area=True needs rapidshot-native >= 0.10.0; the loaded extension is "
+                f"{_native().extension_version() or 'an unknown version'}.")
+        return ext.window_client_area(self.hwnd)
+
+    def unavailable_reason(self) -> Optional[str]:
+        """Why there is nothing to capture for now, after a rebuild has failed."""
+        if self.client_area and _user32.IsIconic(self.hwnd):
+            return "the window is minimised"
+        return None
+
     def screen_origin(self) -> Optional[Tuple[int, int]]:
-        """Desktop position of the window now, or ``None`` if it is minimised or
-        gone. Of its frame without the drop shadow, which is what WGC captures."""
+        """Desktop position of what is captured, now, or ``None`` if the window is
+        minimised or gone. The window's frame counts without the drop shadow."""
+        if self.client_area:
+            area = self._client_area()
+            return None if area is None else area[:2]
         bounds = wintypes.RECT()
         if _dwmapi.DwmGetWindowAttribute(self.hwnd, _DWMWA_EXTENDED_FRAME_BOUNDS,
                                          ctypes.byref(bounds), ctypes.sizeof(bounds)) != 0:
@@ -337,7 +371,8 @@ class WgcBackend:
     """
 
     def __init__(self, output, device, timeout_ms: int = 10,
-                 pixel_format: Optional[str] = None, cursor: bool = False):
+                 pixel_format: Optional[str] = None, cursor: bool = False,
+                 border: bool = False):
         ext = _require()
         geometry = output
         self.geometry = geometry
@@ -366,15 +401,21 @@ class WgcBackend:
                             else "bgra")
         target = ({"window": geometry.hwnd} if isinstance(geometry, WindowGeometry)
                   else {"monitor": geometry.hmonitor})
+        if getattr(geometry, "client_area", False):
+            target["client_area"] = True
+        if border:
+            target["border"] = True
         device_ptr = pointer_to_address(device.device)
         try:
             self._session = ext.WgcSession(
                 device_ptr, pixel_format=pixel_format, cursor=cursor,
                 min_update_interval_us=MIN_UPDATE_INTERVAL_US, **target)
         except RuntimeError as e:
-            raise RapidShotConfigError(f"Windows.Graphics.Capture refused {geometry}: {e}") from e
+            raise CaptureRefusedError(f"Windows.Graphics.Capture refused {geometry}: {e}") from e
         _pin_graphics_capture()
         for setting in self._session.unsupported:
+            if (setting == "cursor" and cursor) or (setting == "border" and border):
+                continue        # drawn without being asked, then
             logger.warning(
                 "Windows.Graphics.Capture on this Windows build does not support the %s "
                 "setting, so %s.", setting.replace("_", " "),
@@ -400,9 +441,13 @@ class WgcBackend:
         status = result["status"]
         if status == "timeout":
             return True
-        if status == "resized":
+        size = result.get("width"), result.get("height")
+        # The window can change between the look at its size and the start of the session,
+        # and then every image has a size that nothing else here knows of.
+        if status == "resized" or (status == "frame" and isinstance(self.geometry, WindowGeometry)
+                                   and size != tuple(self.geometry.resolution)):
             raise RapidShotReinitError(
-                f"{self.geometry} changed size to {result['width']}x{result['height']}; "
+                f"{self.geometry} changed size to {size[0]}x{size[1]}; "
                 "rebuilding the capture at the new size.")
         if status == "closed":
             if isinstance(self.geometry, WgcMonitorGeometry):

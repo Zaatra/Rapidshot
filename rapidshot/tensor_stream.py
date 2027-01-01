@@ -38,6 +38,8 @@ import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from . import converter as _converter
+from .util.errors import FrameTimeoutError, StateError, StreamEndedError
+from .util.failure import reported_here
 
 #: A `grab_frame()` that returns faster than this did not block, so the wait
 #: loop is spinning rather than being paced by the camera. The blocking default
@@ -197,19 +199,20 @@ class TensorStream(_Converting):
         deadline = None if self._timeout is None else time.monotonic() + self._timeout
         while True:
             if getattr(self._camera, "released", False):
-                raise RuntimeError("the camera was released; the stream cannot continue")
+                raise StateError("the camera was released; the stream cannot continue")
             # Package-internal: grab_frame() reports permanent failure only by
             # returning None, the same value as "nothing changed on screen".
             if getattr(self._camera, "_capture_permanently_failed", False):
                 reason = getattr(self._camera, "_last_capture_error_message", "") or "unknown"
-                raise RuntimeError(f"capture has permanently failed: {reason}")
+                raise StreamEndedError(f"capture has permanently failed: {reason}")
 
             started = time.perf_counter()
-            frame = self._camera.grab_frame()
+            with reported_here():
+                frame = self._camera.grab_frame()
             if frame is not None:
                 return frame
             if deadline is not None and time.monotonic() >= deadline:
-                raise TimeoutError(
+                raise FrameTimeoutError(
                     f"no changed frame in {self._timeout} s. Desktop Duplication "
                     "reports only changed content, so an idle screen yields "
                     "nothing; protected content also blanks capture."

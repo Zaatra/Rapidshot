@@ -121,7 +121,7 @@ const DXGI_SHARED_RESOURCE_READ: u32 = 0x8000_0000;
 /// would discard the very thing the format exists to carry; the `uint8`
 /// output has no choice and saturates. A [`ToneMap`] other than `None` turns
 /// that linear light into sRGB instead, before anything else sees it.
-const SUPPORTED_SOURCE_FORMATS: [DXGI_FORMAT; 4] = [
+pub(crate) const SUPPORTED_SOURCE_FORMATS: [DXGI_FORMAT; 4] = [
     DXGI_FORMAT_B8G8R8A8_UNORM,
     DXGI_FORMAT_R8G8B8A8_UNORM,
     DXGI_FORMAT_R10G10B10A2_UNORM,
@@ -304,7 +304,7 @@ impl ToneMap {
 /// Where a rectangle of the upright picture is on the surface, which is `size`
 /// large and needs `turns` quarter turns clockwise. As
 /// `ScreenCapture.region_to_memory_region` in capture.py.
-fn on_surface(crop: Crop, size: (u32, u32), turns: u32) -> Crop {
+pub(crate) fn on_surface(crop: Crop, size: (u32, u32), turns: u32) -> Crop {
     let (right, bottom) = (crop.x + crop.width, crop.y + crop.height);
     let (x, y) = match turns {
         1 => (crop.y, size.1 - right),
@@ -869,6 +869,24 @@ fn compile_variant(
 }
 
 pub(crate) fn compile(source: &str, what: &str) -> windows::core::Result<ID3DBlob> {
+    compile_for(source, c"cs_5_1", what)
+}
+
+/// `cs_5_0` is the newest that Direct3D 11 takes.
+pub(crate) fn compile_for(
+    source: &str,
+    target: &std::ffi::CStr,
+    what: &str,
+) -> windows::core::Result<ID3DBlob> {
+    compile_entry(source, c"CSMain", target, what)
+}
+
+pub(crate) fn compile_entry(
+    source: &str,
+    entry: &std::ffi::CStr,
+    target: &std::ffi::CStr,
+    what: &str,
+) -> windows::core::Result<ID3DBlob> {
     let mut code: Option<ID3DBlob> = None;
     let mut errors: Option<ID3DBlob> = None;
     let result = unsafe {
@@ -878,8 +896,8 @@ pub(crate) fn compile(source: &str, what: &str) -> windows::core::Result<ID3DBlo
             None,
             None,
             None,
-            PCSTR(c"CSMain".as_ptr().cast()),
-            PCSTR(c"cs_5_1".as_ptr().cast()),
+            PCSTR(entry.as_ptr().cast()),
+            PCSTR(target.as_ptr().cast()),
             D3DCOMPILE_OPTIMIZATION_LEVEL3,
             0,
             &mut code,
@@ -897,7 +915,7 @@ pub(crate) fn compile(source: &str, what: &str) -> windows::core::Result<ID3DBlo
             return Err(windows::core::Error::new(
                 error.code(),
                 format!(
-                    "converter shader compilation failed ({what}): {}",
+                    "shader compilation failed ({what}): {}",
                     String::from_utf8_lossy(text)
                 ),
             ));
@@ -907,7 +925,7 @@ pub(crate) fn compile(source: &str, what: &str) -> windows::core::Result<ID3DBlo
     code.ok_or_else(|| {
         windows::core::Error::new(
             windows::Win32::Foundation::E_FAIL,
-            "converter shader compiled but produced no bytecode",
+            "shader compiled but produced no bytecode",
         )
     })
 }

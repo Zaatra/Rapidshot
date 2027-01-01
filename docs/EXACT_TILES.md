@@ -40,7 +40,7 @@ Calls to `grab_with_changes()` on the same camera are serialized with capture an
 
 ## Tile snapshots and crops
 
-`camera.grab_tiles(region=None, *, tight_rectangles=False, audit_every=0)` returns a `TiledFrame` lease or `None`. It uses the same one-shot CPU BGRA8 SDR restrictions, region coordinates, and change reasons as `grab_with_changes()`. The two methods keep separate histories. Switching between them can retain two complete baselines and cause a full readback after a frame gap.
+`camera.grab_tiles(region=None, *, tight_rectangles=False, audit_every=0)` returns a `TiledFrame` lease or `None`. It uses the same one-shot CPU BGRA8 SDR restrictions, region coordinates, and change reasons as `grab_with_changes()`. The two methods keep separate histories. Switching between them can retain two complete baselines and cause a full readback after a frame gap; [a tracker](#one-history-for-each-consumer) does not.
 
 ```python
 frame = camera.grab_tiles(tight_rectangles=True, audit_every=120)
@@ -56,6 +56,31 @@ if frame is not None:
 RapidShot stages only candidate tiles when the dirty hints can be used. It keeps a complete immutable CPU baseline and shares unchanged pages between snapshots. A reset, frame gap, move, rotation, missing metadata, or protected masking triggers a full readback of that acquisition. Dense or full-frame consumers also pay to materialize the pixels they request.
 
 When most of the screen changes, `grab_tiles()` switches by itself to one whole-frame copy. It needs at least half of the tiles to be read, and at least half of the last such read to have really changed. A few sampled rows prove most tiles changed, and every undecided tile is still compared in full, so the change map stays exact. It returns to tile-by-tile work when the screen calms down. A busy spell can hold one more frame of memory, which is given back over the next calm frames.
+
+## One history for each consumer
+
+`camera.track_changes(region=None)` returns a `ChangeTracker` with `grab_tiles(*, tight_rectangles=False)`, `grab_with_changes(*, tight_rectangles=False)`, `region`, `close()` and `closed`. It is a context manager. Not in the released version yet.
+
+- **What a map is relative to.** `ChangeSet.since` is the last image *this tracker* returned, by either method. What other trackers, `camera.grab()`, the camera's own two exact methods or a stream do in between does not change that. An image counts once it was returned; unlike on a stream there is nothing to finish.
+- **`None` means there is no image this tracker has not returned yet.** An update that another tracker captured is returned without another capture.
+- **Other calls on the camera still take updates.** Windows delivers each one once. An update that `camera.grab()` took is not offered to a tracker, which returns `None` until the screen changes again. The next map covers it.
+- **The first image** is what the screen shows, with every tile listed. If another call already had the last image of a still screen, the capture of the display is restarted for it, once for each tracker.
+- **`region`** is in screen coordinates and must lie inside the region the camera captures, or `ValueError` is raised. Tiles are counted from its corner, and a map is exact for the region alone. A new image in which the region is the same has an empty map. The whole captured region is read: to read less, pass `region` to `create()`.
+- **Failures lose nothing.** With all leases or buffers in use, `PoolExhaustedError` is raised before the capture. If a call raises after it, the next map covers that image too. A failed read, a rebuild and protected content start every tracker over with all tiles.
+- **Memory.** All trackers share one private image, freed with the last of them. One that is behind also keeps the image it compares with. `memory_stats()` counts both in `tile_bytes`.
+- **Cost.** CPU and read-back after an update has arrived, medians of about 185 frames, Intel graphics, 1080p, one tracker reading and one idle:
+
+| Screen | Call | Camera | Tracker |
+| --- | --- | ---: | ---: |
+| A 200×150 window changes | `grab_tiles()` | 0.70 ms | 0.82 ms |
+| | `grab_with_changes()` | 1.98 ms | 1.58 ms |
+| Most of it changes | `grab_tiles()` | 4.05 ms | 4.06 ms |
+| | `grab_with_changes()` | 5.15 ms | 4.69 ms |
+
+- `tight_rectangles=True` compares the changed tiles a second time. Audits (`audit_every`) are for `camera.grab_tiles()` only.
+- The source restrictions are those of `grab_tiles()`. While a stream or `share()` runs, the methods raise as the camera's own do; use `add_reader()` there. Use one tracker from one thread at a time. Several trackers may be used from several threads.
+
+`camera.grab_tiles()` and `camera.grab_with_changes()` keep their separate histories in 2.x. In 3.0 they will share one.
 
 ## A running stream
 
@@ -133,6 +158,7 @@ Both exact methods accept `tight_rectangles=True`. The resulting `ChangeSet.tigh
 | --- | --- |
 | Sparse updates, with search or processing limited to small regions | `grab_tiles(tight_rectangles=True)`. Request only the crops needed by the task. |
 | Full images with exact change metadata | `grab_with_changes()`. Enable tight bounds when the downstream stage can use them. |
+| Both of the above, or several parts of a program that grab on demand | `camera.track_changes()`, one for each. |
 | Full images with dense motion and no need for change metadata | `grab()`. |
 | A screen that is sometimes still and sometimes fully in motion, such as a remote desktop | `grab_tiles()` without tight rectangles, which adapts by itself. For long stretches of video, `grab_frame()` with a GPU encoder avoids the CPU copy. |
 | Find-any tasks or repeating tile-local work | Apply ranking or a byte-verified cache in the consumer. These are downstream strategies rather than capture options. |

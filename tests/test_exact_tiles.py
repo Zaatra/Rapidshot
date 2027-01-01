@@ -152,6 +152,7 @@ def _camera(frames, slots=2):
     camera.nvidia_gpu, camera.output_color, camera.is_capturing = False, "BGRA", False
     camera.width, camera.height, camera.region, camera.rotation_angle = 129, 131, REGION, 0
     camera._generation, camera._change_history, camera._live_frame = 0, None, None
+    camera._tile_history = None
     camera.memory_pool = NumpyMemoryPool(SHAPE, np.uint8, slots)
     camera._stagesurf = SimpleNamespace(dxgi_format=87, release=lambda: None)
     camera._duplicator = SimpleNamespace(instance_id=4, frame_serial=0, accumulated_frames=1,

@@ -20,9 +20,15 @@ Building it (needs Rust and the MSVC C++ toolset)::
 
 from __future__ import annotations
 
+import functools
 import logging
 import re
 from typing import Any, Dict, Optional, Tuple
+
+from rapidshot.util.failure import warn_caller
+from rapidshot.util.errors import (
+    NativeExtensionError, OperationFailedError, RapidshotError, RapidShotDeviceError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -133,8 +139,43 @@ def require() -> Any:
         RuntimeError: If the extension is not available.
     """
     if _ext is None:
-        raise RuntimeError(f"{BUILD_HINT}\n\nOriginal import error: {_import_error}")
+        raise NativeExtensionError(f"{BUILD_HINT}\n\nOriginal import error: {_import_error}")
     return _ext
+
+
+@functools.lru_cache(maxsize=None)
+def _lost_class(native_class) -> type:
+    """Both the extension's error for a lost GPU and RapidShot's, for who catches either."""
+    return type("GpuLostError", (RapidShotDeviceError, native_class), {"__module__": __name__})
+
+
+def raises_ours(call):
+    """Decorator: what the extension raises is a :class:`~rapidshot.RapidshotError` too.
+
+    It knows only built-in errors and a few of its own. They come out with the same message, and
+    are still what they were. Errors of other packages, such as CuPy's, pass as they are.
+    """
+    @functools.wraps(call)
+    def translated(*args, **kwargs):
+        try:
+            return call(*args, **kwargs)
+        except RapidshotError:
+            raise
+        except RuntimeError as error:
+            lost = getattr(_ext, "DeviceLost", None)
+            if lost is not None and isinstance(error, lost):
+                ours: RapidshotError = _lost_class(lost)(*error.args)
+            elif type(error) is RuntimeError:
+                ours = OperationFailedError(*error.args)
+            else:
+                raise
+            try:
+                raise ours.with_traceback(error.__traceback__) from error.__cause__
+            finally:
+                # This frame is in its traceback: a cycle, which would keep the converter
+                # and its lost GPU, and Direct3D 12 gives no new one until it is let go.
+                del ours
+    return translated
 
 
 #: Native symbols RapidShot calls, against the `rapidshot-native` version that
@@ -187,7 +228,7 @@ def require_behaviour(name: str) -> None:
     installed = extension_version()
     if installed is None or _version_tuple(installed) >= _version_tuple(since):
         return
-    raise RuntimeError(
+    raise NativeExtensionError(
         f"{name} requires rapidshot-native >= {since}; the installed extension "
         f"is version {installed}, from {_ext_source}, which would produce "
         "different bytes than RapidShot documents.\n"
@@ -237,11 +278,11 @@ def require_feature(name: str) -> Any:
     installed = extension_version()
     detail = f"version {installed}" if installed else "an unknown version"
     if since is None:
-        raise RuntimeError(
+        raise NativeExtensionError(
             f"The native extension does not export {name!r}. The installed "
             f"extension is {detail}, from {_ext_source}.\n\n{BUILD_HINT}"
         )
-    raise RuntimeError(
+    raise NativeExtensionError(
         f"{name} requires rapidshot-native >= {since}; the installed extension "
         f"is {detail}, from {_ext_source}.\n"
         "\n"
@@ -381,6 +422,7 @@ def bgra_to_gray_into(src, dst) -> bool:
     return True
 
 
+@raises_ours
 def describe_texture(frame) -> Dict[str, Any]:
     """
     Read the Direct3D description of a live :class:`~rapidshot.frame.Frame`.
@@ -398,6 +440,7 @@ def describe_texture(frame) -> Dict[str, Any]:
     return dict(require().describe_texture(_texture_address(frame)))
 
 
+@raises_ours
 def texture_sharing_info(frame) -> Dict[str, Any]:
     """
     Report whether a frame's texture can be shared with another device.
@@ -411,8 +454,17 @@ def texture_sharing_info(frame) -> Dict[str, Any]:
     return dict(require().texture_sharing_info(_texture_address(frame)))
 
 
+def _warn_of_old_preprocessor(name, width, height) -> None:
+    warn_caller(
+        f"RapidShot 3.0 removes {name}. Use rapidshot.GpuConverter(frame, size=({int(width)}, {int(height)})). It "
+        'averages pixels when it shrinks a picture; sampling="nearest" skips them, as this class does. For scale '
+        "and bias it has normalize, mean and std.", DeprecationWarning)
+
+
 class GpuPreprocessor:
     """
+    Gone in 3.0: use :class:`rapidshot.GpuConverter`.
+
     Converts captured frames into model-ready NCHW float32 tensors, on the GPU.
 
     Replaces the staging read, color conversion, resize and normalisation that
@@ -430,14 +482,17 @@ class GpuPreprocessor:
         out_width / out_height: Model input size; the shader resizes to it.
     """
 
+    @raises_ours
     def __init__(self, frame, out_width: int, out_height: int) -> None:
         ext = require()
+        _warn_of_old_preprocessor("GpuPreprocessor", out_width, out_height)
         self._impl = ext.GpuPreprocessor(
             _texture_address(frame), int(out_width), int(out_height)
         )
         self.out_width = int(out_width)
         self.out_height = int(out_height)
 
+    @raises_ours
     def process(self, frame, scale: float = 1.0, bias: float = 0.0,
                 bgr: bool = False) -> None:
         """
@@ -458,6 +513,7 @@ class GpuPreprocessor:
         self._impl.process(_texture_address(frame), scale, bias, bgr,
                            crop=_texture_crop(frame, None))
 
+    @raises_ours
     def read_back(self):
         """
         Copy the tensor to the CPU as a NumPy array of shape (1, 3, H, W).
@@ -487,6 +543,7 @@ class GpuPreprocessor:
         return f"<GpuPreprocessor -> {self.shape}>"
 
 
+@raises_ours
 def probe_d3d12_sharing(frame) -> Dict[str, Any]:
     """
     Test whether a captured frame can be opened on a D3D12 device.
@@ -504,6 +561,8 @@ def probe_d3d12_sharing(frame) -> Dict[str, Any]:
 
 class GpuPreprocessor12:
     """
+    Gone in 3.0: use :class:`rapidshot.GpuConverter`.
+
     Like :class:`GpuPreprocessor`, but the tensor lands on the **DirectML device**.
 
     The D3D11 version produces a correct tensor that DirectML can never reach:
@@ -524,14 +583,17 @@ class GpuPreprocessor12:
             construction rather than on the first dispatch.
     """
 
+    @raises_ours
     def __init__(self, frame, out_width: int, out_height: int) -> None:
         ext = require()
+        _warn_of_old_preprocessor("GpuPreprocessor12", out_width, out_height)
         self._impl = ext.GpuPreprocessor12(
             _texture_address(frame), int(out_width), int(out_height)
         )
         self.out_width = int(out_width)
         self.out_height = int(out_height)
 
+    @raises_ours
     def process(self, frame, scale: float = 1.0, bias: float = 0.0,
                 bgr: bool = False) -> None:
         """Convert one frame. The result stays on the DirectML device.
@@ -548,6 +610,7 @@ class GpuPreprocessor12:
                            source_id=getattr(frame, "source_id", 0),
                            crop=_texture_crop(frame, None))
 
+    @raises_ours
     def read_back(self):
         """Copy the tensor to the CPU as (1, 3, H, W). Verification only."""
         import numpy as np
@@ -562,6 +625,7 @@ class GpuPreprocessor12:
         return tuple(self._impl.shape)
 
     @property
+    @raises_ours
     def shared_output_handle(self) -> int:
         """
         Shared NT handle for the tensor, for a consumer on another device or API.
@@ -612,6 +676,7 @@ class GpuPreprocessor12:
         return f"<GpuPreprocessor12 -> {self.shape} on the DirectML device>"
 
 
+@raises_ours
 def probe_onnxruntime(dll_path: Optional[str] = None) -> Dict[str, Any]:
     """
     Check that ONNX Runtime is reachable from the native shim.
@@ -676,6 +741,7 @@ def onnxruntime_dll_path() -> Optional[str]:
     return str(found[0]) if found else None
 
 
+@raises_ours
 def probe_shareable_buffers() -> Dict[str, Any]:
     """
     Report which D3D11 buffer configurations can be shared with D3D12.
@@ -693,6 +759,7 @@ def probe_shareable_buffers() -> Dict[str, Any]:
     return dict(require().probe_shareable_buffers())
 
 
+@raises_ours
 def probe_cross_adapter(
     width: int = 1920, height: int = 1080, iterations: int = 50
 ) -> Dict[str, Any]:
@@ -767,9 +834,11 @@ class CrossAdapterTransfer:
     engine moves the bytes instead of CPU cores.
     """
 
+    @raises_ours
     def __init__(self, frame):
         self._inner = require().CrossAdapterTransfer(_texture_address(frame))
 
+    @raises_ours
     def transfer(self, frame) -> None:
         """Copy one frame across.
 
@@ -780,6 +849,7 @@ class CrossAdapterTransfer:
         """
         self._submit("transfer", frame)
 
+    @raises_ours
     def _submit(self, name: str, frame):
         """Call the native method ``name`` with ``frame``."""
         try:
@@ -796,6 +866,7 @@ class CrossAdapterTransfer:
                     quarantine(str(exc))
             raise
 
+    @raises_ours
     def read_back_destination(self) -> bytes:
         """Read the frame back through the destination device.
 
@@ -807,6 +878,7 @@ class CrossAdapterTransfer:
         """
         return bytes(self._inner.read_back_destination())
 
+    @raises_ours
     def transfer_with_reference(self, frame) -> bytes:
         """Transfer, and return a source-side copy of the same bytes.
 
@@ -816,6 +888,7 @@ class CrossAdapterTransfer:
         """
         return bytes(self._submit("transfer_with_reference", frame))
 
+    @raises_ours
     def transfer_async(self, frame) -> int:
         """Submit a transfer without blocking; returns the fence value to await.
 
@@ -881,6 +954,7 @@ class CrossAdapterTransfer:
                   quarantine_on_failure=True)
         return value
 
+    @raises_ours
     def transfer_async_with_reference(self, frame) -> int:
         """Submit an async transfer that also snapshots the source. Diagnostic.
 
@@ -910,6 +984,7 @@ class CrossAdapterTransfer:
                   quarantine_on_failure=True)
         return value
 
+    @raises_ours
     def read_back_source(self) -> bytes:
         """Source-side bytes captured by :meth:`transfer_async_with_reference`.
 
@@ -919,6 +994,7 @@ class CrossAdapterTransfer:
         """
         return bytes(self._inner.read_back_source())
 
+    @raises_ours
     def probe_transfer_phases(self, frame, iterations: int = 200,
                               use_cache: bool = True) -> dict:
         """Split one transfer into phases, in microseconds.
@@ -956,10 +1032,12 @@ class CrossAdapterTransfer:
         except Exception:
             return False
 
+    @raises_ours
     def wait_shared_fence(self, value: int) -> None:
         """Block until the shared fence reaches ``value``. 0 returns at once."""
         self._inner.wait_shared_fence(int(value))
 
+    @raises_ours
     def set_consumer_fence(self, handle: int) -> None:
         """Adopt the consumer's fence so the producer can wait on it.
 
@@ -975,6 +1053,7 @@ class CrossAdapterTransfer:
         """
         self._inner.set_consumer_fence(int(handle))
 
+    @raises_ours
     def wait_for_consumer(self, value: int) -> None:
         """Make the next copy wait until the consumer has reached `value`.
 
@@ -1000,6 +1079,7 @@ class CrossAdapterTransfer:
         self._inner.wait_for_consumer(int(value))
 
     @property
+    @raises_ours
     def shared_fence_completed(self) -> int:
         """Value the shared fence has actually reached on the GPU.
 
@@ -1009,11 +1089,13 @@ class CrossAdapterTransfer:
         return int(self._inner.shared_fence_completed)
 
     @property
+    @raises_ours
     def shared_fence_submitted(self) -> int:
         """Highest value submitted to the shared fence so far."""
         return int(self._inner.shared_fence_submitted)
 
     @property
+    @raises_ours
     def shared_fence_handle(self) -> int:
         """NT handle for the cross-adapter fence, for a GPU-side wait.
 
@@ -1058,6 +1140,7 @@ class CrossAdapterTransfer:
         return int(self._inner.cached_source_id)
 
     @property
+    @raises_ours
     def shared_destination_handle(self) -> int:
         """NT handle for the destination heap, for a consumer on that adapter.
 
@@ -1093,6 +1176,7 @@ class CrossAdapterTransfer:
         """
         return int(self._inner.shared_destination_handle)
 
+    @raises_ours
     def probe_shared_handles(self) -> list:
         """Which objects on this transfer will yield a shareable NT handle.
 
@@ -1111,6 +1195,7 @@ class CrossAdapterTransfer:
         return [dict(row) for row in self._inner.probe_shared_handles()]
 
     @property
+    @raises_ours
     def destination_resource_address(self) -> int:
         """Address of the ``ID3D12Resource`` on the destination adapter.
 
@@ -1119,18 +1204,22 @@ class CrossAdapterTransfer:
         return int(self._inner.destination_resource_address)
 
     @property
+    @raises_ours
     def destination_device_address(self) -> int:
         return int(self._inner.destination_device_address)
 
     @property
+    @raises_ours
     def source(self) -> str:
         return self._inner.source
 
     @property
+    @raises_ours
     def destination(self) -> str:
         return self._inner.destination
 
     @property
+    @raises_ours
     def destination_is_software(self) -> bool:
         """True when the only second adapter is WARP.
 
@@ -1180,6 +1269,7 @@ def cross_adapter_transfer(frame) -> CrossAdapterTransfer:
     return CrossAdapterTransfer(frame)
 
 
+@raises_ours
 def device_address(frame) -> int:
     """
     Address of the ``ID3D11Device`` that owns a frame's texture.

@@ -30,7 +30,7 @@ def _camera(pool_size=2, max_buffer_len=64):
     cam._capture_lock = threading.Lock()
     cam._frame_available_event = threading.Event()
     cam._pooled_frames_deque = collections.deque(maxlen=max_buffer_len)
-    cam._last_dup_source = None
+    cam._newest_queued = None
     cam.max_buffer_len = max_buffer_len
     cam.nvidia_gpu = False
     cam.memory_pool = NumpyMemoryPool(SHAPE, np.uint8, pool_size)
@@ -43,7 +43,7 @@ def _queue(cam, fill):
     buffer.array[...] = fill
     with cam._capture_lock:
         cam._pooled_frames_deque.append(buffer)
-        cam._last_dup_source = buffer
+        cam._newest_queued = buffer
     cam._frame_available_event.set()
     return buffer
 
@@ -151,11 +151,11 @@ def test_handing_out_the_newest_frame_clears_the_duplication_source():
     it has given away, whose buffer the caller may already have released."""
     cam = _camera(pool_size=2)
     queued = _queue(cam, 4)
-    assert cam._last_dup_source is queued
+    assert cam._newest_queued is queued
 
     cam.get_latest_frame_buffer()
 
-    assert cam._last_dup_source is None
+    assert cam._newest_queued is None
 
 
 # --------------------------------------------------------------------------

@@ -24,7 +24,9 @@ use windows::Win32::System::LibraryLoader::{
     GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
 };
 
-use crate::encoder::{d3d, Codec, Error, Packet, Picture, Res, Settings};
+use crate::encoder::{
+    d3d, Blocking, Codec, Coded, Error, Facts, Picture, Preset, Rate, Res, Settings,
+};
 
 type Handle = *mut c_void;
 
@@ -38,12 +40,15 @@ const TOP: u32 = 1 << 31;
 const H264: GUID = GUID::from_u128(0x6bc82762_4e63_4ca4_aa85_1e50f321f6bf);
 const HEVC: GUID = GUID::from_u128(0x790cdc88_4522_4d7b_9425_bda9975f7603);
 const H264_MAIN: GUID = GUID::from_u128(0x60b5c1d4_67fe_4790_94d5_c4726d7b6e6d);
+const H264_HIGH: GUID = GUID::from_u128(0xe7cbc309_4f7a_4b89_af2a_d537c92be310);
 const HEVC_MAIN: GUID = GUID::from_u128(0xb514c39a_b55b_40fa_878f_f1253b4dfdec);
-/// The fastest preset.
 const P1: GUID = GUID::from_u128(0xfc0a8d3e_45f8_4cf8_80c7_298871590ebf);
+const P4: GUID = GUID::from_u128(0x90a7b826_df06_4862_b9d2_cd6d73a08681);
+const P7: GUID = GUID::from_u128(0x84848c12_6f71_4c13_931b_53e283f57974);
 const ULTRA_LOW_LATENCY: u32 = 3;
 const NV12: u32 = 1;
 const NEVER: u32 = u32::MAX;
+const CONSTANT_QUANTISER: u32 = 0;
 const VARIABLE_BITRATE: u32 = 1;
 /// A keyframe a decoder can start at, with its parameter sets.
 const KEYFRAME: u32 = 0x2 | 0x4;
@@ -308,12 +313,14 @@ const PRESET_CONFIG: usize = 8;
 const RATE: usize = 40;
 const CODEC: usize = 168;
 
-pub struct Encoder {
+pub(crate) struct Encoder {
     // First: it reads the texture and uses the device.
     session: Session,
     /// The configuration, inside the preset it came in.
     preset: Block,
     init: Block,
+    settings: Settings,
+    rate: Rate,
     frames: u64,
     width: u32,
     height: u32,
@@ -329,6 +336,12 @@ unsafe impl Send for Encoder {}
 
 impl Encoder {
     pub(crate) fn new(picture: &Picture, settings: Settings) -> Res<Self> {
+        if settings.codec == Codec::Av1 {
+            // It takes a newer interface than the one used here (`version`).
+            return Err(Error::Unsupported(
+                "AV1 is not supported on NVIDIA GPUs yet; HEVC is".into(),
+            ));
+        }
         let lease = Lease(Some(Lent::new(picture)?));
         let device = lease.device().clone();
         let input = picture.open_on(&device)?;
@@ -360,14 +373,19 @@ impl Encoder {
             )));
         }
 
+        let speed = match s.preset {
+            Preset::Fast => P1,
+            Preset::Balanced => P4,
+            Preset::Quality => P7,
+        };
         let mut preset = Block::new(5128, version(4) | TOP);
         preset.put(PRESET_CONFIG, version(7) | TOP);
-        type Preset = unsafe extern "system" fn(Handle, GUID, GUID, u32, Handle) -> u32;
+        type GetPreset = unsafe extern "system" fn(Handle, GUID, GUID, u32, Handle) -> u32;
         let status = unsafe {
-            transmute::<usize, Preset>(session.functions.get(GET_PRESET))(
+            transmute::<usize, GetPreset>(session.functions.get(GET_PRESET))(
                 session.encoder,
                 codec,
-                P1,
+                speed,
                 ULTRA_LOW_LATENCY,
                 preset.ptr(),
             )
@@ -375,11 +393,15 @@ impl Encoder {
         if status != 0 {
             return Err(session.failure("GetEncodePresetConfigEx", status));
         }
-        preset.put(PRESET_CONFIG + 4, if hevc { HEVC_MAIN } else { H264_MAIN });
+        let profile = match (s.codec, s.rate) {
+            (Codec::Hevc | Codec::Av1, _) => HEVC_MAIN,
+            (Codec::H264, Rate::Quantiser(_)) => H264_HIGH, // as on Intel GPUs
+            (Codec::H264, Rate::Bitrate(_)) => H264_MAIN,
+        };
+        preset.put(PRESET_CONFIG + 4, profile);
         // Keyframes come when they are asked for.
         preset.put(PRESET_CONFIG + 20, NEVER);
         preset.put(PRESET_CONFIG + 24, 1i32); // no B-frames
-        preset.put(PRESET_CONFIG + RATE + 4, VARIABLE_BITRATE);
         let config = PRESET_CONFIG + CODEC;
         let (flags, repeat_headers, idr_period, signal) = if hevc {
             (config + 16, 7, config + 20, config + 64)
@@ -402,7 +424,7 @@ impl Encoder {
 
         let mut init = Block::new(1808, version(5) | TOP);
         init.put(4, codec);
-        init.put(20, P1);
+        init.put(20, speed);
         for (offset, value) in [
             (36, width),
             (40, height),
@@ -417,7 +439,7 @@ impl Encoder {
         ] {
             init.put(offset, value);
         }
-        set_rate(&mut preset, s.bitrate);
+        set_rate(&mut preset, s, s.rate);
         // The blocks own memory of their own, which stays where it is when they move.
         init.put(88, preset.at::<c_void>(PRESET_CONFIG));
         match session.status(INITIALIZE, init.ptr()) {
@@ -425,11 +447,11 @@ impl Encoder {
             OUT_OF_MEMORY | INCOMPATIBLE_CLIENT_KEY => return Err(too_many(OUT_OF_MEMORY)),
             INVALID_PARAM | UNSUPPORTED_PARAM => {
                 return Err(Error::Unsupported(format!(
-                    "this NVIDIA GPU does not encode {} at {width}x{height}, {} frames and {} \
-                     bits a second",
+                    "this NVIDIA GPU does not encode {} at {width}x{height}, {} frames a second \
+                     and {}",
                     s.codec,
                     s.fps_milli as f64 / 1000.0,
-                    s.bitrate,
+                    s.rate,
                 )))
             }
             other => return Err(session.failure("InitializeEncoder", other)),
@@ -451,6 +473,8 @@ impl Encoder {
             session,
             preset,
             init,
+            settings: s,
+            rate: s.rate,
             frames: 0,
             width,
             height,
@@ -459,22 +483,7 @@ impl Encoder {
         })
     }
 
-    pub fn encode(&mut self, keyframe: bool) -> Res<Packet> {
-        // Mapping also tells NVENC that the picture is a new one.
-        let mut map = Block::new(1544, version(4));
-        map.put(16, self.session.input);
-        self.session
-            .call("MapInputResource", MAP_INPUT, map.ptr())
-            .map_err(|e| e.on(self.lease.device()))?;
-        let mapped: Handle = map.get(24);
-        let packet = self.encode_mapped(mapped, map.get(32), keyframe);
-        let unmapped = self.session.call("UnmapInputResource", UNMAP_INPUT, mapped);
-        packet
-            .and_then(|packet| unmapped.map(|()| packet))
-            .map_err(|e| e.on(self.lease.device()))
-    }
-
-    fn encode_mapped(&mut self, mapped: Handle, format: u32, keyframe: bool) -> Res<Packet> {
+    fn encode_mapped(&mut self, mapped: Handle, format: u32, keyframe: bool) -> Res<Coded> {
         let session = &self.session;
         let mut picture = Block::new(3344, version(4) | TOP);
         for (offset, value) in [
@@ -508,16 +517,34 @@ impl Encoder {
         if bytes.is_empty() {
             return Err(Error::Failed("NVENC gave an empty packet".into()));
         }
-        Ok(Packet {
-            bytes,
-            keyframe: lock.get::<u32>(64) == IDR,
-        })
+        Ok((bytes, lock.get::<u32>(64) == IDR))
+    }
+}
+
+impl Blocking for Encoder {
+    fn name(&self) -> &'static str {
+        "NVENC"
     }
 
-    /// Change the bitrate from the next frame on, without a keyframe.
-    pub fn set_bitrate(&mut self, bitrate: u32) -> Res<()> {
-        let before = self.preset.get::<u32>(PRESET_CONFIG + RATE + 20);
-        set_rate(&mut self.preset, bitrate);
+    /// Blocks until the packet is there: NVENC waits without a limit.
+    fn encode(&mut self, keyframe: bool) -> Res<Coded> {
+        // Mapping also tells NVENC that the picture is a new one.
+        let mut map = Block::new(1544, version(4));
+        map.put(16, self.session.input);
+        self.session
+            .call("MapInputResource", MAP_INPUT, map.ptr())
+            .map_err(|e| e.on(self.lease.device()))?;
+        let mapped: Handle = map.get(24);
+        let packet = self.encode_mapped(mapped, map.get(32), keyframe);
+        let unmapped = self.session.call("UnmapInputResource", UNMAP_INPUT, mapped);
+        packet
+            .and_then(|packet| unmapped.map(|()| packet))
+            .map_err(|e| e.on(self.lease.device()))
+    }
+
+    fn set_rate(&mut self, rate: Rate) -> Res<bool> {
+        let before = self.rate;
+        set_rate(&mut self.preset, self.settings, rate);
         let mut change = Block::new(1824, version(1) | TOP);
         // `init` is a structure inside this one; it points to the new rate.
         change.0[1..1 + self.init.0.len()].copy_from_slice(&self.init.0);
@@ -525,17 +552,59 @@ impl Encoder {
             .session
             .call("ReconfigureEncoder", RECONFIGURE, change.ptr());
         if result.is_err() {
-            set_rate(&mut self.preset, before);
+            set_rate(&mut self.preset, self.settings, before);
+        } else {
+            self.rate = rate;
         }
-        result.map_err(|e| e.on(self.lease.device()))
+        result
+            .map(|()| false)
+            .map_err(|e| e.on(self.lease.device()))
+    }
+
+    fn settings(&self) -> Facts {
+        let rate = PRESET_CONFIG + RATE;
+        let number = |offset| self.preset.get::<u32>(rate + offset).to_string();
+        let mut facts = match self.rate {
+            Rate::Bitrate(_) => vec![
+                ("rate control", "variable".into()),
+                ("bitrate", number(20)),
+                ("highest bitrate", number(24)),
+                ("buffer in bits", number(28)),
+            ],
+            Rate::Quantiser(_) => vec![
+                ("rate control", "constant quantiser".into()),
+                ("quantiser", number(8)),
+            ],
+        };
+        let speed = match self.settings.preset {
+            Preset::Fast => "P1",
+            Preset::Balanced => "P4",
+            Preset::Quality => "P7",
+        };
+        facts.push(("preset", format!("{speed}, ultra low latency")));
+        facts
     }
 }
 
-/// The average is the maximum: a limit, of which a quiet screen takes little.
-fn set_rate(preset: &mut Block, bitrate: u32) {
-    let rate = PRESET_CONFIG + RATE;
-    preset.put(rate + 20, bitrate);
-    preset.put(rate + 24, bitrate);
-    preset.put(rate + 28, bitrate); // a second's worth of buffer
-    preset.put(rate + 32, bitrate);
+fn set_rate(preset: &mut Block, settings: Settings, rate: Rate) {
+    let at = PRESET_CONFIG + RATE;
+    match rate {
+        // The average is the maximum: a limit, of which a quiet screen takes little.
+        Rate::Bitrate(bitrate) => {
+            preset.put(at + 4, VARIABLE_BITRATE);
+            preset.put(at + 20, bitrate);
+            preset.put(at + 24, bitrate);
+            // A second's worth unless told otherwise, all of it there at the start.
+            let buffer = settings.buffer_bits(bitrate).unwrap_or(bitrate as u64);
+            let buffer = buffer.min(u32::MAX as u64) as u32;
+            preset.put(at + 28, buffer);
+            preset.put(at + 32, buffer);
+        }
+        Rate::Quantiser(quantiser) => {
+            preset.put(at + 4, CONSTANT_QUANTISER);
+            for picture_type in [8, 12, 16] {
+                preset.put(at + picture_type, quantiser as u32);
+            }
+        }
+    }
 }

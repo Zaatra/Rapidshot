@@ -17,13 +17,21 @@ import sys
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     command = argv.pop(0) if argv else ""
+    if command in ("benchmark", "plan"):
+        # This program is our own, so nobody has to decide it.
+        from rapidshot.util.dpi import settle_process_awareness
+        settle_process_awareness(quiet=True)
     if command == "benchmark":
         # Imported here so that `import rapidshot` never pays for the harness.
         from rapidshot._bench.cli import main as benchmark
         return benchmark(argv)
     if command == "diagnose":
+        import warnings
+
         import rapidshot
-        print(rapidshot.diagnose())
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", FutureWarning)      # Nobody can act on it here.
+            print(rapidshot.diagnose())
         return 0
     if command == "plan":
         return _plan(argv)

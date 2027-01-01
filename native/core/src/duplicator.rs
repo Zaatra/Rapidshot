@@ -108,13 +108,13 @@ fn dpi_awareness_name(awareness: i32) -> &'static str {
 /// time); with DuplicateOutput1 accepted here, that no longer happens, and an
 /// unaware caller's `DesktopCoordinates` stay scaled while the texture is not.
 /// Measured 2026-11-11 at 125%; it turned the remote helper's stream black.
-struct PerMonitorDpiForThisThread {
+pub(crate) struct PerMonitorDpiForThisThread {
     previous: Option<DPI_AWARENESS_CONTEXT>,
     before: i32,
 }
 
 impl PerMonitorDpiForThisThread {
-    fn enter() -> Self {
+    pub(crate) fn enter() -> Self {
         let before = thread_dpi_awareness();
         if before == DPI_AWARENESS_PER_MONITOR_AWARE.0 {
             return Self {
@@ -407,6 +407,8 @@ pub struct Duplicator {
     pub rects_coalesced: bool,
     pub protected_content_detected: bool,
     pub cursor_visible: bool,
+    /// QPC of the pointer's last move or change; 0 before the first.
+    pub last_mouse_update_time: i64,
     pub pointer_position: PointerPosition,
     pub pointer_shape: Option<PointerShape>,
     pub last_error: String,
@@ -438,6 +440,7 @@ impl Duplicator {
             rects_coalesced: false,
             protected_content_detected: false,
             cursor_visible: false,
+            last_mouse_update_time: 0,
             pointer_position: PointerPosition::default(),
             pointer_shape: None,
             last_error: String::new(),
@@ -756,6 +759,7 @@ impl Duplicator {
                 visible: p.Visible.as_bool(),
             };
             self.cursor_visible = p.Visible.as_bool();
+            self.last_mouse_update_time = info.LastMouseUpdateTime;
         }
 
         if info.LastPresentTime == 0 {

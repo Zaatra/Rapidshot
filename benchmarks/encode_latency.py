@@ -103,20 +103,37 @@ ENCODERS = {
                 "rate_control": "cbr"},
     "libx264": {"preset": "ultrafast", "tune": "zerolatency"},
 }
+ENCODERS["hevc_mf"] = ENCODERS["h264_mf"]
+ENCODERS["av1_qsv"] = {"preset": "veryfast", "async_depth": "1", "low_power": "1"}
 # The same two on Quick Sync's fixed-function engine, which FFmpeg leaves to the
 # driver, and this driver answers with the shader-assisted one.
 for _name in ("h264_qsv", "hevc_qsv"):
     ENCODERS[_name + ":low-power"] = {**ENCODERS[_name], "low_power": "1"}
 DECODERS = {"h264": "h264", "hevc": "hevc", "av1": "libdav1d", "libx264": "h264"}
-PATHS = ("gpu-nv12", "gpu-cuda", "vpl", "nvenc", "encoder", "cpu-bgra")
-GPU_PATHS = ("gpu-nv12", "gpu-cuda", "vpl", "nvenc", "encoder")
+PATHS = ("gpu-nv12", "gpu-cuda", "vpl", "nvenc", "mf", "encoder", "cpu-bgra")
+GPU_PATHS = ("gpu-nv12", "gpu-cuda", "vpl", "nvenc", "mf", "encoder")
 #: Built with: cargo build --release --manifest-path native/Cargo.toml
-#: -p rapidshot-core --bin vpl_encode --bin nvenc_encode
+#: -p rapidshot-core --bin vpl_encode --bin nvenc_encode --bin mf_encode
 PROTOTYPES = Path(__file__).resolve().parents[1] / "native" / "target" / "release"
 #: The oneVPL prototype's cases: the driver's own choice of encoder engine, the
 #: fixed-function one, or the shader-assisted one.
-VPL_OUTPUTS = ("texture", "--low-power", "--no-low-power")
-NEEDS = {"gpu-cuda": "_nvenc", "vpl": "_qsv", "nvenc": "_nvenc",
+VPL_OUTPUTS = {"texture": [], "--low-power": ["--low-power"], "--no-low-power": ["--no-low-power"],
+               # As rapidshot.Encoder sets it, and AV1's own choices on top.
+               "vbr": ["--low-power", "--rate", "vbr"],
+               **{f"vbr-u{u}": ["--low-power", "--rate", "vbr", "--usage", str(u)]
+                  for u in (1, 4)},
+               **{f"vbr-q{q}": ["--low-power", "--rate", "vbr", "--min-qp", str(q)]
+                  for q in (40, 60, 80)}}
+#: Media Foundation's: as measured in November, and with what makes it fast.
+_MF_TUNED = ["--timer-1ms", "--own-device", "--wait-packet", "--remoting", "--strip-padding"]
+MF_OUTPUTS = {"texture": [], "tuned": _MF_TUNED,
+              **{f"tuned-{rate}": [*_MF_TUNED, "--rate", rate]
+                 for rate in ("vbr", "peak", "low-delay")},
+              **{f"tuned-q{q}": [*_MF_TUNED, "--quality-vs-speed", str(q)] for q in (0, 50, 100)},
+              # Microsoft's own encoder, on the CPU.
+              "software": ["--software"],
+              "software-tuned": ["--software", "--settings-first", "--buffer", "4000000"]}
+NEEDS = {"gpu-cuda": "_nvenc", "vpl": "_qsv", "nvenc": "_nvenc", "mf": "_mf",
          "encoder": ("_qsv", "_nvenc")}
 MODES = ("sync", "reuse", "pipelined")
 BITRATE = 20_000_000
@@ -541,8 +558,9 @@ def run_prototype(path, encoder, seconds, log, hz, mode, output, verify=False):
     import av
 
     if path == "vpl":
-        options = ["--depth", "1" if mode == "reuse" else "2",
-                   *([] if output == "texture" else [output])]
+        options = ["--depth", "1" if mode == "reuse" else "2", *VPL_OUTPUTS[output]]
+    elif path == "mf":
+        options = MF_OUTPUTS[output]
     elif mode == "reuse":
         options = ["--input", "bgra" if output == "bgra" else "nv12"]
     else:
@@ -572,6 +590,8 @@ def run_prototype(path, encoder, seconds, log, hz, mode, output, verify=False):
                     file, np.uint8)[:width * height].reshape(height, width)
     if run["error"] or run["failure"]:
         raise RuntimeError(f"{path}_encode: {run['error'] or run['failure']}")
+    if path == "mf":            # its packets carry their time, in 100 ns, not a number
+        run["packets"] = [(round(at * hz / 1e7), out, size) for at, out, size in run["packets"]]
     packets, at = [], 0
     for pts, _out, size in run["packets"]:
         packet = av.Packet(data[at:at + size])
@@ -787,6 +807,34 @@ METRICS = ("fps", "latency_ms_p50", "latency_ms_p95", "latency_ms_max",
            "identity_checked", "identity_errors", "pipeline_drops")
 
 
+def _page(width, height, step):
+    """A page of small text for latency_source.exe to show, as its scene arguments."""
+    import tempfile
+
+    from PIL import Image, ImageDraw, ImageFont
+
+    tall = 2 * height
+    image = Image.new("RGB", (width, tall), "white")
+    draw, words = ImageDraw.Draw(image), random.Random(5)
+    fonts = [ImageFont.truetype(f"C:/Windows/Fonts/{name}", 15)
+             for name in ("segoeui.ttf", "consola.ttf")]
+    for column in range(3):
+        left = column * width // 3
+        if column == 2:
+            draw.rectangle((left, 0, width, tall), fill=(30, 34, 42))
+        for y in range(24, tall - 20, 22):
+            line = " ".join("".join(words.choices("abcdefghijklmnoprstuvwxyz0123456789", k=words.randint(2, 9)))
+                            for _ in range(words.randint(3, 11)))
+            ink = words.choice([(224, 108, 117), (152, 195, 121), (220, 223, 228)]) \
+                if column == 2 else words.choice([(0, 0, 0), (0, 0, 0), (60, 60, 60), (0, 80, 190)])
+            draw.text((left + 14, y), line, fill=ink, font=fonts[column % 2])
+    path = Path(tempfile.gettempdir()) / f"encode-page-{width}x{tall}.bgra"
+    # Always the same picture, and another run may be reading it.
+    if not path.exists() or path.stat().st_size != width * tall * 4:
+        path.write_bytes(image.convert("RGBA").tobytes("raw", "BGRA"))
+    return str(path), str(width), str(tall), "0", str(step)
+
+
 def aggregate(runs):
     out = {"path": runs[0]["path"], "encoder": runs[0]["encoder"], "mode": runs[0]["mode"],
            "nv12_output": runs[0].get("nv12_output", "buffer"),
@@ -817,7 +865,7 @@ def report(rows, meta):
         f"of every case once, each round shuffled (seed {meta['seed']}). "
         "Medians, with the min-max range in brackets where runs differed. Latency is from the test source's Present() "
         "to the packet in hand, for frames identified by decoding the stream. "
-        f"{BITRATE // 1_000_000} Mbps CBR, no B-frames.",
+        f"{BITRATE / 1e6:g} Mbps, no B-frames.",
         "",
         "| path | mode | encoder | fps | latency p50 ms | latency p95 ms | present->capture ms "
         "| capture->NV12 ms | encode p50 / p95 ms | CPU ms/frame | Mbps | PSNR median / min dB | frames replaced unencoded |",
@@ -862,7 +910,7 @@ def main(argv=None):
     parser.add_argument("--vpl-power", choices=VPL_OUTPUTS, action="append",
                         help="vpl: which encoder engine; default the driver's choice")
     parser.add_argument("--verify", action="store_true",
-                        help="vpl, nvenc, encoder: read back every 10th input for PSNR; "
+                        help="vpl, nvenc, mf, encoder: read back every 10th input for PSNR; "
                              "its times do not count")
     parser.add_argument("--case", action="append", metavar="PATH/OUTPUT/MODE/ENCODER",
                         help="exactly these cases, instead of every combination")
@@ -870,8 +918,13 @@ def main(argv=None):
     parser.add_argument("--repeats", type=int, default=5)
     parser.add_argument("--seed", type=int)
     parser.add_argument("--pause", type=float, default=1.0)
+    parser.add_argument("--picture", choices=("motion", "page", "scroll"), default="motion",
+                        help="what is on the screen: coloured motion, or a page of text (needs "
+                             "Pillow), still or scrolling")
+    parser.add_argument("--bitrate", type=int, default=BITRATE, help="bits a second")
     parser.add_argument("--json", type=Path)
     args = parser.parse_args(argv)
+    globals()["BITRATE"] = args.bitrate
 
     from rapidshot.planner import _Source
     from rapidshot.util.pixel_age import PresentLog
@@ -883,13 +936,14 @@ def main(argv=None):
     modes = args.mode or ["sync"]
     outputs = args.nv12_output or ["buffer"]
     takes = {"gpu-nv12": ("buffer", "texture"), "gpu-cuda": ("buffer", "frame"),
-             "vpl": VPL_OUTPUTS, "nvenc": ("texture", "bgra"), "encoder": ("release", "held", "bus", "bus+detector"),
+             "vpl": VPL_OUTPUTS, "mf": MF_OUTPUTS, "nvenc": ("texture", "bgra"), "encoder": ("release", "held", "bus", "bus+detector"),
              "cpu-bgra": ("buffer",)}
     cases = [(p, e, m, o) for p in (args.path or PATHS) for e in (args.encoder or ENCODERS)
              for m in modes if m == "sync" or p in GPU_PATHS
              if p not in NEEDS or (m != "sync" and e.endswith(NEEDS[p]))
              for o in ((args.vpl_power or ["texture"]) if p == "vpl"
                        else ["release"] if p == "encoder"
+                       else ["tuned"] if p == "mf"
                        else outputs if p in GPU_PATHS else ["buffer"]) if o in takes[p]]
     if args.case:
         cases = [(p, e, m, o) for p, o, m, e in (c.split("/") for c in args.case)]
@@ -919,7 +973,9 @@ def main(argv=None):
     logging.getLogger("libav").propagate = False
 
     runs, failed, unhealthy = {}, [], []
-    source = _Source(width, height, hz)
+    scene = _page(width, height, 0 if args.picture == "page" else 3) \
+        if args.picture != "motion" else ()
+    source = _Source(width, height, hz, scene)
     log = PresentLog(source.log_path, source.frequency)
     try:
         for index, (path, encoder, mode, output, repeat) in enumerate(jobs, 1):
@@ -927,7 +983,7 @@ def main(argv=None):
                   file=sys.stderr, flush=True)
             libav.clear()
             try:
-                if path in ("vpl", "nvenc"):
+                if path in ("vpl", "nvenc", "mf"):
                     result = run_prototype(path, encoder, args.seconds, log, hz, mode, output,
                                            args.verify)
                 elif path == "encoder":

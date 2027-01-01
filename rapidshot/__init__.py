@@ -45,8 +45,12 @@ from rapidshot.preprocess import to_nchw
 from rapidshot.geometry import TensorGeometry
 from rapidshot.identity import FrameId
 from rapidshot.recovery import CaptureGap
+from rapidshot.change_tracker import ChangeTracker
 from rapidshot.tile_stream import ChangeSubscription, TileReader
 from rapidshot.changes import ChangeAuditStats, ChangedFrame, ChangeSet, TiledFrame
+from rapidshot.frame_view import FrameView
+from rapidshot.recording import RecordedImage, Recorder, Recording
+from rapidshot.monitor_group import BundlePart, FrameBundle, MonitorGroup
 from rapidshot.memory_pool import BufferReleasedError, PoolExhaustedError
 from rapidshot.sources import Monitor, Window, Region
 
@@ -60,7 +64,10 @@ try:
     )
     from rapidshot.tensor_stream import TensorStream
     from rapidshot.frame_bus import FrameReader, PacketReader, SharedFrameBus, TensorReader
-    from rapidshot.encoder import EncodedPacket, Encoder, EncoderUnavailable
+    from rapidshot.encoder import (
+        EncodedPacket, Encoder, EncoderChoice, EncoderTimeout, EncoderUnavailable,
+    )
+    from rapidshot.picture_check import PictureCheck
 except Exception:  # pragma: no cover - only when the extension is absent
     GpuConverter = None
     GpuTensor = None
@@ -68,7 +75,8 @@ except Exception:  # pragma: no cover - only when the extension is absent
     CrossAdapterRequired = None
     TensorStream = None
     SharedFrameBus = FrameReader = TensorReader = PacketReader = None
-    Encoder = EncodedPacket = EncoderUnavailable = None
+    Encoder = EncodedPacket = EncoderChoice = EncoderTimeout = EncoderUnavailable = None
+    PictureCheck = None
 
 try:
     from rapidshot.core.hdr import HdrClippedWarning
@@ -76,6 +84,11 @@ except Exception:  # pragma: no cover - capture itself is unavailable then
     class HdrClippedWarning(RuntimeWarning):
         """HDR is on, but this display's capture is clipped at 80 nits."""
 
+from rapidshot.util.errors import (
+    MisuseError, NotPossibleError, RapidshotError, SourceGoneError, TryAgainError, UnavailableError,
+)
+from rapidshot.util.dpi import set_process_dpi_aware
+from rapidshot.util.failure import warn_caller
 from rapidshot.util.topology import SoftwareGpuWarning
 
 # Initialize logging
@@ -87,24 +100,21 @@ __all__ = [
     "diagnose",
     "create", "device_info", "output_info", "topology_info",
     "clean_up", "reset", "ScreenCapture",
-    "RapidshotError", "HeadlessError", "get_version_info",
+    "RapidshotError", "TryAgainError", "SourceGoneError", "UnavailableError", "MisuseError",
+    "HeadlessError", "ConfigurationError", "DeviceError", "OutputError", "get_version_info",
     "probe_topology", "GpuTopology", "AdapterInfo",
     "to_nchw",
     "GpuConverter", "GpuTensor", "TensorTransfer", "CrossAdapterRequired", "TensorGeometry",
     "TensorStream", "SharedFrameBus", "FrameReader", "TensorReader", "PacketReader", "HdrClippedWarning", "SoftwareGpuWarning",
-    "Encoder", "EncodedPacket", "EncoderUnavailable",
-    "Monitor", "Window", "Region", "plan", "ChangedFrame", "ChangeSet", "TiledFrame", "ChangeAuditStats",
-    "CaptureGap", "FrameId", "TileReader", "ChangeSubscription",
-    "BufferReleasedError", "PoolExhaustedError",
+    "Encoder", "EncodedPacket", "EncoderChoice", "EncoderTimeout", "EncoderUnavailable", "PictureCheck",
+    "Monitor", "Window", "Region", "plan", "ChangedFrame", "ChangeSet", "TiledFrame", "FrameView", "MonitorGroup", "FrameBundle", "BundlePart",
+    "Recorder", "Recording", "RecordedImage", "ChangeAuditStats",
+    "CaptureGap", "FrameId", "TileReader", "ChangeSubscription", "ChangeTracker",
+    "BufferReleasedError", "PoolExhaustedError", "set_process_dpi_aware",
 ]
 
-class RapidshotError(Exception):
-    """Base exception for Rapidshot errors."""
-    pass
-
-class DeviceError(RapidshotError):
-    """Exception raised for errors related to device operations."""
-    pass
+class DeviceError(UnavailableError):
+    """There is no such GPU, or none that can be used."""
 
 class HeadlessError(DeviceError):
     """Raised when no adapter drives a display, so there is nothing to duplicate.
@@ -118,13 +128,11 @@ class HeadlessError(DeviceError):
         self.topology = topology
 
 
-class OutputError(RapidshotError):
-    """Exception raised for errors related to output operations."""
-    pass
+class OutputError(UnavailableError):
+    """There is no such display."""
 
-class ConfigurationError(RapidshotError):
-    """Exception raised for errors related to configuration."""
-    pass
+class ConfigurationError(MisuseError):
+    """The settings given are wrong, do not go together, or not with what exists already."""
 
 class Singleton(type):
     """
@@ -284,6 +292,64 @@ class RapidshotFactory(metaclass=Singleton):
                 for d, outputs in enumerate(self.outputs)
                 for o, output in enumerate(outputs)]
 
+    def _place(self, device_idx, output_idx) -> Tuple[int, int]:
+        """The display that the two older options mean, checked."""
+        # Negative too: Python indexing would make -1 the last device under a
+        # cache key distinct from its positive index, so one output could get
+        # two cameras competing for its duplication.
+        if not 0 <= device_idx < len(self.devices):
+            error_msg = f"Invalid device index: {device_idx}, max index is {len(self.devices)-1}"
+            logger.error(error_msg)
+            raise DeviceError(error_msg)
+        if output_idx is None:
+            for idx, output in enumerate(self.outputs[device_idx]):
+                if self._is_primary(output):
+                    logger.info(f"Using primary monitor (output index {idx})")
+                    return device_idx, idx
+            logger.info("No primary monitor found, using first available output.")
+            return device_idx, 0
+        if not 0 <= output_idx < len(self.outputs[device_idx]):
+            error_msg = f"Invalid output index: {output_idx}, max index is {len(self.outputs[device_idx])-1}"
+            logger.error(error_msg)
+            raise OutputError(error_msg)
+        return device_idx, output_idx
+
+    def _is_primary(self, output) -> bool:
+        metadata = self.output_metadata.get(output.devicename)
+        return bool(metadata and metadata[1])
+
+    def _monitor_at(self, device_idx, output_idx):
+        """The ``Monitor`` for the two older options."""
+        from rapidshot.sources import Monitor
+
+        place = self._place(device_idx, output_idx)
+        return Monitor([(d, o) for d, o, _ in self._displays()].index(place))
+
+    def _warn_of_old_options(self, given, source, device_idx, output_idx, backend) -> None:
+        """Say what ``create()`` has to be given in 3.0 for the same camera."""
+        from rapidshot import planner
+        from rapidshot.sources import Monitor
+
+        here = self.outputs[device_idx][output_idx]
+        primary = [index for index, (_, _, output) in enumerate(self._displays()) if self._is_primary(output)]
+        monitor = self._monitor_at(device_idx, output_idx)
+        name = f"Monitor({monitor.index})"
+        new = []
+        # prefer_integrated can have led to another device.
+        if source is None and (device_idx or "device_idx" in given or "output_idx" in given):
+            if given.get("output_idx") is None and self._is_primary(here):
+                monitor, name = Monitor(), "Monitor()"
+            new.append(f"source=rapidshot.{name}")
+            if backend == "auto" and planner.cached_backend(self, monitor) not in (None, "dxgi"):
+                # With a source, "auto" goes by what was measured here.
+                new.append('backend="dxgi"')
+        elif source is None and primary and not self._is_primary(here):
+            warn_caller(
+                f"create() captures {name}, the first display of the first graphics adapter. RapidShot 3.0 "
+                f"captures the primary one, Monitor({primary[0]}). Name the one you want: "
+                f"create(source=rapidshot.{name}).", FutureWarning)
+        _warn_of_old_options(given, new)
+
     def _resolve_source(self, source, device_idx, output_idx, region):
         """Map a ``rapidshot.sources`` value onto ``(device_idx, output_idx, region)``.
 
@@ -292,7 +358,7 @@ class RapidshotFactory(metaclass=Singleton):
         """
         from rapidshot.sources import Monitor, Region, Window
 
-        if device_idx != 0 or output_idx is not None:
+        if device_idx or output_idx is not None:
             raise ConfigurationError(
                 f"source={source} names the display; leave device_idx and "
                 f"output_idx at their defaults (got device_idx={device_idx}, "
@@ -332,7 +398,7 @@ class RapidshotFactory(metaclass=Singleton):
                 names = ", ".join(t[2].devicename for t in touching)
                 raise ConfigurationError(
                     f"{source} spans more than one display ({names}); one "
-                    "capture delivers one display's pixels.")
+                    "camera delivers one display's pixels. Use rapidshot.MonitorGroup(source).")
             d, o, output, (left, top, right, bottom) = touching[0]
             if (source.left < left or source.top < top
                     or source.right > right or source.bottom > bottom):
@@ -354,6 +420,46 @@ class RapidshotFactory(metaclass=Singleton):
 
         raise ConfigurationError(
             f"source must be rapidshot.Monitor, Window or Region, got {source!r}")
+
+    def _indices_for_group(self, source) -> list:
+        """The displays of a ``MonitorGroup``, as ``Monitor(index)`` counts them."""
+        from rapidshot.sources import Monitor, Region
+
+        displays = self._displays()
+        if source is None:
+            return list(range(len(displays)))
+        if isinstance(source, Region):
+            found = []
+            for index, (_, _, output) in enumerate(displays):
+                bounds = output.desc.DesktopCoordinates
+                if (source.left < bounds.right and source.right > bounds.left
+                        and source.top < bounds.bottom and source.bottom > bounds.top):
+                    found.append(index)
+            if not found:
+                raise OutputError(f"{source} is not on any display.")
+            return found
+        monitors = [source] if isinstance(source, Monitor) else list(source)
+        if not monitors or not all(isinstance(monitor, Monitor) for monitor in monitors):
+            raise ConfigurationError("source must be a rapidshot.Region, a list of rapidshot.Monitor, or None, "
+                                     f"got {source!r}")
+        places = [(d, o) for d, o, _ in displays]
+        found = [places.index(self._resolve_source(monitor, None, None, None)[:2]) for monitor in monitors]
+        if len(set(found)) != len(found):
+            raise ConfigurationError("source names a display twice: " + ", ".join(map(str, monitors)))
+        return found
+
+    def _create_for_group(self, index, *, backend, cursor) -> "ScreenCapture":
+        """A camera that only its ``MonitorGroup`` uses: another user would take images from it."""
+        from rapidshot.sources import Monitor
+
+        existing = {id(camera) for camera in self._screencapture_instances.values()}
+        camera = self.create(source=Monitor(index), output_color="BGRA", backend=backend, cursor=cursor,
+                             timeout_ms=0, pool_size_frames=1)
+        if id(camera) in existing:
+            raise ConfigurationError(f"Monitor({index}) already has a camera. Release it before making a "
+                                     "MonitorGroup with this display, or use another backend.")
+        camera._factory_config = {"group": True}
+        return camera
 
     def _resolve_backend(self, backend, source) -> str:
         """The concrete backend for ``backend`` and ``source``.
@@ -398,38 +504,53 @@ class RapidshotFactory(metaclass=Singleton):
 
     def create(
         self,
-        device_idx: int = 0,
-        output_idx: int = None,
+        device_idx: Optional[int] = None,
+        output_idx: Optional[int] = None,
         region: tuple = None,
         output_color: str = "RGB",
-        nvidia_gpu: bool = False,
+        nvidia_gpu: Optional[bool] = None,
         max_buffer_len: int = 64,
-        prefer_integrated: bool = False,  # New parameter to force integrated GPU
+        prefer_integrated: Optional[bool] = None,
         pool_output: bool = True,
         timeout_ms: int = 10,
         pool_size_frames: int = 2,
         *,
         source=None,
         backend: str = "auto",
+        cursor: bool = False,
+        border: bool = False,
+        client_area: bool = False,
+        raise_on_failure: bool = False,
+        output_memory: Optional[str] = None,
     ) -> "ScreenCapture":
         """
         Create a ScreenCapture instance.
 
         Args:
-            source: What to capture -- ``rapidshot.Monitor``, ``Window`` or
-                ``Region``. When given, it replaces ``device_idx`` and
+            source: What to capture -- ``rapidshot.Monitor``, ``Window``,
+                ``Region`` or ``Recording``. When given, it replaces ``device_idx`` and
                 ``output_idx`` (leave those at their defaults); ``region``
                 still crops within a ``Monitor`` and must not be combined with
                 a ``Region``. None keeps the 2.6 behaviour exactly.
             backend: ``"auto"``, ``"dxgi"`` (Desktop Duplication) or ``"wgc"``
                 (Windows.Graphics.Capture).
-            device_idx: Device index
-            output_idx: Output index (None for primary)
+            cursor: Draw the mouse pointer into every image, on both backends. Off,
+                RapidShot does not draw it, and :attr:`Frame.cursor` tells where it is
+                (Desktop Duplication only). Needs rapidshot-native >= 0.10.0 with
+                Desktop Duplication.
+            border: Have Windows draw its yellow border on the screen around what is
+                captured, so that the person in front of it can see. Only
+                Windows.Graphics.Capture can.
+            client_area: Of a ``Window``, capture only what is inside its title bar,
+                menu and frame. Needs rapidshot-native >= 0.10.0.
+            raise_on_failure, output_memory: See :func:`rapidshot.create`.
+            device_idx, output_idx: The older form of ``source=``. Gone in 3.0.
             region: Region to capture (left, top, right, bottom)
             output_color: Color format (RGB, RGBA, BGR, BGRA, GRAY)
-            nvidia_gpu: Whether to use NVIDIA GPU acceleration
+            nvidia_gpu: The older form of ``output_memory="gpu"``. Gone in 3.0.
             max_buffer_len: Maximum buffer length for capture
-            prefer_integrated: If True, will search for an integrated GPU (e.g., Intel) and select it.
+            prefer_integrated: Try an Intel GPU first. Gone in 3.0: every adapter is
+                tried anyway.
             pool_output: Reuse converted-frame buffers instead of allocating one
                 per frame (default since 2.0). grab() then returns a
                 PooledBuffer the caller must release. Pass False for the
@@ -451,13 +572,29 @@ class RapidshotFactory(metaclass=Singleton):
             raise RapidshotError(
                 "ScreenCapture is not available on this platform."
             ) from _capture_import_error
+        if isinstance(source, Recording):
+            return create(device_idx, output_idx, region, output_color, nvidia_gpu, max_buffer_len,
+                          prefer_integrated, pool_output, timeout_ms, pool_size_frames, source=source,
+                          backend=backend, cursor=cursor, border=border, client_area=client_area,
+                          raise_on_failure=raise_on_failure, output_memory=output_memory)
+        given = _old_options(device_idx, output_idx, nvidia_gpu, prefer_integrated)
+        asked_for = backend
+        nvidia_gpu = _wants_gpu_memory(output_memory, nvidia_gpu)
         logger.debug(f"Creating ScreenCapture with device_idx={device_idx}, output_idx={output_idx}, nvidia_gpu={nvidia_gpu}, prefer_integrated={prefer_integrated}, source={source}, backend={backend}")
 
         if source is not None:
             device_idx, output_idx, region = self._resolve_source(
                 source, device_idx, output_idx, region)
+        device_idx = device_idx or 0
         auto = backend == "auto"
         backend = self._resolve_backend(backend, source)
+        window = getattr(source, "handle", None) if backend == "wgc" else None
+        if client_area and window is None:
+            raise ConfigurationError(
+                "client_area=True is for a window; it needs source=rapidshot.Window(...).")
+        if border and backend != "wgc":
+            raise ConfigurationError(
+                "border=True: Desktop Duplication has no border to show. Use backend='wgc'.")
 
         # If the user prefers an integrated GPU, try to find one automatically.
         # Not for an explicit source: that names the display, and switching
@@ -482,41 +619,17 @@ class RapidshotFactory(metaclass=Singleton):
                     "duplication is set up."
                 )
         
-        # Validate device index. Negative too: Python indexing would make -1
-        # the last device under a cache key distinct from its positive index,
-        # so one output could get two cameras competing for its duplication.
-        if not 0 <= device_idx < len(self.devices):
-            error_msg = f"Invalid device index: {device_idx}, max index is {len(self.devices)-1}"
-            logger.error(error_msg)
-            raise DeviceError(error_msg)
-            
+        device_idx, output_idx = self._place(device_idx, output_idx)
         device = self.devices[device_idx]
-        
-        # Auto-select primary output if not specified
-        if output_idx is None:
-            output_idx_list = []
-            for idx, output in enumerate(self.outputs[device_idx]):
-                metadata = self.output_metadata.get(output.devicename)
-                if metadata and metadata[1]:  # Is primary
-                    output_idx_list.append(idx)
-            if not output_idx_list:
-                output_idx = 0
-                logger.info("No primary monitor found, using first available output.")
-            else:
-                output_idx = output_idx_list[0]
-                logger.info(f"Using primary monitor (output index {output_idx})")
-        elif not 0 <= output_idx < len(self.outputs[device_idx]):
-            error_msg = f"Invalid output index: {output_idx}, max index is {len(self.outputs[device_idx])-1}"
-            logger.error(error_msg)
-            raise OutputError(error_msg)
-        
+
         # Validate color format
         valid_color_formats = ["RGB", "RGBA", "BGR", "BGRA", "GRAY"]
         if output_color not in valid_color_formats:
             error_msg = f"Invalid color format: {output_color}. Must be one of {valid_color_formats}"
             logger.error(error_msg)
             raise ConfigurationError(error_msg)
-        
+        self._warn_of_old_options(given, source, device_idx, output_idx, asked_for)
+
         # Check if instance already exists
         # The duplication preference is part of the capture configuration, not
         # merely a hint used during construction. On an Optimus system whose
@@ -527,7 +640,6 @@ class RapidshotFactory(metaclass=Singleton):
         # The backend is part of the key: one camera per output is a Desktop
         # Duplication rule (one duplication per output per process), not a
         # rule about outputs.
-        window = getattr(source, "handle", None) if backend == "wgc" else None
         instance_key = (device_idx, output_idx, bool(prefer_integrated), backend,
                         window)
         # Everything else the caller chose, as requested -- recorded before the
@@ -537,17 +649,32 @@ class RapidshotFactory(metaclass=Singleton):
         requested = {
             "region": tuple(region) if region is not None else None,
             "output_color": output_color,
-            "nvidia_gpu": bool(nvidia_gpu),
+            "output_memory": "gpu" if nvidia_gpu else "cpu",
             "max_buffer_len": max_buffer_len,
             "pool_output": bool(pool_output),
             "timeout_ms": timeout_ms,
             "pool_size_frames": pool_size_frames,
+            "cursor": bool(cursor),
+            "border": bool(border),
+            "client_area": bool(client_area),
+            "raise_on_failure": bool(raise_on_failure),
         }
         existing = self._screencapture_instances.get(instance_key)
         # A released camera stays in this weak cache for as long as anything
         # still references it -- including the variable about to be rebound in
         # `camera.release(); camera = rapidshot.create()`. Returning it would
         # hand back a camera that silently yields None forever.
+        if existing is not None and not getattr(existing, "released", False):
+            built_with = getattr(existing, "_factory_config", None)
+            if built_with is not None and "group" in built_with:
+                raise ConfigurationError(
+                    f"The camera for device {device_idx}, output {output_idx} belongs to a MonitorGroup. "
+                    "Release the group first, or use another backend.")
+            if getattr(existing, "_capture_permanently_failed", False):
+                # It can never capture again, and would hold on to the display.
+                logger.info("The camera there has failed for good. Releasing it and making a new one.")
+                existing.release()
+                existing = None
         if existing is not None and not getattr(existing, "released", False):
             built_with = getattr(existing, "_factory_config", None)
             if built_with is not None and built_with != requested:
@@ -575,7 +702,8 @@ class RapidshotFactory(metaclass=Singleton):
                 # geometry rather than the DXGI output's.
                 from rapidshot.core import wgc
 
-                output = (wgc.WindowGeometry(window) if window is not None
+                inside = {"client_area": True} if client_area else {}
+                output = (wgc.WindowGeometry(window, **inside) if window is not None
                           else wgc.WgcMonitorGeometry(output))
             
             if nvidia_gpu:
@@ -602,6 +730,9 @@ class RapidshotFactory(metaclass=Singleton):
                     pool_size_frames=pool_size_frames,
                     backend=backend,
                     source=source,
+                    cursor=cursor,
+                    border=border,
+                    raise_on_failure=raise_on_failure,
                 )
 
             try:
@@ -631,10 +762,16 @@ class RapidshotFactory(metaclass=Singleton):
             time.sleep(0.1)
             logger.info(f"Created new ScreenCapture instance for Device {device_idx}--Output {output_idx}")
             return screencapture
+        except RapidshotError as e:
+            # As it is: its class says whether to try again, or what else to do.
+            logger.error(f"Failed to create ScreenCapture instance: {e}")
+            raise
         except Exception as e:
             error_msg = f"Failed to create ScreenCapture instance: {e}"
             logger.error(error_msg)
-            raise RapidshotError(error_msg) from e
+            # An empty region, for example.
+            wrong = isinstance(e, (TypeError, ValueError))
+            raise (ConfigurationError if wrong else RapidshotError)(error_msg) from e
 
     def device_info(self) -> str:
         """
@@ -670,14 +807,15 @@ class RapidshotFactory(metaclass=Singleton):
             String with output information
         """
         ret = ""
-        for didx, outputs in enumerate(self.outputs):
-            for idx, output in enumerate(outputs):
-                ret += f"Device[{didx}] Output[{idx}]: "
-                ret += f"Resolution:{output.resolution} Rotation:{output.rotation_angle} "
-                # An output attached after the metadata was read has no entry;
-                # create() already tolerates that, and this raised TypeError.
-                metadata = self.output_metadata.get(output.devicename)
-                ret += f"Primary:{metadata[1] if metadata else 'unknown'}\n"
+        for number, (didx, idx, output) in enumerate(self._displays()):
+            ret += f"Device[{didx}] Output[{idx}]: "
+            ret += f"Resolution:{output.resolution} Rotation:{output.rotation_angle} "
+            # An output attached after the metadata was read has no entry;
+            # create() already tolerates that, and this raised TypeError.
+            metadata = self.output_metadata.get(output.devicename)
+            ret += f"Primary:{metadata[1] if metadata else 'unknown'} "
+            bounds = output.desc.DesktopCoordinates
+            ret += f"Position:({bounds.left}, {bounds.top}) Source:Monitor({number})\n"
         return ret
 
     def clean_up(self) -> None:
@@ -753,38 +891,151 @@ def get_factory() -> "RapidshotFactory":
                 raise
         return __factory
 
+def _any_device():
+    """A GPU to play a recording on. It needs no display, so Windows' software one will do."""
+    try:
+        return get_factory().devices[0]
+    except RapidshotError as error:
+        for adapter in enum_dxgi_adapters() if _io_import_error is None else ():
+            try:
+                return Device(adapter)
+            except Exception as why:
+                logger.debug(f"An adapter could not be opened: {why}")
+        raise error
+
+
+def _old_options(device_idx, output_idx, nvidia_gpu, prefer_integrated) -> Dict[str, Any]:
+    """Those the caller gave. ``output_idx=None`` cannot be told from leaving it out."""
+    options = {"device_idx": device_idx, "output_idx": output_idx, "nvidia_gpu": nvidia_gpu,
+               "prefer_integrated": prefer_integrated}
+    return {name: value for name, value in options.items() if value is not None}
+
+
+def _warn_of_old_options(given, new) -> None:
+    """``new`` is what stands for the display, if the old options named one."""
+    if not given:
+        return
+    notes = []
+    if given.get("nvidia_gpu"):
+        new = [*new, 'output_memory="gpu"']
+        notes.append("It raises an error where CuPy or an NVIDIA GPU is missing, instead of falling back to NumPy.")
+    if "prefer_integrated" in given:
+        notes.append("prefer_integrated has no successor: every graphics adapter is tried.")
+    old = ", ".join(f"{name}={value!r}" for name, value in given.items())
+    instead = (f"Use create({', '.join(new)}), and give other options by name."
+               if new else f"Leave {'it' if len(given) == 1 else 'them'} out.")
+    warn_caller(" ".join([f"RapidShot 3.0 removes these options of create(): {old}. {instead}", *notes]),
+                DeprecationWarning)
+
+
+def _wants_gpu_memory(output_memory, nvidia_gpu) -> bool:
+    """Whether the camera is to deliver GPU arrays, from either form of that option."""
+    if output_memory is None:
+        return bool(nvidia_gpu)
+    if nvidia_gpu:
+        raise ConfigurationError("output_memory= replaces nvidia_gpu=; leave nvidia_gpu out.")
+    if output_memory not in ("cpu", "gpu"):
+        raise ConfigurationError(f"output_memory must be 'cpu' or 'gpu', got {output_memory!r}")
+    if output_memory == "gpu":
+        # Unlike nvidia_gpu=True: the caller would get arrays of another library.
+        try:
+            import cupy  # type: ignore[import-not-found]
+            found = cupy.cuda.runtime.getDeviceCount()
+        except Exception as error:
+            why: Optional[Exception] = error
+        else:
+            why = None if found else RuntimeError("no CUDA device")
+        if why is not None:
+            raise NotPossibleError(
+                "output_memory='gpu' delivers CuPy arrays, which need CuPy and an NVIDIA GPU: "
+                f"{why}. On any GPU, grab_frame() with GpuConverter keeps the image there.") from why
+    return output_memory == "gpu"
+
+
+def _play(recording, *, region, output_color, **options) -> "ScreenCapture":
+    from rapidshot.recording import _Player
+
+    valid_color_formats = ["RGB", "RGBA", "BGR", "BGRA", "GRAY"]
+    if output_color not in valid_color_formats:
+        raise ConfigurationError(f"Invalid color format: {output_color}. Must be one of {valid_color_formats}")
+    device = _any_device()
+    player = _Player(recording)
+    try:
+        saved = player.image.geometry.region
+        if region is None and saved not in ((0, 0, 0, 0), (0, 0, *player.resolution)):
+            region = saved
+        return ScreenCapture(output=player, device=device, region=region, output_color=output_color,
+                             backend=player.backend, source=recording, **options)
+    except BaseException:
+        player.close()
+        raise
+
+
 def create(
-    device_idx: int = 0,
-    output_idx: int = None,
+    device_idx: Optional[int] = None,
+    output_idx: Optional[int] = None,
     region: tuple = None,
     output_color: str = "RGB",
-    nvidia_gpu: bool = False,
+    nvidia_gpu: Optional[bool] = None,
     max_buffer_len: int = 64,
-    prefer_integrated: bool = False,  # New parameter passed to factory
+    prefer_integrated: Optional[bool] = None,
     pool_output: bool = True,
     timeout_ms: int = 10,
     pool_size_frames: int = 2,
     *,
     source=None,
     backend: str = "auto",
+    cursor: bool = False,
+    border: bool = False,
+    client_area: bool = False,
+    raise_on_failure: bool = False,
+    output_memory: Optional[str] = None,
 ) -> "ScreenCapture":
     """
     Create a ScreenCapture instance.
     
     Args:
         source: What to capture: ``rapidshot.Monitor(index)``,
-            ``rapidshot.Window(handle)`` or ``rapidshot.Region(l, t, r, b)``.
-            Replaces ``device_idx``/``output_idx``; None keeps the 2.6
-            behaviour exactly.
+            ``rapidshot.Window(handle)``, ``rapidshot.Region(l, t, r, b)`` or
+            ``rapidshot.Recording(path)``.
+            Replaces ``device_idx``/``output_idx``, with which it cannot be
+            combined: :func:`output_info` shows which ``Monitor`` each pair is.
+            None keeps the 2.6 behaviour exactly.
         backend: ``"auto"``, ``"dxgi"`` (Desktop Duplication) or ``"wgc"``
             (Windows.Graphics.Capture).
-        device_idx: Device index
-        output_idx: Output index (None for primary)
+        cursor: Draw the mouse pointer into every image, on both backends. Off,
+            RapidShot does not draw it, and :attr:`Frame.cursor` tells where it is
+            (Desktop Duplication only). Needs rapidshot-native >= 0.10.0 with
+            Desktop Duplication.
+        border: Have Windows draw its yellow border on the screen around what is
+            captured, so that the person in front of it can see. Only
+            Windows.Graphics.Capture can.
+        client_area: Of a ``Window``, capture only what is inside its title bar,
+            menu and frame. Needs rapidshot-native >= 0.10.0.
+        output_memory: Where :meth:`~ScreenCapture.grab` puts the pixels: ``"cpu"``,
+            the default, for NumPy arrays, or ``"gpu"`` for arrays in GPU memory,
+            converted there. Those are CuPy arrays, so that needs an NVIDIA GPU
+            today, and raises an :class:`~rapidshot.UnavailableError` without. On
+            any GPU, :meth:`~ScreenCapture.grab_frame` with ``GpuConverter`` keeps
+            the image on the GPU.
+        raise_on_failure: When there will never be another image, have every call
+            that returns one raise, as from RapidShot 3.0: a
+            :class:`~rapidshot.SourceGoneError` once the window was closed or
+            capture has failed for good, a :class:`~rapidshot.MisuseError` once the
+            camera was released. Off, they return None (``shot()`` False), the same
+            as when nothing is new, and the first one gives a ``FutureWarning``. What
+            passes by itself, such as a locked PC, is None either way; see
+            :attr:`ScreenCapture.suspended_reason`.
+        device_idx, output_idx: The older form of ``source=``. Gone in 3.0. Without an
+            ``output_idx``, the primary display if it is on that device, or else its
+            first one.
         region: Region to capture (left, top, right, bottom)
         output_color: Color format (RGB, RGBA, BGR, BGRA, GRAY)
-        nvidia_gpu: Whether to use NVIDIA GPU acceleration
+        nvidia_gpu: The older form of ``output_memory="gpu"``. Where that cannot be
+            had it logs a warning and delivers NumPy arrays instead. Gone in 3.0.
         max_buffer_len: Maximum buffer length for capture
-        prefer_integrated: If True, forces selection of an integrated GPU if available.
+        prefer_integrated: Try an Intel GPU first. Gone in 3.0: every adapter is tried
+            anyway.
         pool_output: Reuse converted-frame buffers (default since 2.0); grab()
             then returns a PooledBuffer the caller must release. Pass False
             for the pre-2.0 behaviour of a freshly allocated array.
@@ -792,6 +1043,18 @@ def create(
     Returns:
         ScreenCapture instance
     """
+    if isinstance(source, Recording):
+        named = {"device_idx": device_idx, "output_idx": output_idx or 0, "prefer_integrated": prefer_integrated,
+                 "backend": backend != "auto", "cursor": cursor, "border": border, "client_area": client_area}
+        if any(named.values()):
+            raise ConfigurationError(
+                f"{', '.join(name for name, value in named.items() if value)}: what is in a recording was "
+                "decided when it was made.")
+        _warn_of_old_options(_old_options(device_idx, output_idx, nvidia_gpu, prefer_integrated), [])
+        return _play(source, region=region, output_color=output_color,
+                     nvidia_gpu=_wants_gpu_memory(output_memory, nvidia_gpu),
+                     max_buffer_len=max_buffer_len, pool_output=pool_output, timeout_ms=timeout_ms,
+                     pool_size_frames=pool_size_frames, raise_on_failure=raise_on_failure)
     factory = get_factory()
     return factory.create(
         device_idx=device_idx,
@@ -806,6 +1069,11 @@ def create(
         pool_size_frames=pool_size_frames,
         source=source,
         backend=backend,
+        cursor=cursor,
+        border=border,
+        client_area=client_area,
+        raise_on_failure=raise_on_failure,
+        output_memory=output_memory,
     )
 
 def plan(source=None, consumer=None, size=None, calibrate=False, seconds=2.0):
@@ -837,7 +1105,9 @@ def output_info() -> str:
     Get information about available outputs.
 
     Returns:
-        String with output information
+        A line for each display: its indices, size and rotation, whether it is the
+        primary one, its top left corner on the desktop, and the ``Monitor`` to give
+        ``create(source=...)`` for it.
     """
     factory = get_factory()
     return factory.output_info()
@@ -1020,6 +1290,8 @@ def diagnose(probe_gpu: bool = False) -> str:
     this output alone, and asking a user to run one command beats asking them
     to run six and paste the results in the right order.
     """
+    from rapidshot.util.dpi import awareness_name, process_awareness
+
     report = capabilities(probe_gpu=probe_gpu)
     lines = ["RapidShot diagnostics", "=" * 21, ""]
 
@@ -1037,7 +1309,8 @@ def diagnose(probe_gpu: bool = False) -> str:
     plat = report["platform"]
     lines += ["", f"platform : {plat.get('os')}",
               f"python   : {plat.get('python')}",
-              f"cpu      : {plat.get('processor')}"]
+              f"cpu      : {plat.get('processor')}",
+              f"scaling  : this program is {awareness_name(process_awareness())}"]
 
     capture = report["capture"]
     lines += ["", "capture"]

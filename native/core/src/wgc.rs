@@ -56,15 +56,16 @@ use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
 use windows::Win32::Foundation::{
-    CloseHandle, E_INVALIDARG, HANDLE, HMODULE, HWND, RPC_E_CHANGED_MODE,
+    CloseHandle, E_INVALIDARG, HANDLE, HMODULE, HWND, POINT, RECT, RPC_E_CHANGED_MODE,
 };
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_BIND_RENDER_TARGET,
-    D3D11_BIND_SHADER_RESOURCE, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
+    D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
 };
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
-use windows::Win32::Graphics::Gdi::HMONITOR;
+use windows::Win32::Graphics::Gdi::{ClientToScreen, HMONITOR};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_PIN};
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
@@ -73,7 +74,10 @@ use windows::Win32::System::WinRT::Direct3D11::{
 };
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
-use windows::Win32::UI::WindowsAndMessaging::IsWindow;
+use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, IsIconic, IsWindow};
+
+use crate::duplicator::PerMonitorDpiForThisThread;
+use crate::screen::Area;
 
 type Result<T> = windows::core::Result<T>;
 
@@ -119,6 +123,132 @@ impl Format {
             Self::Fp16 => 10,
         }
     }
+}
+
+/// How to capture. The default is what [`WgcSession::new`] is usually given.
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    /// Frames the pool holds, 2 to 8.
+    pub buffers: i32,
+    /// Windows draws the mouse pointer into the image.
+    pub cursor: bool,
+    /// Windows draws a yellow border on the screen around what is captured.
+    pub border: bool,
+    /// Of a window only what is inside its frame, without title bar and menu. An error for
+    /// a monitor.
+    pub client_area: bool,
+    /// Shortest time between frames, in units of 100 ns.
+    pub min_update_interval_100ns: i64,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            buffers: DEFAULT_BUFFERS,
+            cursor: false,
+            border: false,
+            client_area: false,
+            min_update_interval_100ns: 10_000,
+        }
+    }
+}
+
+/// The client area of a window, as a part of its captured image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Client {
+    /// As Windows gives it, which tells when it has changed.
+    size: (i32, i32),
+    part: D3D11_BOX,
+}
+
+/// Where the client area of a window is on the desktop, in physical pixels whatever the
+/// scaling of the display, the window or the calling program. What reaches out of the
+/// window's frame is left off: WGC does not capture it, and a maximised window can have
+/// some. `None` for a minimised window, or one without a client area.
+pub fn client_area(window: isize) -> Option<Area> {
+    let (client, frame) = client_and_frame(HWND(window as *mut _))?;
+    let (left, top) = (client.left.max(frame.left), client.top.max(frame.top));
+    let (right, bottom) = (
+        client.right.min(frame.right),
+        client.bottom.min(frame.bottom),
+    );
+    (left < right && top < bottom).then(|| Area {
+        left,
+        top,
+        width: (right - left) as u32,
+        height: (bottom - top) as u32,
+    })
+}
+
+/// Both on the desktop. The frame is what WGC captures: without the drop shadow.
+fn client_and_frame(window: HWND) -> Option<(RECT, RECT)> {
+    // Windows answers in scaled pixels to a thread that did not say it knows better.
+    let _dpi = PerMonitorDpiForThisThread::enter();
+    let frame = || {
+        let mut frame = RECT::default();
+        let size = std::mem::size_of::<RECT>() as u32;
+        let out = (&mut frame as *mut RECT).cast();
+        unsafe { DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, out, size) }
+            .ok()
+            .map(|()| frame)
+    };
+    // A window on the move is somewhere else with each question, so ask until it is not.
+    let mut before = frame()?;
+    for _ in 0..50 {
+        let (width, height) = client_size(window)?;
+        let mut at = POINT::default();
+        if !unsafe { ClientToScreen(window, &mut at) }.as_bool() {
+            return None;
+        }
+        let after = frame()?;
+        if before == after {
+            let client = RECT {
+                left: at.x,
+                top: at.y,
+                right: at.x + width,
+                bottom: at.y + height,
+            };
+            return Some((client, after));
+        }
+        before = after;
+    }
+    None
+}
+
+/// `None` while it has none, as when minimised.
+fn client_size(window: HWND) -> Option<(i32, i32)> {
+    let _dpi = PerMonitorDpiForThisThread::enter();
+    let mut client = RECT::default();
+    let known = !unsafe { IsIconic(window) }.as_bool()
+        && unsafe { GetClientRect(window, &mut client) }.is_ok()
+        && !unsafe { IsIconic(window) }.as_bool();
+    (known && client.right > 0 && client.bottom > 0).then_some((client.right, client.bottom))
+}
+
+/// The client area within an image of `size`.
+fn client_part(target: Target, size: SizeInt32) -> Result<Client> {
+    let refused = |why: &str| windows::core::Error::new(E_INVALIDARG, why);
+    let Target::Window(handle) = target else {
+        return Err(refused("only a window has a client area"));
+    };
+    let (client, frame) = client_and_frame(HWND(handle as *mut _))
+        .ok_or_else(|| refused("the window shows no client area (minimised?)"))?;
+    let within = |from: i32, start: i32, length: i32| (from - start).clamp(0, length) as u32;
+    let part = D3D11_BOX {
+        left: within(client.left, frame.left, size.Width),
+        top: within(client.top, frame.top, size.Height),
+        front: 0,
+        right: within(client.right, frame.left, size.Width),
+        bottom: within(client.bottom, frame.top, size.Height),
+        back: 1,
+    };
+    if part.left >= part.right || part.top >= part.bottom {
+        return Err(refused("the client area is not inside the window"));
+    }
+    Ok(Client {
+        size: (client.right - client.left, client.bottom - client.top),
+        part,
+    })
 }
 
 /// One acquired frame, copied into the session's owned texture.
@@ -376,6 +506,8 @@ pub struct WgcSession {
     target: Target,
     format: Format,
     size: SizeInt32,
+    /// What to keep of the image, where that is not all of it.
+    client: Option<Client>,
     serial: u64,
     qpc_frequency: i64,
     /// The target went away (a closed window).
@@ -409,6 +541,29 @@ impl WgcSession {
         border: bool,
         min_update_interval_100ns: i64,
     ) -> Result<Self> {
+        let options = Options {
+            buffers,
+            cursor,
+            border,
+            min_update_interval_100ns,
+            ..Options::default()
+        };
+        Self::with_options(device, target, format, options)
+    }
+
+    pub fn with_options(
+        device: &ID3D11Device,
+        target: Target,
+        format: Format,
+        options: Options,
+    ) -> Result<Self> {
+        let Options {
+            buffers,
+            cursor,
+            border,
+            client_area,
+            min_update_interval_100ns,
+        } = options;
         if !(2..=8).contains(&buffers) {
             return Err(windows::core::Error::new(
                 E_INVALIDARG,
@@ -430,6 +585,11 @@ impl WgcSession {
                 "the capture target has no size (a closed window?)",
             ));
         }
+
+        let client = match client_area {
+            true => Some(client_part(target, size)?),
+            false => None,
+        };
 
         let refs_before = refcount(device);
         let dxgi: IDXGIDevice = device.cast()?;
@@ -508,6 +668,7 @@ impl WgcSession {
             target,
             format,
             size,
+            client,
             serial: 0,
             qpc_frequency: qpc_frequency(),
             gone: false,
@@ -516,8 +677,12 @@ impl WgcSession {
         })
     }
 
+    /// Of the images it gives.
     pub fn size(&self) -> (u32, u32) {
-        (self.size.Width as u32, self.size.Height as u32)
+        match &self.client {
+            Some(Client { part, .. }) => (part.right - part.left, part.bottom - part.top),
+            None => (self.size.Width as u32, self.size.Height as u32),
+        }
     }
 
     pub fn format(&self) -> Format {
@@ -577,7 +742,19 @@ impl WgcSession {
             ));
         }
 
-        let result = copy_out(live, self.format, &frame);
+        // A menu bar that comes or goes leaves the window as large as it was.
+        if let (Some(client), Target::Window(handle)) = (&self.client, self.target) {
+            match client_size(HWND(handle as *mut _)) {
+                Some(now) if now != client.size => {
+                    let _ = frame.Close();
+                    return Ok(Outcome::Resized(now.0 as u32, now.1 as u32));
+                }
+                _ => {}
+            }
+        }
+
+        let part = self.client.map(|client| client.part);
+        let result = copy_out(live, self.format, &frame, part);
         let system_relative = frame.SystemRelativeTime().map(|t| t.ticks()).unwrap_or(0);
         // Back to the pool at once: the copy is all that is kept.
         let _ = frame.Close();
@@ -691,11 +868,15 @@ fn copy_out(
     live: &mut Live,
     format: Format,
     frame: &Direct3D11CaptureFrame,
+    part: Option<D3D11_BOX>,
 ) -> Result<(usize, u32, u32)> {
     let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
     let surface: ID3D11Texture2D = unsafe { access.GetInterface()? };
     let mut desc = D3D11_TEXTURE2D_DESC::default();
     unsafe { surface.GetDesc(&mut desc) };
+    if let Some(part) = part {
+        (desc.Width, desc.Height) = (part.right - part.left, part.bottom - part.top);
+    }
 
     let reuse = matches!(&live.owned, Some((_, w, h)) if *w == desc.Width && *h == desc.Height);
     if !reuse {
@@ -706,7 +887,15 @@ fn copy_out(
         ));
     }
     let (owned, width, height) = live.owned.as_ref().expect("set above");
-    unsafe { live.context.CopyResource(owned, &surface) };
+    unsafe {
+        match part {
+            Some(part) => {
+                let context = &live.context;
+                context.CopySubresourceRegion(owned, 0, 0, 0, 0, &surface, 0, Some(&part));
+            }
+            None => live.context.CopyResource(owned, &surface),
+        }
+    };
     Ok((owned.as_raw() as usize, *width, *height))
 }
 

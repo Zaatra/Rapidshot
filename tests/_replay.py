@@ -218,6 +218,12 @@ class FakeStageSurface:
     def unmap(self):
         self.mapped = False
 
+    def _map_raw(self):
+        return self.map()
+
+    def _unmap_raw(self):
+        self.unmap()
+
 
 class FakeDuplicator:
     """update_frame() follows `script`, one step per call, repeating the last.
@@ -300,14 +306,14 @@ class FakeDuplicator:
 class FakeTimers:
     def __init__(self):
         self.created = self.cancelled = self.closed = 0
-        self.period_ms = None
+        self.due_s = None
         self.wait_result = 0
         self.cancel_error = None
         self.close_error = None
 
     def install(self, monkeypatch):
         monkeypatch.setattr(capture_module, "create_high_resolution_timer", self.create)
-        monkeypatch.setattr(capture_module, "set_periodic_timer", self.set_period)
+        monkeypatch.setattr(capture_module, "set_timer", self.set)
         monkeypatch.setattr(capture_module, "wait_for_timer", self.wait)
         monkeypatch.setattr(capture_module, "cancel_timer", self.cancel)
         monkeypatch.setattr(capture_module, "close_timer", self.close)
@@ -316,8 +322,8 @@ class FakeTimers:
         self.created += 1
         return 0xABC
 
-    def set_period(self, handle, period_ms):
-        self.period_ms = period_ms
+    def set(self, handle, seconds):
+        self.due_s = seconds
 
     def wait(self, handle, timeout):
         _real_sleep(0.001)
@@ -572,6 +578,7 @@ class Player(FakeTimers):
         self.caught_up = False
         self._numbers = {}
         self.waits = []
+        self.paced = False
         self.refused = 0            # duplicators asked for during an outage
         self.timeline = self.output = self.camera = None
 
@@ -627,10 +634,10 @@ class Player(FakeTimers):
             raise error("duplication was denied", hresult=-2147024891)
 
     def wait(self, handle, timeout):
-        """The capture thread's periodic timer."""
+        """The timer that the capture thread waits for its next tick with."""
         with self._changed:
+            tick = round(self.now + self.due_s * 1000, 6)
             while not self.camera._stop_capture_event.is_set():
-                tick = (self.now // self.period_ms + 1) * self.period_ms
                 if tick <= self.horizon:
                     self.now = tick
                     break
@@ -684,7 +691,7 @@ class Player(FakeTimers):
             if not due:
                 upcoming = self.timeline.events[self._next].at if self._next < len(self.timeline.events) else None
                 if self.now >= self.horizon:
-                    if self.period_ms is None:
+                    if not self.paced:
                         # Whatever the last acquire delivered is queued by now,
                         # or this one would not be here.
                         self._pause()
@@ -699,9 +706,9 @@ class Player(FakeTimers):
     def start(self, **options):
         """camera.start(), stopped at the first instant until play_to()."""
         self.horizon = self.now
-        self.period_ms = None
         self.caught_up = False
         options.setdefault("target_fps", 0)
+        self.paced = options["target_fps"] > 0
         self.camera.start(**options)
 
     def play_to(self, ms):
@@ -743,6 +750,7 @@ def replay(monkeypatch):
     _install(monkeypatch, ReplayDuplicator, player, player.sleep, player.wait_or_stop,
              player.blocked_reason)
     monkeypatch.setattr(ReplayDuplicator, "player", player)
+    monkeypatch.setattr(capture_module, "_clock", lambda: player.now / 1000)
     monkeypatch.setattr(frame_module, "_qpc_now", player.qpc)
     monkeypatch.setattr(frame_module, "_qpc_freq", lambda: QPC_PER_MS * 1000)
 

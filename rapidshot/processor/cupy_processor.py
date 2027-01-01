@@ -116,7 +116,7 @@ class CupyProcessor:
                 f"CuPy is required for CUDA acceleration. Error: {e}\n\n"
                 f"To install CuPy for your platform ({platform.system()}, {platform.machine()}):\n"
                 f"{install_cmd}\n\n"
-                f"If you don't need GPU acceleration, initialize without 'nvidia_gpu=True'."
+                f"If you don't need GPU acceleration, leave output_memory at 'cpu'."
             )
             logger.error(error_msg)
             raise ImportError(error_msg) from e

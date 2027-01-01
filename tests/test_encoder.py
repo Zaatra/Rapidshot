@@ -5,6 +5,7 @@ encodes drawn pictures on a real Intel or NVIDIA GPU and decodes them again with
 picture holds its own number, so a stale, repeated or skipped one shows.
 """
 import ctypes
+import os
 import re
 import subprocess
 import sys
@@ -39,6 +40,10 @@ class EncoderUnsupported(RuntimeError):
     pass
 
 
+class EncodeTimeout(RuntimeError):
+    pass
+
+
 class FakeNative:
     """The native encoder and the converter in front of it, as Encoder sees them."""
 
@@ -52,7 +57,7 @@ class FakeNative:
                 if fake.fail_open:
                     raise fake.fail_open.pop(0)
                 self.codec, self.settings = codec, settings
-                self.asked, self.rates, self.closed = [], [], False
+                self.asked, self.rates, self.quantisers, self.closed = [], [], [], False
                 fake.encoders.append(self)
 
             def encode(self, keyframe):
@@ -62,9 +67,14 @@ class FakeNative:
                 self.asked.append(keyframe)
                 return b"packet", keyframe or len(self.asked) == 1
 
+            chosen = ("good", "Some GPU", [("bitrate", "8000000")], [("best", "too old")])
+
             def set_bitrate(self, value):
                 self.rates.append(value)
                 return False
+
+            def set_quantiser(self, value):
+                self.quantisers.append(value)
 
             def close(self):
                 self.closed = True
@@ -87,6 +97,7 @@ class FakeNative:
 
         self.VideoEncoder = VideoEncoder
         self.DeviceLost, self.EncoderUnsupported = DeviceLost, EncoderUnsupported
+        self.EncodeTimeout = EncodeTimeout
         monkeypatch.setattr(encoder_module.native, "require", lambda: self)
         monkeypatch.setattr(encoder_module._converter, "GpuConverter", Converter)
 
@@ -102,6 +113,8 @@ class Picture:
 
 @pytest.fixture
 def fake(monkeypatch):
+    monkeypatch.delenv("RAPIDSHOT_ENCODER", raising=False)      # for the real ones, further down
+    monkeypatch.delenv("RAPIDSHOT_CONVERTER", raising=False)
     return FakeNative(monkeypatch)
 
 
@@ -185,6 +198,67 @@ def test_an_hdr_desktop_is_tone_mapped_unless_told_otherwise(fake):
     assert [c.options["tone_map"] for c in fake.converters] == ["auto", "none"]
 
 
+class VideoProcessor:
+    output_texture_address = 9
+
+    def __init__(self, texture, width, height):
+        self.size, self.asked = (width, height), []
+
+    def process(self, texture, **where):
+        self.asked.append(where)
+
+
+@pytest.fixture
+def without_d3d12(fake, monkeypatch):
+    def refuse(*args, **options):
+        raise RuntimeError("no Direct3D 12 here")
+
+    monkeypatch.setattr(encoder_module._converter, "GpuConverter", refuse)
+    monkeypatch.setattr(encoder_module.native, "_texture_address", lambda frame: 7)
+    fake.VideoProcessor = VideoProcessor
+    return fake
+
+
+def test_without_direct3d_12_the_video_processor_converts(without_d3d12, caplog):
+    encoder = rapidshot.Encoder(crop=(10, 20, 110, 220))
+    with caplog.at_level("WARNING"):
+        assert encoder.encode(Picture(0)).keyframe
+        assert not encoder.encode(Picture(0.1)).keyframe
+    assert encoder._converter._impl.asked == [dict(crop=(10, 20, 100, 200), rotation=0)] * 2
+    assert encoder.size == (100, 200)
+    assert encoder.chosen.refused == {"Direct3D 12": "no Direct3D 12 here", "best": "too old"}
+    assert len([r for r in caplog.records if "Direct3D 12" in r.message]) == 1, "said once"
+
+
+@pytest.mark.parametrize("option", [dict(fit="letterbox"), dict(matrix="bt601"), dict(full_range=True),
+                                    dict(tone_map="clip"), dict(sampling="nearest")])
+def test_what_the_video_processor_cannot_do_is_refused(without_d3d12, option):
+    with pytest.raises(rapidshot.EncoderUnavailable, match=r"no Direct3D 12 here.*needs Direct3D 12"):
+        rapidshot.Encoder(**option).encode(Picture())
+
+
+def test_an_older_native_build_gives_the_first_reason(without_d3d12):
+    del without_d3d12.VideoProcessor
+    with pytest.raises(RuntimeError, match="^no Direct3D 12 here$"):
+        rapidshot.Encoder().encode(Picture())
+
+
+def test_another_kind_of_surface_starts_the_video_processor_again(without_d3d12):
+    encoder = rapidshot.Encoder()
+    encoder.encode(Picture(0))
+    encoder._converter._impl.process = lambda *args, **where: (_ for _ in ()).throw(RuntimeError("another"))
+    assert encoder.encode(Picture(0.1)).keyframe and encoder.restarts == 1
+
+
+def test_a_lost_device_is_no_reason_for_the_video_processor(without_d3d12, monkeypatch):
+    def lost(*args, **options):
+        raise DeviceLost("gone")
+
+    monkeypatch.setattr(encoder_module._converter, "GpuConverter", lost)
+    with pytest.raises(RapidShotDeviceError, match="gone"):
+        rapidshot.Encoder().encode(Picture())
+
+
 @pytest.mark.parametrize("where", ["fail_encode", "fail_process", "fail_open"])
 def test_a_lost_device_is_said_once_and_the_next_frame_starts_again(fake, where):
     encoder = rapidshot.Encoder(keyframe_interval=None)
@@ -251,7 +325,7 @@ def test_closed_is_closed(fake):
 
 
 @pytest.mark.parametrize("arguments, error, says", [
-    (dict(codec="av1"), ValueError, "codec"),
+    (dict(codec="vp9"), ValueError, "codec"),
     (dict(bitrate=0), ValueError, "bitrate"),
     (dict(bitrate=True), ValueError, "bitrate"),
     (dict(bitrate=float("nan")), ValueError, "bitrate"),
@@ -283,11 +357,148 @@ def test_an_older_native_build_is_named(monkeypatch):
         rapidshot.Encoder()
 
 
+def test_another_encoder_can_be_asked_for_by_environment(fake, monkeypatch):
+    for asked, given in (("windows", "windows"), (" Software ", "software"), ("", None)):
+        monkeypatch.setenv("RAPIDSHOT_ENCODER", asked)
+        rapidshot.Encoder().encode(Picture())
+        assert fake.encoders[-1].settings.get("only") == given
+    monkeypatch.setenv("RAPIDSHOT_ENCODER", "amd")
+    with pytest.raises(ValueError, match="RAPIDSHOT_ENCODER.*maker.*windows.*software.*'amd'"):
+        rapidshot.Encoder()
+    monkeypatch.setenv("RAPIDSHOT_ENCODER", "windows")
+    del fake.EncodeTimeout
+    with pytest.raises(RuntimeError, match="RAPIDSHOT_ENCODER requires rapidshot-native >= 0.10.0"):
+        rapidshot.Encoder()
+
+
+def test_a_windows_without_media_foundation_can_still_load_the_extension():
+    if not native.is_available():
+        pytest.skip("native extension not built")
+    binary = Path(native.require().__file__).read_bytes().lower()
+    assert b"d3d11.dll\0" in binary, "the names of the fixed imports look like this"
+    for name in (b"mfplat.dll\0", b"mf.dll\0", b"mfreadwrite.dll\0"):
+        assert name not in binary
+
+
+def test_a_quantiser_for_each_picture(fake):
+    encoder = rapidshot.Encoder(quantiser=35, keyframe_interval=None)
+    assert (encoder.quantiser, encoder.bitrate) == (35, None) and "quantiser 35" in repr(encoder)
+    encoder.encode(Picture(0))
+    made = fake.encoders[0]
+    assert made.settings["quantiser"] == 35 and "bitrate" not in made.settings and not made.quantisers
+    encoder.quantiser = 40
+    encoder.quantiser = 30
+    encoder.encode(Picture(1))
+    encoder.encode(Picture(2))
+    encoder.quantiser = 20
+    assert encoder.encode_again().timestamp == 2
+    assert made.quantisers == [30, 20] and made.asked == [False] * 4
+    encoder.encode(Picture(3, size=(320, 240)))
+    assert fake.encoders[1].settings["quantiser"] == 20, "a new stream goes on with the last"
+
+
+def test_bitrate_or_quantiser(fake):
+    with pytest.raises(ValueError, match="not both"):
+        rapidshot.Encoder(bitrate=5_000_000, quantiser=30)
+    for wrong in (0, 52, 30.5, "30", True):
+        with pytest.raises(ValueError, match="quantiser"):
+            rapidshot.Encoder(quantiser=wrong)
+    encoder = rapidshot.Encoder(quantiser=30)
+    with pytest.raises(ValueError, match="quantiser"):
+        encoder.quantiser = 99
+    with pytest.raises(RuntimeError, match="takes no bitrate"):
+        encoder.bitrate = 5_000_000
+    encoder = rapidshot.Encoder()
+    assert (encoder.bitrate, encoder.quantiser) == (8_000_000, None)
+    with pytest.raises(RuntimeError, match="made for a bitrate"):
+        encoder.quantiser = 30
+
+
+def test_preset_and_buffer_reach_the_encoder_only_if_given(fake):
+    rapidshot.Encoder(preset="balanced", buffer=0.5).encode(Picture())
+    rapidshot.Encoder().encode(Picture())
+    given, default = (made.settings for made in fake.encoders)
+    assert (given["preset"], given["buffer"]) == ("balanced", 0.5)
+    assert not {"preset", "buffer", "timeout"} & set(default)
+    for wrong in (dict(preset="slow"), dict(buffer=0), dict(buffer=11), dict(buffer="1"), dict(buffer=True),
+                  dict(buffer=1, quantiser=30)):
+        with pytest.raises(ValueError, match="preset|buffer"):
+            rapidshot.Encoder(**wrong)
+
+
+def test_a_frame_that_takes_too_long_costs_only_itself(fake):
+    encoder = rapidshot.Encoder(keyframe_interval=None, timeout=0.5)
+    assert encoder.encode(Picture(0)).keyframe
+    encoder.request_keyframe()
+    fake.fail_encode.append(EncodeTimeout())
+    late = Picture(1)
+    with pytest.raises(rapidshot.EncoderTimeout, match="0.5 s"):
+        encoder.encode(late, release=True)
+    assert late.released
+    assert encoder.encode(Picture(2)).keyframe, "the request was for a packet, and still is"
+    assert len(fake.encoders) == 1 and encoder.restarts == 0 and encoder.packets == 2
+    assert fake.encoders[0].settings["timeout"] == 0.5
+
+
+@pytest.mark.parametrize("timeout", [0, -1, 11, "1", True, float("nan")])
+def test_a_wrong_timeout_is_refused(fake, timeout):
+    with pytest.raises(ValueError, match="timeout"):
+        rapidshot.Encoder(timeout=timeout)
+
+
+def test_a_quantiser_is_checked_against_its_codec(fake):
+    rapidshot.Encoder("av1", quantiser=255).quantiser = 200
+    rapidshot.Encoder("av1", finest_quantiser=60).encode(Picture())
+    assert fake.encoders[0].settings["finest"] == 60
+    for codec, quantiser in (("av1", 0), ("av1", 256), ("hevc", 52), ("h264", 60)):
+        for name in ("quantiser", "finest_quantiser"):
+            with pytest.raises(ValueError, match=f"^{name} must be .* for {codec}"):
+                rapidshot.Encoder(codec, **{name: quantiser})
+    with pytest.raises(ValueError, match="for h264"):
+        rapidshot.Encoder(quantiser=30).quantiser = 60
+    with pytest.raises(ValueError, match="goes with a bitrate"):
+        rapidshot.Encoder("av1", quantiser=60, finest_quantiser=30)
+
+
+def test_it_says_which_encoder_was_chosen(fake):
+    encoder = rapidshot.Encoder()
+    assert encoder.chosen is None
+    encoder.encode(Picture())
+    assert encoder.chosen == ("good", "Some GPU", {"bitrate": "8000000"}, {"best": "too old"})
+    encoder.close()
+    assert encoder.chosen is None
+
+
+def test_an_older_extension_still_encodes(fake):
+    """0.9.0 has the encoder, without a time limit and without saying what it chose."""
+    del fake.EncodeTimeout, fake.VideoEncoder.chosen, fake.VideoEncoder.set_quantiser
+    encoder = rapidshot.Encoder()
+    assert encoder.encode(Picture()).keyframe
+    assert "timeout" not in fake.encoders[0].settings
+    with pytest.raises(RuntimeError, match="Encoder.chosen requires rapidshot-native >= 0.10.0"):
+        encoder.chosen
+    with pytest.raises(RuntimeError, match="av1.* requires rapidshot-native >= 0.10.0"):
+        rapidshot.Encoder("av1")
+    for option in (dict(timeout=1), dict(preset="fast"), dict(buffer=1), dict(finest_quantiser=30)):
+        with pytest.raises(RuntimeError, match=f"{[*option][0]}=...* requires rapidshot-native >= 0.10.0"):
+            rapidshot.Encoder(**option)
+    with pytest.raises(RuntimeError, match="quantiser=...* requires rapidshot-native >= 0.10.0"):
+        rapidshot.Encoder(quantiser=30)
+    fake.fail_encode.append(DeviceLost())
+    with pytest.raises(RapidShotDeviceError):
+        encoder.encode(Picture(1))
+
+
 # --------------------------------------------------------------------------
 # on an Intel or NVIDIA GPU
 # --------------------------------------------------------------------------
 
 BLOCK = 32      # pixels; large enough to survive any quality
+
+
+#: The tests below also run with RAPIDSHOT_CONVERTER=d3d11, but for these.
+needs_direct3d_12 = pytest.mark.skipif(
+    os.environ.get("RAPIDSHOT_CONVERTER") == "d3d11", reason="the video processor cannot do this")
 
 
 class Drawn:
@@ -323,7 +534,8 @@ def number_in(luma):
 
 def decode(codec, packets):
     av = pytest.importorskip("av", reason="decoding needs PyAV")
-    decoder, frames = av.CodecContext.create(codec, "r"), []
+    # FFmpeg's own AV1 decoder needs a GPU that decodes it.
+    decoder, frames = av.CodecContext.create("libdav1d" if codec == "av1" else codec, "r"), []
     for packet in packets:
         frames += decoder.decode(av.Packet(packet.data))
     return frames + decoder.decode(None)
@@ -337,7 +549,7 @@ def encode(encoder, drawn, numbers, release=False):
     return packets
 
 
-@pytest.fixture(params=["h264", "hevc"])
+@pytest.fixture(params=["h264", "hevc", "av1"])
 def real(request):
     """A function that makes encoders of one codec, or a skip."""
     if not native.is_available() or not hasattr(native.require(), "VideoEncoder"):
@@ -433,6 +645,7 @@ def test_a_frame_given_back_early_may_be_drawn_over(real):
     assert numbers_in(decode(encoder.codec, packets)) == list(range(60))
 
 
+@needs_direct3d_12
 def test_the_colours_are_labelled(real):
     for matrix, full_range, code in (("bt709", False, 1), ("bt601", True, 6)):
         encoder = real(matrix=matrix, full_range=full_range)
@@ -451,6 +664,16 @@ def noisy(drawn, count, seed=0):
         yield frame
 
 
+def on_the_cpu(encoder):
+    return encoder.chosen.engine.endswith("on the CPU")
+
+
+def through_windows(encoder):
+    """There, a new bitrate may take a keyframe: the driver makes one when it likes, and
+    Microsoft's encoder is opened again."""
+    return encoder.chosen.engine.startswith("Media Foundation")
+
+
 def test_a_new_bitrate_takes_effect_without_a_keyframe(real):
     encoder, drawn = real(bitrate=30_000_000, keyframe_interval=None), Drawn(1280, 720)
 
@@ -463,7 +686,10 @@ def test_a_new_bitrate_takes_effect_without_a_keyframe(real):
     before, _ = rate(60)
     encoder.bitrate = 15_000_000
     after, keyframe = rate(60)
-    assert not keyframe
+    assert not keyframe or through_windows(encoder)
+    if on_the_cpu(encoder):
+        assert after < 21_000_000, "its coarsest pictures of this take 20 Mbit/s"
+        return
     assert before > after * 1.5 and after < 15_000_000 * 1.2
 
 
@@ -476,9 +702,45 @@ def test_any_bitrate_can_follow_any_other(real, before, after, keyframe):
     encoder.bitrate = int(after * 1e6)
     packets += [encoder.encode(drawn.frame(i)) for i in range(3, 6)]
     assert [p.keyframe for p in packets[1:3] + packets[4:]] == [False] * 4
-    if keyframe is not None:
+    if keyframe is not None and not through_windows(encoder):
         assert packets[3].keyframe == keyframe
     assert numbers_in(decode(encoder.codec, packets)) == list(range(6))
+
+
+@pytest.mark.parametrize("preset", ["fast", "balanced", "quality"])
+def test_each_preset_makes_a_stream_that_decodes(real, preset):
+    encoder = real(preset=preset, keyframe_interval=None)
+    packets = encode(encoder, Drawn(1280, 720), range(12))
+    assert numbers_in(decode(encoder.codec, packets)) == list(range(12))
+    said = encoder.chosen.settings
+    if "quality, not speed" in said:
+        assert said["quality, not speed"] == {"fast": "0", "balanced": "50", "quality": "100"}[preset]
+    elif "target usage" in said:
+        assert said["target usage"] == {"fast": "7", "balanced": "4", "quality": "1"}[preset]
+    else:
+        assert said["preset"].startswith({"fast": "P1", "balanced": "P4", "quality": "P7"}[preset])
+
+
+def test_the_buffer_is_as_long_as_asked(real):
+    encoder, drawn = real(bitrate=4_000_000, buffer=0.5, keyframe_interval=None), Drawn(1280, 720)
+
+    def seconds():
+        said = encoder.chosen.settings
+        bits = int(said["buffer in bits"]) if "buffer in bits" in said else 8 * int(said["buffer in bytes"])
+        return bits / int(said["bitrate"])
+
+    encode(encoder, drawn, range(3))
+    if on_the_cpu(encoder):
+        assert encoder.chosen.settings["buffer in bytes"] == "4000000", "with less it sends more"
+        return
+    assert seconds() == pytest.approx(0.5, rel=0.05)
+    # Three times as much is a new stream in AV1.
+    for bitrate in (1_000_000, 4_000_000, 10_000_000 if encoder.codec == "av1" else 12_000_000):
+        encoder.bitrate = bitrate
+        assert not encode(encoder, drawn, [4])[0].keyframe or through_windows(encoder)
+    encoder.bitrate = 60_000_000
+    encode(encoder, drawn, [5])
+    assert seconds() == pytest.approx(0.5, rel=0.05), "a new stream has room for it again"
 
 
 def test_a_high_frame_rate_keeps_to_the_bitrate(real):
@@ -493,6 +755,68 @@ def test_a_high_frame_rate_keeps_to_the_bitrate(real):
     assert 200_000_000 * 0.5 < rate() < 200_000_000 * 1.3
     encoder.bitrate = 150_000_000
     assert 150_000_000 * 0.5 < rate() < 150_000_000 * 1.3
+
+
+def test_a_limit_to_how_fine_a_picture_gets(real):
+    if real().codec == "av1":
+        limit = 180
+    else:
+        limit = 40
+    drawn, sizes, said = Drawn(1280, 720), [], []
+    for options in ({}, {"finest_quantiser": limit}):
+        encoder = real(bitrate=100_000_000, keyframe_interval=None, **options)
+        packets = [encoder.encode(frame) for frame in noisy(drawn, 30)]
+        sizes.append(sum(len(p.data) for p in packets[10:]))
+        said.append(encoder.chosen.settings.get("finest quantiser"))
+        encoder.bitrate = 90_000_000
+        assert not encoder.encode(drawn.frame(1)).keyframe or through_windows(encoder)
+    assert said[0] is None
+    if encoder.chosen.engine.startswith("oneVPL"):
+        assert said[1] == str(limit) and sizes[1] < sizes[0] / 2
+    else:
+        assert said[1] is None, "it does not do this, and must not say so"
+
+
+def obus(data):
+    """The kinds of what is in an AV1 packet; every one of them has its size."""
+    at, kinds = 0, []
+    while at < len(data):
+        header, size, shift = data[at], 0, 0
+        assert header & 2
+        at += 1 + (header >> 2 & 1)
+        while True:
+            size |= (data[at] & 127) << shift
+            at, shift = at + 1, shift + 7
+            if not data[at - 1] & 128:
+                break
+        kinds.append(header >> 3 & 15)
+        at += size
+    assert at == len(data)
+    return kinds
+
+
+def test_an_av1_packet_is_one_temporal_unit(real):
+    encoder = real(bitrate=20_000_000, keyframe_interval=None)
+    if encoder.codec != "av1":
+        pytest.skip("only of AV1")
+    drawn, (delimiter, sequence, frame) = Drawn(), (2, 1, 6)
+    packets = encode(encoder, drawn, [3] * 40)
+    encoder.request_keyframe()
+    packets += encode(encoder, drawn, [4])
+    for packet in packets:
+        assert obus(packet.data) == ([delimiter, sequence, frame] if packet.keyframe else [delimiter, frame])
+        assert not packet.data.endswith(b"\0\0"), "filled up to the bitrate"
+    assert [p.keyframe for p in packets] == [True] + [False] * 39 + [True]
+
+
+@pytest.mark.parametrize("kind", ["windows", "software"])
+def test_av1_is_never_left_to_another_encoder(real, monkeypatch, kind):
+    """Intel's in Windows can write frames that nothing decodes."""
+    if real().codec != "av1":
+        pytest.skip("only of AV1")
+    monkeypatch.setenv("RAPIDSHOT_ENCODER", kind)
+    with pytest.raises(rapidshot.EncoderUnavailable, match="there is no AV1 encoder for .* of the kind"):
+        encode(real(), Drawn(), [0])
 
 
 def test_a_quiet_screen_is_not_padded_to_the_bitrate(real):
@@ -586,6 +910,7 @@ def test_sizes_it_cannot_do_are_refused(real):
         encode(real(size=(16384, 16384)), Drawn(), [0])
 
 
+@needs_direct3d_12
 def test_frames_of_a_shared_capture(real):
     from test_frame_bus import Screen
     from rapidshot import SharedFrameBus
@@ -625,6 +950,77 @@ print("recovered")
 """
 
 
+def test_each_picture_is_as_fine_as_its_quantiser(real):
+    encoder, drawn = real(quantiser=45, keyframe_interval=None), Drawn(1280, 720)
+    packets, given = [], [45, 45, 38, 30, 24, 18, 10, 45, 10]
+    if encoder.codec == "av1":
+        given = [4 * quantiser for quantiser in given]     # it counts to 255
+
+    def draw(number):
+        """A different picture each time, so that nothing is left over from the last."""
+        blocks = np.random.default_rng(number).integers(0, 256, (90, 160, 3))
+        drawn.background[..., :3] = blocks.repeat(8, axis=0).repeat(8, axis=1)
+
+    for number, quantiser in enumerate(given):
+        encoder.quantiser = quantiser
+        draw(number)
+        packets += encode(encoder, drawn, [number])
+    assert int(encoder.chosen.settings["quantiser"]) == (12 if on_the_cpu(encoder) else given[-1])
+    assert [p.keyframe for p in packets] == [True] + [False] * 8, "changing it takes no keyframe"
+    frames = decode(encoder.codec, packets)
+    assert numbers_in(frames) == list(range(9))
+
+    def error(number):
+        draw(number)
+        with drawn.frame(number) as frame:
+            right = rapidshot.GpuConverter(frame, drawn.size, pixel_format="nv12").process(frame).numpy()
+        return np.square(frames[number].to_ndarray(format="nv12")[:720] - right[:720].astype(float)).mean()
+
+    errors = [round(float(error(number)), 2) for number in range(9)]
+    finer = errors[1:7]
+    assert all(b < a for a, b in zip(finer, finer[1:])), errors
+    assert errors[7] > 4 * errors[6] and errors[8] < errors[7] / 4, errors
+
+
+def test_the_largest_packet_there_is_fits(real):
+    """Noise at the finest quantiser: larger than the picture itself."""
+    encoder, drawn = real(quantiser=1), Drawn(1920, 1080)
+    drawn.background[..., :3] = np.random.default_rng(1).integers(0, 256, (1080, 1920, 3))
+    packets = encode(encoder, drawn, [5, 6])
+    assert len(packets[0].data) > 1920 * 1080
+    assert numbers_in(decode(encoder.codec, packets)) == [5, 6]
+
+
+def test_frames_that_come_too_late_leave_a_stream_that_decodes(real):
+    """With hardly any time, most packets are thrown away. What does come out has to be
+    the picture it is said to be, and decode without the ones that did not."""
+    encoder, drawn = real(keyframe_interval=None, timeout=0.002), Drawn(1920, 1080)
+    packets, given, late = [], [], 0
+    for number in range(120):
+        with drawn.frame(number) as frame:
+            try:
+                packets.append(encoder.encode(frame))
+                given.append(number)
+            except rapidshot.EncoderTimeout:
+                late += 1
+    assert late, "2 ms was enough for every frame; this GPU needs a harder test"
+    if packets:
+        assert numbers_in(decode(encoder.codec, packets)) == given
+    encoder.close()                                 # with a frame still in it, or not
+
+
+def test_the_real_encoder_says_what_it_chose(real):
+    encoder = real(bitrate=6_000_000)
+    encode(encoder, Drawn(), [0])
+    chosen = encoder.chosen
+    assert chosen.engine.startswith(("oneVPL", "NVENC", "Media Foundation")) and chosen.gpu
+    assert int(chosen.settings["bitrate"]) == 6_000_000
+    encoder.bitrate = 3_000_000
+    encode(encoder, Drawn(), [1])
+    assert int(encoder.chosen.settings["bitrate"]) == 3_000_000
+
+
+@needs_direct3d_12
 def test_it_gets_over_a_lost_device(real):
     """In a process of its own: the device is the whole process's."""
     done = subprocess.run([sys.executable, "-c", LOSS, real().codec, str(HERE.parent), str(HERE)],
@@ -649,6 +1045,11 @@ def test_opening_and_closing_leaves_no_handles_behind(real):
 
     drawn = Drawn()
     cycle(5)
+    encoder = real()
+    encode(encoder, drawn, [0])
+    if encoder.chosen.engine == "Media Foundation":
+        pytest.skip("Intel's driver leaves 4 each time, even when it refuses the size")
+    encoder.close()
     before = handles()
     cycle(20)
     assert handles() - before < 20

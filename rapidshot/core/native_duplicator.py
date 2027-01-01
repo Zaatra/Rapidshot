@@ -31,10 +31,10 @@ from rapidshot._libs.dxgi import (
     DXGI_OUTDUPL_POINTER_POSITION,
     DXGI_OUTDUPL_POINTER_SHAPE_INFO,
 )
-from rapidshot.core.duplicator import WAIT_TIMEOUT_MESSAGE, Cursor, _duplicator_ids
+from rapidshot.core.duplicator import WAIT_TIMEOUT_MESSAGE, Cursor, _config_error, _duplicator_ids
 from rapidshot.util.ctypes_helpers import pointer_to_address
 from rapidshot.util.errors import (
-    RapidShotConfigError,
+    CaptureRefusedError,
     RapidShotDeviceError,
     RapidShotDXGIError,
     RapidShotError,
@@ -54,7 +54,7 @@ _ERRORS = {
     "reinit": RapidShotReinitError,
     "device": RapidShotDeviceError,
     "protected_content": RapidShotProtectedContentError,
-    "config": RapidShotConfigError,
+    "config": _config_error,
     "dxgi": RapidShotDXGIError,
 }
 
@@ -103,7 +103,7 @@ class NativeDuplicator:
         if ext is None or not hasattr(ext, "DesktopDuplicator"):
             from rapidshot import native
 
-            raise RapidShotConfigError(
+            raise CaptureRefusedError(
                 f"{NATIVE_DUPLICATOR_ENV}=native needs rapidshot-native >= 0.4.0; "
                 f"the loaded extension is {native.extension_version() or 'absent'}.")
         self.output = output
@@ -244,6 +244,10 @@ class NativeDuplicator:
     @property
     def cursor_visible(self) -> bool:
         return self._native.cursor_visible
+
+    @property
+    def last_mouse_update_time(self) -> int:
+        return self._native.last_mouse_update_time
 
     @property
     def used_duplicate_output1(self) -> bool:

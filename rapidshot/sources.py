@@ -11,12 +11,16 @@ may assume Windows beyond an opaque handle.
     rapidshot.create(source=rapidshot.Window.find("Notepad"))
     rapidshot.create(source=rapidshot.Region(0, 0, 1280, 720))
 
+A fourth, :class:`rapidshot.Recording`, plays back a file instead of a screen.
+
 Plain values: hashable, comparable, and free of any OS resource, so a source
 can be built before a camera exists and used as a cache key.
 """
 
 from dataclasses import dataclass
 from typing import Optional, Union
+
+from rapidshot.util.errors import WindowNotFoundError
 
 __all__ = ["Monitor", "Window", "Region", "Source"]
 
@@ -75,8 +79,9 @@ class Window:
 
         handle = find_window(title, exact=exact)
         if handle is None:
-            raise LookupError(f"No visible window whose title "
-                              f"{'is' if exact else 'contains'} {title!r}")
+            raise WindowNotFoundError(
+                f"No visible window whose title "
+                f"{'is' if exact else 'contains'} {title!r}")
         return cls(handle)
 
     def __str__(self) -> str:
@@ -88,7 +93,8 @@ class Region:
     """A rectangle of the desktop, in virtual-desktop coordinates.
 
     Resolved to the one display that contains it; a rectangle spanning two
-    displays is refused, because one capture delivers one display's pixels.
+    displays is refused, because one camera delivers one display's pixels:
+    :class:`~rapidshot.MonitorGroup` takes it.
     ``(left, top)`` is inclusive and ``(right, bottom)`` exclusive, as
     everywhere else in RapidShot.
     """

@@ -201,7 +201,7 @@ def test_a_stream_slower_than_the_screen_counts_what_it_missed(replay):  # noqa:
     stats = camera.stream_stats
     # One frame each 20 ms, five presents apart. The first frame is the one the
     # desktop already had, and what led up to it is not a drop.
-    assert (stats["frames_captured"], stats["capture_drops"]) == (20, 19 * 4)
+    assert (stats["frames_captured"], stats["capture_drops"]) == (21, 20 * 4)
 
 
 def test_age_runs_from_the_present_not_from_a_late_capture(replay):  # noqa: F811
@@ -279,7 +279,7 @@ def test_video_mode_repeats_the_last_image_while_the_screen_is_still(replay):  #
     player.play_to(200)
     assert [take(camera, player, "get_next_frame_buffer") for _ in range(waiting(camera))] == [0] + [1] * 6
     stats = camera.stream_stats
-    assert (stats["frames_captured"], stats["frames_duplicated"], stats["consumer_drops"]) == (2, 8, 3)
+    assert (stats["frames_captured"], stats["frames_duplicated"], stats["consumer_drops"]) == (2, 9, 4)
 
 
 def test_drawing_on_a_frame_does_not_show_up_in_later_repeats(replay):  # noqa: F811

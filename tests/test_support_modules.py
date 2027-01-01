@@ -436,7 +436,7 @@ class FakeDxgiOutput:
 
 @pytest.fixture
 def dpi_done(monkeypatch):
-    monkeypatch.setattr(output_module, "_dpi_awareness_attempted", True)
+    monkeypatch.setattr(output_module.dpi, "_settled", True)
 
 
 @pytest.mark.parametrize("dxgi_rotation,angle,surface", [
@@ -484,43 +484,6 @@ class _Function:
     def __call__(self, *args):
         self.calls.append(args)
         return self.body(*args)
-
-
-class FakeShcore:
-    def __init__(self, set_result, current=2):
-        self.SetProcessDpiAwareness = _Function(lambda value: set_result)
-
-        def get(process, value_ref):
-            value_ref._obj.value = current
-
-        self.GetProcessDpiAwareness = _Function(get)
-
-
-@pytest.mark.parametrize("set_result,current,warns", [
-    (0, 2, False),                 # set successfully
-    (-2147024891, 2, False),       # already per-monitor
-    (-2147024891, 1, True),        # already set to something else by the host
-    (-2147467259, 2, False),       # some other failure: logged, not raised
-])
-def test_dpi_awareness_is_requested_once_and_reported(monkeypatch, caplog, set_result, current, warns):
-    monkeypatch.setattr(output_module, "_dpi_awareness_attempted", False)
-    shcore = FakeShcore(set_result, current)
-    calls = []
-    monkeypatch.setattr(output_module.ctypes, "WinDLL",
-                        lambda name: calls.append(name) or shcore, raising=False)
-
-    with caplog.at_level(logging.DEBUG, logger=output_module.logger.name):
-        output_module._ensure_process_dpi_awareness()
-        output_module._ensure_process_dpi_awareness()
-
-    assert calls == ["shcore"], "attempted once per process"
-    assert shcore.SetProcessDpiAwareness.calls == [(2,)], "asked for per-monitor"
-    assert shcore.SetProcessDpiAwareness.argtypes == [ctypes.c_int]
-    assert not any("Could not set" in r.getMessage() for r in caplog.records), (
-        "the fake reached the shcore-missing branch instead of the one under test")
-    assert bool(shcore.GetProcessDpiAwareness.calls) is (set_result == -2147024891)
-    warnings_logged = [r for r in caplog.records if r.levelno == logging.WARNING]
-    assert bool(warnings_logged) is warns
 
 
 # --------------------------------------------------------------------------
@@ -933,7 +896,7 @@ def test_timer_creation_failure_raises_the_windows_error(kernel32):
 def test_timer_arming_failure_raises(kernel32):
     kernel32("SetWaitableTimer", lambda *a: 0)
     with pytest.raises(OSError):
-        timer_module.set_periodic_timer(1, 16)
+        timer_module.set_timer(1, 0.016)
 
 
 def test_closing_a_timer(kernel32):

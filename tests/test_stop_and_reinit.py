@@ -74,7 +74,7 @@ def _camera(pool_size=2):
     cam._frame_available_event = threading.Event()
     cam._stop_capture_event = threading.Event()
     cam._pooled_frames_deque = collections.deque(maxlen=64)
-    cam._last_dup_source = None
+    cam._newest_queued = None
     cam.max_buffer_len = 64
     cam.nvidia_gpu = False
     # BGRA hands the staging buffer to the caller, so the pool keeps its
@@ -94,7 +94,7 @@ def _queue(cam, fill=1):
     buffer.array[...] = fill
     with cam._capture_lock:
         cam._pooled_frames_deque.append(buffer)
-        cam._last_dup_source = buffer
+        cam._newest_queued = buffer
     cam._frame_available_event.set()
     return buffer
 
@@ -232,7 +232,7 @@ def test_stop_returns_queued_buffers_to_the_pool(timer_calls):
 
     assert cam.memory_pool.get_stats()["available"] == 2
     assert cam._pooled_frames_deque is None
-    assert cam._last_dup_source is None
+    assert cam._newest_queued is None
 
 
 def test_stop_is_harmless_when_capture_never_started(timer_calls):
@@ -256,7 +256,7 @@ def test_draining_checks_buffers_back_in():
 
     assert cam.memory_pool.get_stats()["in_use"] == 0
     assert not cam._pooled_frames_deque
-    assert cam._last_dup_source is None
+    assert cam._newest_queued is None
     assert not cam._frame_available_event.is_set()
 
 
@@ -266,7 +266,7 @@ def test_draining_without_a_queue_is_a_no_op():
 
     cam._drain_frame_queue()   # must not raise
 
-    assert cam._last_dup_source is None
+    assert cam._newest_queued is None
 
 
 def test_draining_a_destroyed_pool_would_drop_the_buffers():
@@ -359,7 +359,7 @@ def test_reinitialisation_drains_the_queue(monkeypatch):
     assert not cam._pooled_frames_deque, (
         "frames from before the rebuild stayed queued, and get_latest_frame() "
         "would hand them out as current")
-    assert cam._last_dup_source is None
+    assert cam._newest_queued is None
 
 
 def test_reinitialisation_drains_before_destroying_the_pool(monkeypatch):

@@ -36,6 +36,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from rapidshot.util.errors import NativeExtensionError, OperationFailedError
+
 logger = logging.getLogger(__name__)
 
 __all__ = ["CapturePlan", "Measurement", "plan", "cached_backend", "cache_path"]
@@ -306,16 +308,16 @@ def _find_source() -> Optional[Path]:
 class _Source:
     """latency_source.exe covering the primary display, stamping frame IDs."""
 
-    def __init__(self, width: int, height: int, hz: int):
+    def __init__(self, width: int, height: int, hz: int, scene: Tuple[str, ...] = ()):
         exe = _find_source()
         if exe is None:
-            raise RuntimeError("calibration needs the test source latency_source.exe, "
+            raise NativeExtensionError("calibration needs the test source latency_source.exe, "
                                "which rapidshot-native >= 0.2.1 ships")
         self.directory = Path(tempfile.mkdtemp(prefix="rapidshot-plan-"))
         self.log_path = self.directory / "presents.jsonl"
         self.proc = subprocess.Popen(
             [str(exe), str(width), str(height), str(float(hz or 60)), "motion",
-             str(self.log_path)],
+             str(self.log_path), *scene],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             text=True)
         self.frequency = None
@@ -333,7 +335,7 @@ class _Source:
                 break
         if self.frequency is None:
             self.close()
-            raise RuntimeError("the test source did not become ready")
+            raise OperationFailedError("the test source did not become ready")
         # Keep reading. The source prints a rate line every 2 s from its
         # present loop; left unread, the pipe's 4 KB fill after 146 s and the
         # next print blocks the loop, freezing the screen -- measured: two
@@ -380,7 +382,7 @@ def _measure(backend: str, source: "_Source", seconds: float,
     log = PresentLog(source.log_path, source.frequency)
     width, height = capture
     camera = rapidshot.create(source=Monitor(), backend=backend, output_color="BGRA",
-                              region=(0, 0, width, height), pool_output=False)
+                              region=(0, 0, width, height), pool_output=False, raise_on_failure=True)
     ages, frames = [], 0
     try:
         for _ in range(20):           # warm-up: first frames, pools, shaders
@@ -408,7 +410,7 @@ def _measure(backend: str, source: "_Source", seconds: float,
         log.close()
     stats = percentiles(ages)
     if stats is None or len(ages) < MIN_FRAMES:
-        raise RuntimeError(f"{backend} delivered {len(ages)} timed frames in {seconds:.1f} s")
+        raise OperationFailedError(f"{backend} delivered {len(ages)} timed frames in {seconds:.1f} s")
     return Measurement(
         backend=backend, capture=(width, height), frames=frames, seconds=round(wall, 3),
         fps=round(frames / wall, 1), age_p50_ms=round(stats["p50"], 3),

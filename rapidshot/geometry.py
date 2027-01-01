@@ -16,6 +16,8 @@ from typing import Any, NamedTuple, Optional, Tuple
 
 import numpy as np
 
+from rapidshot.util.errors import StateError
+
 __all__ = ["TensorGeometry"]
 
 Rect = Tuple[int, int, int, int]
@@ -88,7 +90,7 @@ class TensorGeometry:
         """Boxes in tensor pixels to boxes on the desktop. See
         :meth:`GpuTensor.to_screen`, which calls this."""
         if self.surface is None:
-            raise RuntimeError(
+            raise StateError(
                 "this frame does not say where on the desktop it was captured, so boxes "
                 "cannot be mapped to the screen. Frames from ScreenCapture.grab_frame() do, "
                 "except of a minimised window")

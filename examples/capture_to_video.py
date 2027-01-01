@@ -17,6 +17,7 @@ writer = cv2.VideoWriter(
     "video.mp4", cv2.VideoWriter_fourcc(*"mp4v"), target_fps, (1920, 1080)
 )
 for i in range(600):
-    writer.write(screencapture.get_latest_frame())
+    # In order. get_latest_frame() would mix them up if the writer fell behind.
+    writer.write(screencapture.get_next_frame())
 screencapture.stop()
 writer.release()

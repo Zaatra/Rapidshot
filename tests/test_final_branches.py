@@ -25,7 +25,6 @@ pytest.importorskip("comtypes", reason="COM is Windows-only")
 import rapidshot  # noqa: E402
 import rapidshot.capture as capture_module  # noqa: E402
 import rapidshot.converter as converter_module  # noqa: E402
-import rapidshot.core.output as output_module  # noqa: E402
 import rapidshot.memory_pool as memory_pool_module  # noqa: E402
 import rapidshot.native as native  # noqa: E402
 import rapidshot.processor.numpy_processor as numpy_processor_module  # noqa: E402
@@ -530,34 +529,6 @@ def test_output_metadata_lists_active_adapters_and_their_monitors(monkeypatch):
     assert metadata["\\\\.\\DISPLAY1"][:2] == ["Intel UHD", True]
     assert metadata["\\\\.\\DISPLAY3"][1] is False
     assert [m[1] for m in metadata["\\\\.\\DISPLAY3"][2]] == ["Dell", "LG"]
-
-
-def test_dpi_setup_without_shcore_is_skipped(monkeypatch, caplog):
-    monkeypatch.setattr(output_module, "_dpi_awareness_attempted", False)
-
-    def refuse(name):
-        raise OSError("shcore.dll missing")
-
-    monkeypatch.setattr(output_module.ctypes, "WinDLL", refuse, raising=False)
-    with caplog.at_level(logging.DEBUG, logger=output_module.logger.name):
-        output_module._ensure_process_dpi_awareness()
-    assert "Could not set process DPI awareness" in caplog.text
-
-
-def test_an_unreadable_current_awareness_is_reported_as_unknown(monkeypatch, caplog):
-    from test_support_modules import FakeShcore, _Function
-
-    monkeypatch.setattr(output_module, "_dpi_awareness_attempted", False)
-    shcore = FakeShcore(-2147024891)
-
-    def broken(process, value_ref):
-        raise OSError("GetProcessDpiAwareness failed")
-
-    shcore.GetProcessDpiAwareness = _Function(broken)
-    monkeypatch.setattr(output_module.ctypes, "WinDLL", lambda name: shcore, raising=False)
-    with caplog.at_level(logging.WARNING, logger=output_module.logger.name):
-        output_module._ensure_process_dpi_awareness()
-    assert "already set to -1" in caplog.text
 
 
 def test_the_desktop_diagnostic_never_raises(monkeypatch):

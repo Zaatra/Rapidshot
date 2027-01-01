@@ -19,7 +19,8 @@ from rapidshot._consumers import (
 from rapidshot.changes import (
     Rectangle, TiledFrame, _LeaseSlots, _page_sizes, _shared_bytes, _TiledHistory,
 )
-from rapidshot.util.errors import RapidShotError
+from rapidshot.util.errors import StateError
+from rapidshot.util.failure import FailureReport
 from rapidshot.util.logging import get_logger
 
 logger = get_logger("tile_stream")
@@ -59,6 +60,11 @@ def _not_on_screen(region: Rectangle, snapshot) -> str:
 def _settle(future) -> None:
     if not future.done():
         future.set_result(None)
+
+
+def _again(error: Exception) -> Exception:
+    """An error for one of several readers to raise: one object would collect all their tracebacks."""
+    return type(error)(*error.args)
 
 
 class _Captured:
@@ -113,7 +119,9 @@ class _TileStream:
         #: Why the screen cannot be captured as tiles just now, or None.
         self.refused: Optional[str] = None
         #: Why capture has ended for good, if it has. The stream is not closed by that.
-        self.failed: Optional[str] = None
+        self.failed: Optional[Exception] = None
+        #: The camera's: whether a reader raises that, or warns of it.
+        self.report_failure = FailureReport(None)
         self.lock = Lock()
         self._published = ConsumerHistory()
         self._newest: Optional[_Captured] = None    # what the screen still shows
@@ -135,7 +143,7 @@ class _TileStream:
         reader = TileReader(self, self._published.reader(), **options)
         with self.lock:
             if self.closed:
-                raise RuntimeError("The stream has stopped.")
+                raise StateError("The stream has stopped.")
             needed = self._least_bytes(len(self._readers) + 1)
             if self.budget is not None and needed > self.budget:
                 raise ValueError(
@@ -208,7 +216,7 @@ class _TileStream:
             for reader in self._readers:
                 reader._still(now)
 
-    def fail(self, reason: str) -> None:
+    def fail(self, reason: Exception) -> None:
         """Capture ended, and not because it was stopped."""
         with self.lock:
             self.failed = reason
@@ -321,7 +329,7 @@ class _TileStream:
                         if trouble is not None and (late or now - troubled_at >= WAIT_S):
                             raise ValueError(trouble)
                         if self.failed is not None:
-                            raise RapidShotError(self.failed)
+                            raise _again(self.failed)
                         if late:
                             return None
                         # In steps, to notice what nobody announces, and Ctrl+C.
@@ -574,12 +582,12 @@ class TileReader:
         reader is closed. With a region, a frame arrives only when the region
         changed.
         """
-        return self._take(True, tight_rectangles)
+        return self._take_or_report("get_latest_tiles()", True, tight_rectangles)
 
     def get_next_tiles(self, *, tight_rectangles: bool = False) -> Optional[TiledFrame]:
         """The oldest waiting frame: frames in the order they were captured.
         Otherwise as :meth:`get_latest_tiles`."""
-        return self._take(False, tight_rectangles)
+        return self._take_or_report("get_next_tiles()", False, tight_rectangles)
 
     @property
     def stream_stats(self) -> dict:
@@ -600,6 +608,27 @@ class TileReader:
         captured["max_age_ms"] = self._max_age_ms
         captured["max_rate"] = self._max_rate
         return captured
+
+    def _take_or_report(self, call: str, newest: bool, tight_rectangles: bool) -> Optional[TiledFrame]:
+        try:
+            frame = self._take(newest, tight_rectangles)
+        except ValueError:
+            self._report_failure(call)      # Rather than that, which says it may work again
+            raise
+        if frame is None:
+            self._report_failure(call)
+        return frame
+
+    def _report_failure(self, call: str) -> None:
+        failed = self._stream.failed
+        if failed is not None and not self._closed and not self._waits_for_its_turn():
+            self._stream.report_failure(call, _again(failed))
+
+    def _waits_for_its_turn(self) -> bool:
+        """Whether there is a frame that only ``max_rate`` holds back."""
+        with self._stream.lock:
+            return self._next is not None or (bool(self._queue) or self._unfinished is not None) \
+                and _clock()[0] < self._hand_out_at
 
     def _take(self, newest: bool, tight_rectangles: bool) -> Optional[TiledFrame]:
         deadline = time.monotonic() + WAIT_S
@@ -689,7 +718,7 @@ class TileReader:
                     captured = self._pick(newest)
                     if captured is None:
                         if self._stream.failed is not None:
-                            raise RapidShotError(self._stream.failed)
+                            raise _again(self._stream.failed)
                         now, trouble = time.monotonic(), self._stream.refused or self._outside
                         troubled_at = None if trouble is None else now if troubled_at is None else troubled_at
                         if trouble is not None and now - troubled_at >= WAIT_S:
@@ -761,6 +790,9 @@ class TileReader:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
+                if (self._stream.failed is not None and self._stream.report_failure.raises
+                        and not self._queue and self._next is None and self._unfinished is None):
+                    break       # Nothing will come
                 self._arrived.wait(min(remaining, self._until_allowed()))
         return None
 

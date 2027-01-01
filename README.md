@@ -8,7 +8,7 @@
 **The Windows desktop, in Python, fresher than DXcam and mss on every PC we
 measured: a NumPy array when you want one, a model-ready GPU tensor when you
 don't (letterboxed and normalized, with the model's boxes mapped back to the screen),
-H.264 or HEVC encoded on the GPU (new in 2.12), and only the tiles that actually changed,
+H.264 or HEVC encoded on the GPU (new in 2.12), or AV1 on newer Intel GPUs, and only the tiles that actually changed,
 verified byte for byte and delivered as a stream, a callback or an `async for`. Python 3.9 to 3.15.**
 
 ```text
@@ -179,8 +179,12 @@ Clone if you need one to outlive the next frame.
 | Goal | API | CPU pixels? | Native required? |
 | --- | --- | --- | --- |
 | NumPy screenshot | `camera.grab()` | Yes | No |
+| A few pixels of each image | `camera.grab_view()` | Yes, uncopied | No |
+| Several displays, or a region across them | `rapidshot.MonitorGroup()` | Yes | No |
+| Record what is captured, and play it back as a camera | `camera.record()`, `rapidshot.Recording` | Either | No |
 | Which tiles changed, exactly | `camera.grab_with_changes()` | Yes | No |
 | Only the changed tiles' pixels | `camera.grab_tiles()` | Yes | No |
+| Either, in several parts of a program | `camera.track_changes()` for each | Yes | No |
 | The same, from a running stream | `camera.start(tiles=True)` | Yes | No |
 | Several consumers of one capture | `camera.add_reader()` on that stream | Yes | No |
 | Wait for the screen to change, instead of `sleep()` | `camera.wait_for_change()` on that stream | Yes | No |
@@ -233,7 +237,7 @@ an older extension, RapidShot names the version a feature needs instead of
 failing obscurely:
 
 ```text
-RuntimeError: GpuConverter12 requires rapidshot-native >= 0.2.0; the installed
+rapidshot.util.errors.NativeExtensionError: GpuConverter12 requires rapidshot-native >= 0.2.0; the installed
 extension is version 0.1.0, from rapidshot-native wheel.
 
 Upgrade the prebuilt wheel:
@@ -285,18 +289,61 @@ camera = rapidshot.create(output_color="BGR")          # RGB, BGR, RGBA, BGRA, G
 frame  = camera.grab(region=(0, 0, 1920, 1080))        # left, top, right, bottom
 ```
 
+`create(output_memory="gpu")` has `grab()` convert on the GPU and return CuPy arrays, which
+stay there. That needs CuPy and an NVIDIA GPU, and raises an `UnavailableError` without. On
+any GPU, use [`grab_frame()`](#gpu-resident-frames).
+
 `grab()` returns `None` when nothing has changed: Desktop Duplication reports
-only *changed* content, so an idle desktop legitimately produces no frames.
+only *changed* content, so an idle desktop legitimately produces no frames. To
+have the screen as it is at this moment, changed or not:
+
+```python
+picture = camera.grab(now=True)             # never None; raises if it cannot
+with camera.grab_frame(now=True) as frame:  # the same, as a GPU texture
+    ...
+```
+
+That is for the first picture of a still screen, or after a pause, not for every
+frame: it takes about 25 ms at 1080p. It is always 8-bit SDR, without the mouse
+pointer unless the camera has `cursor=True`, and not for a camera on a window.
+Needs `rapidshot-native` 0.10.0.
+
+To look at some pixels of each image, there is no need to copy all of them:
+
+```python
+view = camera.grab_view()
+if view is not None:                        # None when nothing has changed, like grab()
+    with view:
+        blue, green, red, _ = view.pixels[540, 960]
+```
+
+`view.pixels` is the captured image itself: read-only, always BGRA. Only what changed is
+brought from the GPU. On an Intel GPU at 1080p, reading 144 pixels took 0.75 ms an image
+instead of 1.89 with a small window changing, and 1.8 instead of 2.5 with a big one. To
+read all of an image, `grab()` is faster, and for one spot `grab(region=...)` is as
+cheap. On an HDR display every image is converted whole, so a view saves little there.
+
+Capture goes on while you hold views, up to `pool_size_frames` of them (2 unless you
+say otherwise in `create()`). An array cut out
+of `view.pixels` stays valid after the release, but it keeps the whole image in memory:
+`copy()` what you keep.
 
 Continuous capture runs on a background thread:
 
 ```python
 camera.start(target_fps=60, video_mode=True)
 for _ in range(120):
-    frame = camera.get_latest_frame()
+    frame = camera.get_next_frame()
     ...
 camera.stop()
 ```
+
+With `video_mode=True` there is a frame for every tick of `target_fps`, so that a video
+written from them plays at the right speed: while the screen stands still, the last frame
+is repeated, with the same id. Read them in order with `get_next_frame()`. If the stream is
+held up for less than a second, it makes up for it; a longer gap, as when the display
+sleeps, is missing from the video and counted in `camera.stream_stats`. The rate need not
+be a whole number: `target_fps=29.97`.
 
 `target_fps` describes the capture side. What a model or an agent cares about
 is how old its frame is, so say that instead:
@@ -387,6 +434,87 @@ display per process, so create several for several monitors.
 `rapidshot.create()` returns the same camera for the same output if you ask
 twice. WGC cameras have no such limit.
 
+### Several displays
+
+`MonitorGroup` captures several displays, or a `Region` that lies on more than
+one, and makes one NumPy array of them when you ask for it:
+
+```python
+import rapidshot
+
+with rapidshot.MonitorGroup() as group:       # or MonitorGroup(rapidshot.Region(...))
+    bundle = group.capture(timeout_ms=1000)   # None when nothing has changed
+    if bundle is not None:
+        with bundle:
+            picture = bundle.compose()        # the whole desktop, RGB
+            print(bundle.skew_ms, bundle.missing)
+```
+
+Pixel `[y, x]` of the picture is the desktop's `(bundle.area[0] + x,
+bundle.area[1] + y)`; what no display covers is 0. `bundle.parts` has each
+display's own image, uncopied, with its place and its times.
+
+**This is not synchronisation.** Windows updates each display separately.
+`bundle.skew_ms` is 0 if there was a moment when all the images were on the
+screen, and otherwise how long the first was gone before the last appeared. A
+display that has not changed for a minute is not behind: its old image is still
+what it shows. The times are those at which Windows presented the images, and a
+panel can show them later.
+
+After a change, the other displays get 1 ms to show the same update. With one
+window over two displays (1080p at 100 and 75 Hz, one Intel GPU), all 557
+bundles showed the same update on both; without that wait, 12 to 17% did not. A
+bundle was 2.5 ms old at the median, and `compose(out)` took another 1.2 ms.
+
+A display that is asleep or unplugged does not hold up the others: it is in
+`bundle.missing`, with the reason, until it is back. A display in a group cannot
+have a Desktop Duplication camera of its own at the same time. For tensors or
+video, use a camera for each display.
+
+### Recording and replay
+
+To repeat a bug, or to test a program without its screen, record what a camera
+captures and play it back later, on this PC or another:
+
+```python
+import rapidshot
+
+camera = rapidshot.create()
+with camera.record("bug.rsrec") as recorder:    # the file must not exist yet
+    for _ in range(300):
+        frame = camera.grab()                   # capture as usual meanwhile
+camera.release()
+
+camera = rapidshot.create(source=rapidshot.Recording("bug.rsrec"))
+while (frame := camera.grab()) is not None:     # the same images again
+    ...
+print(camera.last_capture_error)                # "... has ended after N images"
+camera.release()
+```
+
+> **A recording contains your screen**, with every password, message and name that
+> was on it. It is not encrypted. Record only the part you need, with
+> `record(path, region=...)`, and look at it before you give it to anybody:
+> `for image in rapidshot.Recording(path).images()` gives its pixels as BGRA arrays.
+
+The file holds the images without loss, as Windows delivered them, with their
+changed rectangles, times, pointer, and the errors, rotations and changes of size
+in between. The camera that plays it works in every way a live one does: NumPy,
+tiles, GPU frames, tensors and video. It needs no display. Each capture gets the
+next image at once, so every run sees the same; with `Recording(path,
+realtime=True)` they come when they came then, and a slow program misses some.
+`None` is not always the end: a recorded error gives it too, and so does a still
+screen in real time. At the end, `last_capture_error` says so, or `grab()` raises with
+`create(raise_on_failure=True)`.
+
+`record()` captures nothing by itself, and `grab(now=True)` is not in the file. At
+1080p on an Intel GPU, with one window changing, `grab()` took 8.1 ms instead of 7.8
+at the median, and 4 s made 2 MB. A whole screen of noise made 8 MB an image. If the
+disk cannot follow, capture waits for it (`recorder.waited_ms`).
+
+It is for finding bugs, not for making videos. For those, see
+[Hardware encoding](#hardware-encoding).
+
 ### Frame buffers and who owns them
 
 `grab()` returns a `PooledBuffer`: a reused buffer, not a fresh array.
@@ -428,7 +556,7 @@ rather than trusted:
 ```python
 import rapidshot
 
-camera = rapidshot.create(output_color="BGRA", nvidia_gpu=False)
+camera = rapidshot.create(output_color="BGRA")
 try:
     frame = camera.grab_tiles(tight_rectangles=True, audit_every=120)
     if frame is not None:
@@ -446,6 +574,17 @@ finally:
   instead of 7.91 on a sparse 1080p frame — and exposes them as read-only views
   through `frame.tiles`, or as an owned crop through `materialize(rect)`. When
   most of the screen changes it switches to one whole-frame copy by itself.
+- **`camera.track_changes()`** gives one part of the program a history of its own,
+  with both methods on it. The camera's two methods each compare with the last image
+  *that method* returned, so two callers take changes away from each other. An image
+  one tracker captured is there for the others without another capture, and they
+  share the image they compare with. Not in the released version yet.
+
+```python
+with camera.track_changes() as ocr, camera.track_changes((0, 800, 600, 1080)) as chat:
+    tiles = ocr.grab_tiles()            # what changed since ocr's last image
+    whole = chat.grab_with_changes()    # since chat's last image, in its region
+```
 
 **Why the hint is not the answer.** Desktop Duplication's dirty rectangles say
 which tiles *may* have changed. RapidShot compares those candidate tiles
@@ -696,6 +835,14 @@ camera = rapidshot.create(source=Region(0, 0, 1280, 720))      # virtual-desktop
 camera = rapidshot.create(source=Window.find("Notepad"))       # one window: always WGC
 ```
 
+`print(rapidshot.output_info())` lists the displays, on all adapters, with the number of
+each. It also shows which `device_idx` and `output_idx` a `Monitor` replaces:
+
+```text
+Device[0] Output[0]: Resolution:(1920, 1080) Rotation:0 Primary:True Position:(0, 0) Source:Monitor(0)
+Device[0] Output[1]: Resolution:(1920, 1080) Rotation:0 Primary:False Position:(1920, 0) Source:Monitor(1)
+```
+
 | | Desktop Duplication (`"dxgi"`) | Windows.Graphics.Capture (`"wgc"`) |
 | --- | --- | --- |
 | Captures | a whole display | a display or a single window |
@@ -709,7 +856,45 @@ camera = rapidshot.create(source=Window.find("Notepad"))       # one window: alw
 that can capture one. For a display named by `source` it follows the planner's
 cached measurement, and without one it uses Desktop Duplication, falling back
 to WGC with a warning only when every adapter refuses duplication. A call that
-names no `source` keeps its 2.6 behaviour.
+names no `source` keeps its 2.6 behaviour: Desktop Duplication, and the primary display only
+if that is on the first adapter.
+
+**Display scaling, and what RapidShot does to your program.** Positions, sizes and regions
+are in real pixels, also on a display set to, say, 150 %. Windows gives those only to a
+*per-monitor DPI aware* program, which plain `python.exe` is not (checked with 3.13 and
+3.15). So when RapidShot first looks at the displays, in `create()` or `output_info()`, it
+makes your whole program DPI aware. Windows cannot undo that. On a scaled display your
+program then reads real pixels everywhere, and Windows stops enlarging its windows, even
+those already open: they get smaller and sharper.
+
+Decide that yourself before you use anything else of RapidShot, and before you open a
+window:
+
+```python
+import rapidshot
+
+rapidshot.set_process_dpi_aware(False)   # leave my program as it is
+```
+
+With `False`, RapidShot still works in real pixels, but positions your program asks
+Windows for, such as the mouse's, may be in scaled ones. With `True` the program is made
+DPI aware at once. It raises an `UnavailableError` if the program has already chosen
+something else. 3.0 will leave your program alone unless you call it with `True`.
+
+**What is in the picture:**
+
+```python
+camera = rapidshot.create(cursor=True)                                      # the mouse pointer too
+camera = rapidshot.create(source=Window.find("Notepad"), client_area=True)  # no title bar, menu or frame
+camera = rapidshot.create(source=Monitor(), backend="wgc", border=True)     # Windows marks it on the screen
+```
+
+`cursor=True` works on both backends. With Desktop Duplication RapidShot draws the
+pointer itself, on the GPU, so it is in everything made from the frame: arrays, tiles,
+tensors and video. A pointer that moves over a still screen then gives new images, at
+most as many as the display shows, with its old and new place as the changed
+rectangles. `client_area=True` follows the window when it is resized or its menu
+changes. Both need `rapidshot-native` 0.10.0, except `cursor=True` through WGC.
 
 **Which backend is better here?** Ask, and measure:
 
@@ -737,7 +922,8 @@ says so rather than presenting the CPU result as the answer for both.
 **A window's lifetime is part of the capture.** Resized: the camera rebuilds at
 the new size and `camera.generation` increments. Minimised: each `grab()`
 waits its timeout and returns `None`, without spinning. Closed: capture stops,
-and `camera.last_capture_error` says the window was closed.
+and `camera.last_capture_error` says the window was closed. With
+`create(raise_on_failure=True)` the call raises that.
 
 `examples/window_to_numpy.py` and `examples/window_to_tensor.py` are both paths
 end to end, a window into NumPy and a window into a 640x640 FP16 tensor without
@@ -890,11 +1076,12 @@ with rapidshot.Encoder("hevc", bitrate=8_000_000, fps=60) as encoder:
             send(packet.data, packet.keyframe, packet.timestamp)
 ```
 
-- **One frame in, one packet out, at once**, as Annex B, which FFmpeg, `ffplay` and
+- **One frame in, one packet out, at once**, H.264 and HEVC as Annex B, which FFmpeg, `ffplay` and
   WebRTC take.
 - **`bitrate` is a limit, not a target**, and can be changed while running, without a
   keyframe. On Intel, an increase to about three times the rate it was opened with, or
-  more, can take one. A quiet screen takes far less.
+  more, can take one, and through Windows (below) any change can. A quiet screen takes
+  far less.
 - **Keyframes** come every 2 seconds (`keyframe_interval=`), or only when you call
   `request_keyframe()` with `keyframe_interval=None`, for a live connection. Each one
   carries all a decoder needs to start there.
@@ -904,14 +1091,63 @@ with rapidshot.Encoder("hevc", bitrate=8_000_000, fps=60) as encoder:
   desktop is tone mapped to SDR.
 - After a change of resolution or GPU, or a driver crash, it goes on with a new stream.
   A driver crash first raises `RapidShotDeviceError` once.
+- **`quantiser=35` instead of a bitrate** says how coarse each picture is, from 1, the
+  finest, to 51, and `encoder.quantiser` changes it for any picture without a keyframe.
+  For a program that watches its own connection: send a new page coarse, so that it is
+  there soon, then finer with `encode_again()` while the screen stands still. Nothing
+  limits the data rate then. Needs `rapidshot-native` 0.10.0.
+- **`"av1"`** is for Intel GPUs that encode it, from the Core Ultra on and on Arc. On the
+  one tested it is finer than H.264 where the screen moves (at 2 Mbit/s 3 dB for scrolling
+  text, 5 for video), and about as fast. A new page arrives sooner but coarser
+  ([measured](https://github.com/Zaatra/Rapidshot/blob/main/benchmarks/av1-encoder-intel-only-2026-12-30.md)).
+  Each packet is one temporal unit, and a quantiser goes up to 255. **On any other GPU,
+  NVIDIA's included, it raises `EncoderUnavailable`** and is not left to another encoder.
+  Needs `rapidshot-native` 0.10.0.
+- **`finest_quantiser=60`** with a bitrate: no bytes for a finer picture than that. AV1 at
+  8 Mbit/s then sent half as much for scrolling text and was 5 ms behind instead of 102.
+  For H.264 and HEVC the number is a smaller one, such as 20. Intel GPUs through oneVPL
+  only; elsewhere it does nothing. Needs `rapidshot-native` 0.10.0.
+- **`preset="fast"`, `"balanced"` or `"quality"`** is time against picture. Default:
+  `"fast"` with a bitrate, `"quality"` with a quantiser, and `"balanced"` for AV1, where 4K
+  at 60 frames a second needs `"fast"`. **`buffer=0.5`** keeps a moving
+  screen closer to live on a slow connection, for a coarser picture after each change
+  ([measured](https://github.com/Zaatra/Rapidshot/blob/main/benchmarks/encoder-settings-intel-only-2026-12-30.md)).
+  Both need `rapidshot-native` 0.10.0.
+- **Leave out frames that show nothing new** with `PictureCheck`. Windows can deliver the
+  same picture again and again, for example while a window that is hidden from capture
+  repaints. `if check.changed(frame):` before `encode()` is exact, one pixel is a change,
+  and takes 0.5 ms for an unchanged 1080p picture on an Intel GPU, where encoding it takes
+  5 ms. The mouse pointer counts only with `cursor=True`. Needs `rapidshot-native` 0.10.0.
+- **Without Direct3D 12**, or on a GPU where it cannot write NV12, `Encoder` converts with
+  the GPU's video processor. That takes 3 ms instead of 1 at 1080p, and only an SDR picture
+  and `crop`: no letterbox, tone mapping or BT.601. `encoder.chosen.refused` says when it
+  is so. `RAPIDSHOT_CONVERTER=d3d11` tries it anywhere. Needs `rapidshot-native` 0.10.0.
+- **`timeout=0.5`** puts a limit on the wait for one frame. One that takes longer raises
+  `EncoderTimeout` and is dropped; the next becomes a keyframe. **`encoder.chosen`** says
+  which encoder was opened, with which settings, and why not a better one. Both need
+  `rapidshot-native` 0.10.0.
 
 **The GPU that drives the captured display does the encoding**, without a setting:
 an NVIDIA GPU through NVENC (driver 471.41 or newer), an Intel GPU from the 11th
 generation Core on through oneVPL. On most hybrid laptops that is the Intel GPU.
-Anywhere else the first `encode()` raises `EncoderUnavailable`, and so does HEVC on a PC
-whose driver does not offer it; use `"h264"` there. NVIDIA limits how many
+HEVC on a PC whose driver does not offer it raises `EncoderUnavailable`; use `"h264"`
+there. NVIDIA limits how many
 encoders run at once on GeForce GPUs, over all programs: 12 on the one tested. Needs
 `rapidshot-native` 0.9.0.
+
+**On older Intel GPUs and AMD's** it goes on through Windows (Media Foundation), from
+`rapidshot-native` 0.10.0 on. Tried only on a newer Intel PC so far, told to do without
+oneVPL ([report](https://github.com/Zaatra/Rapidshot/blob/main/benchmarks/windows-encoders-intel-only-2026-12-30.md));
+**no AMD GPU and no older Intel GPU has run it**:
+
+| H.264 at 1080p, 8 Mbit/s | `chosen.engine` | A frame | |
+| --- | --- | ---: | --- |
+| 1. The GPU maker's | `oneVPL, low power` | 6.0 ms | |
+| 2. The GPU's, through Windows | `Media Foundation` | 7.6 ms | Less fine at a high bitrate: 37 dB for scrolling text at 11 Mbit/s, where oneVPL has 48. **While it is open your whole program has a 1 ms Windows timer**, which costs some power; without it a frame takes 15 ms |
+| 3. Microsoft's, on the CPU | `Media Foundation, on the CPU` | 3.9 ms | H.264 only, and about 12 ms of CPU a frame over several cores. A last resort, and not for connections below about 10 Mbit/s: full-screen motion takes 7 or more, whatever you ask for |
+
+`RAPIDSHOT_ENCODER=windows`, `software` or `maker` allows only that kind, to try it. Before
+0.10.0, and where none opens, the first `encode()` raises `EncoderUnavailable`.
 
 Measured on one RTX 4060 laptop at 2560×1600 and 165 Hz, with every timed frame
 identified in the decoded video (reports:
@@ -943,7 +1179,7 @@ the encode call alone went from 2.9 to 4.8 ms
 It writes no files. [`examples/record_screen.py`](https://github.com/Zaatra/Rapidshot/blob/main/examples/record_screen.py)
 records an MP4 with PyAV, which only packs the finished packets.
 
-**On other GPUs**, feed `GpuConverter`'s NV12 to FFmpeg's encoders through PyAV
+**For any other encoder**, feed `GpuConverter`'s NV12 to FFmpeg's encoders through PyAV
 (installed separately; its FFmpeg build includes GPL x264/x265, which is why RapidShot
 does not depend on it). The ways to do that, and what each costs, are in
 [`benchmarks/encode_latency.py`](https://github.com/Zaatra/Rapidshot/blob/main/benchmarks/encode_latency.py)
@@ -1128,7 +1364,7 @@ drives the 2560×1600 165 Hz screen and CUDA runs on the RTX
 | RapidShot `grab()` | 132.7 | 21.9 / 23.2 ms | 7.1 ms |
 | RapidShot `grab()`, WGC | 122.1 | 24.4 / 27.8 ms | 7.5 ms |
 | RapidShot `grab()` of a window, WGC | 122.0 | 24.3 / 27.8 ms | 7.2 ms |
-| RapidShot `grab()`, `nvidia_gpu=True` | 119.3 | 22.4 / 23.7 ms | 4.5 ms |
+| RapidShot `grab()`, `output_memory="gpu"` | 119.3 | 22.4 / 23.7 ms | 4.5 ms |
 | RapidShot, full frame across adapters | 81.2 | 22.2 / 24.8 ms | 4.6 ms |
 | **RapidShot `GpuConverter` + `TensorTransfer`** | **162.7**\* | **15.4 / 15.9 ms** | **1.2 ms** |
 
@@ -1144,7 +1380,7 @@ screen to the RTX, so capture and CUDA share one GPU
 | RapidShot `grab()` | 162.0\* | 18.4 / 21.0 ms | 8.0 ms |
 | RapidShot `grab()`, WGC | 162.0 | 18.5 / 23.5 ms | 7.7 ms |
 | RapidShot `grab()` of a window, WGC | 162.5 | 18.5 / 21.6 ms | 7.5 ms |
-| RapidShot `grab()`, `nvidia_gpu=True` | 148.7 | 22.0 / 22.9 ms | 6.6 ms |
+| RapidShot `grab()`, `output_memory="gpu"` | 148.7 | 22.0 / 22.9 ms | 6.6 ms |
 | RapidShot direct, single adapter | 87.1 | 19.1 / 20.1 ms | 6.2 ms |
 | **RapidShot `GpuConverter`** | **164.6**\* | **13.9 / 14.4 ms** | **0.9 ms** |
 
@@ -1435,10 +1671,12 @@ if something failed. An AMD result would be especially welcome; see
   An RTX 4060 laptop at 2560×1600 has since run the feature
   ([report](https://github.com/Zaatra/Rapidshot/blob/main/docs/change-detection/rtx-4060-2.9.0.md));
   AMD and native 4K have not.
-- **`grab()` is not the cheapest way to look at a few pixels.** It copies the
+- **`grab()` is not the cheapest way to look at a few pixels**;
+  [`grab_view()`](#capturing-to-numpy) is. `grab()` copies the
   whole frame into a buffer you own. `windows-capture` 2.0.1 hands out a view of
   the staging texture instead, which cost about 500 µs a frame against 1,770 µs
   on the RTX 4060 laptop, and the same 1,770 µs once the whole frame was read.
+  `grab_view()` has not been timed against it on that laptop yet.
 - **Older capture-only comparisons** (RapidShot 2.1-2.4, a call-rate loop
   rather than pixel age) are kept as history in
   [`docs/BENCHMARKS.md`](https://github.com/Zaatra/Rapidshot/blob/main/docs/BENCHMARKS.md), with their methodology.
@@ -1501,7 +1739,7 @@ run, which is a different claim:
 | Exact changed tiles at native 4K | **Offline replay only.** The 4K search figures are a replay from captured pixels, not a live 4K capture, and the history grows to 31.64 MiB there |
 | Capture through a real sleep, lock or monitor unplug | **Not run by hand.** Tests simulate them, and 457 rebuilds on a real desktop each recovered. A report from any PC is welcome |
 | Headless / virtual display (IDD) | Diagnostics exist; capture on one has not been run |
-| Hardware encoding of RapidShot's NV12 | **Mostly one machine**: the RTX 4060 laptop, hybrid. NVENC and Intel Quick Sync through FFmpeg, and Intel Quick Sync through Media Foundation, each stream decoded and checked. `rapidshot.Encoder` on its Intel UHD (hybrid) and its RTX 4060 (NVIDIA-only), and in H.264 on an Intel-only desktop (Core Ultra 5 235), whose driver offers no HEVC. NVIDIA's Media Foundation encoder refused to start in hybrid mode. Not run: AMD (AMF), HEVC on an Intel-only machine, HDR, and Intel GPUs before the 11th generation, which should be refused |
+| Hardware encoding of RapidShot's NV12 | **Mostly one machine**: the RTX 4060 laptop, hybrid. NVENC and Intel Quick Sync through FFmpeg, and Intel Quick Sync through Media Foundation, each stream decoded and checked. `rapidshot.Encoder` on its Intel UHD (hybrid) and its RTX 4060 (NVIDIA-only), and in H.264 on an Intel-only desktop (Core Ultra 5 235), whose driver offers no HEVC. NVIDIA's Media Foundation encoder refused to start in hybrid mode. The encoders Windows offers, for GPUs without oneVPL or NVENC, ran only on that desktop, in H.264. Not run: AMD, Intel GPUs before the 11th generation, HEVC on an Intel-only machine, and HDR |
 
 ### Help wanted: AMD GPUs, HDR displays and unusual setups
 
@@ -1651,13 +1889,18 @@ partitioned behaves like any other PC.
 
 **Windows.Graphics.Capture has limits of its own.** Its frames carry no dirty
 or move rectangles and no cursor shape, so those are `None` rather than
-guessed, and the cursor is not drawn into the image (as with Desktop
-Duplication). It costs one GPU copy per frame, 0.75 ms at 2560x1600 on an Intel
+guessed. It costs one GPU copy per frame, 0.75 ms at 2560x1600 on an Intel
 UHD, because reading WGC's own surface is only safe while the frame is held,
-and holding it delivers older frames. A window is captured at its frame
-bounds, title bar included. Settings this Windows build does not support, such
+and holding it delivers older frames. With `cursor=True` Windows draws the
+pointer, and leaves out the part of a pointer that inverts what is under it.
+Settings this Windows build does not support, such
 as `MinUpdateInterval` before Windows 11 24H2 (which leaves WGC at 55 fps on a
 165 Hz display), are a logged warning naming what you get instead.
+
+**The mouse pointer can be in the picture without `cursor=True`.** While any program
+captures a display through Windows.Graphics.Capture with the pointer, Windows draws the
+pointer into what Desktop Duplication delivers for that display too, and reports it as
+hidden. RapidShot then does not draw it a second time. Seen on Windows 11 build 26300.
 
 ## Diagnostics and troubleshooting
 
@@ -1669,10 +1912,66 @@ print(rapidshot.diagnose(probe_gpu=True))   # also probe D3D12 sharing
 
 From a shell, `rapidshot diagnose` prints the same report.
 
+Every error RapidShot raises is a `rapidshot.RapidshotError`. What to do about it is in
+the four groups below that, which you can catch too:
+
+| Group | What to do | For example |
+| --- | --- | --- |
+| `TryAgainError` | The same call can work later. | Too many images held, the PC is locked, the GPU was reset |
+| `SourceGoneError` | Make a new camera or stream. | The window was closed, capture has failed for good |
+| `UnavailableError` | Use another way: this PC cannot do it. | No such encoder, no display, `rapidshot-native` too old |
+| `MisuseError` | Change the program. | A released camera, settings that do not go together |
+
+```python
+import rapidshot
+
+try:
+    camera = rapidshot.create(source=rapidshot.Window.find("Notepad"))
+except rapidshot.TryAgainError as error:        # no such window yet, for example
+    print("later:", error)
+except rapidshot.RapidshotError as error:       # everything else
+    print(error)
+```
+
+A wrong argument is still a `ValueError` or `TypeError` (from `create()` a
+`ConfigurationError`, which is a `MisuseError`), a file that cannot be used an
+`OSError`, and a missing package such as CuPy an `ImportError`. A failure nobody can say
+more about, such as one in a driver, is in no group.
+
+**When capture is over for good**, `grab()` and every other call for an image return
+`None`, the same as when nothing has changed, and `shot()` returns `False`. The first one
+gives a `FutureWarning`. Ask for an error instead, which RapidShot 3.0 always raises:
+
+```python
+import rapidshot
+
+camera = rapidshot.create(raise_on_failure=True)
+try:
+    while True:
+        frame = camera.grab()               # None now only means: nothing new
+        if frame is None:
+            continue
+        with frame:
+            ...
+        break
+except rapidshot.SourceGoneError as error:  # the window was closed, a recording is over,
+    print(error)                            # or five attempts to recover have failed
+finally:
+    camera.release()
+```
+
+A stream hands out the images it still has first. Using a released camera raises a
+`MisuseError` in the same way. What passes by itself, such as a locked PC, stays `None`:
+`camera.suspended_reason` tells.
+
 | Symptom | Cause |
 | --- | --- |
-| `grab()` returns `None` | Nothing changed on screen. This is normal, not an error. |
+| `grab()` returns `None` | Nothing changed on screen. This is normal, not an error. `grab(now=True)` gives the picture all the same. |
+| `grab()` returns `None` for ever, after a `FutureWarning` | Capture is over, or the camera was released; the warning says why. Use `create(raise_on_failure=True)`. |
 | `None` forever in `BGRA` | Pool exhausted: release your frames, or raise `pool_size_frames`. |
+| "spans more than one display" | One camera captures one display. Use `rapidshot.MonitorGroup(region)`. |
+| `last_capture_error` says a recording "has ended" | All its images were played. `create()` another camera to play it again. |
+| `PoolExhaustedError` from `grab_view()` | That many views, or arrays cut out of them, are still in use: release them and `copy()` what you keep, or raise `pool_size_frames`. |
 | `PoolExhaustedError` from `grab_tiles()` | Tiled snapshot slots are all leased: release a `TiledFrame`, or raise `pool_size_frames`. |
 | `BufferReleasedError` | A lease was read after `release()`. Copy with `pixels.copy()` or `materialize(rect)` before releasing. |
 | `ValueError` from `grab_with_changes()` / `grab_tiles()` | They are CPU, BGRA8, SDR, one-shot only, and refuse an active `start()` stream. For a stream use `start(tiles=True)`. |
@@ -1705,11 +2004,35 @@ or a custom CUDA kernel, the underlying handles are reachable:
   `wait_for_consumer()`.
 - `native.probe_d3d12_sharing()`, `probe_shareable_buffers()`,
   `texture_sharing_info()`: capability probes.
-- `GpuPreprocessor12`: the 2.3-era NCHW float32 preprocessor, unchanged.
+- `GpuPreprocessor12`: the 2.3-era NCHW float32 preprocessor. Gone in 3.0.
 
 `examples/gpu_tensor_to_cupy.py` and `examples/verify_cross_adapter.py` are the
 worked, commented versions. You should not need any of this to use
 `GpuConverter`.
+
+## Preparing for 3.0
+
+3.0 removes the older of two ways to say the same thing. Since 2.13 each old form gives a
+warning that names its replacement, at the line of your program that uses it. Python hides
+some of these in imported modules; `python -W default your_program.py` shows them all.
+
+| Until 2.x | Write this, in 2.13 and 3.0 |
+| --- | --- |
+| `create(device_idx=0, output_idx=1)`, `create(0, 1)` | `create(source=Monitor(1))`; the warning gives the number |
+| `create(nvidia_gpu=True)` | `create(output_memory="gpu")`, which raises an error where it cannot be had |
+| `create(prefer_integrated=True)` | Leave it out: every graphics adapter is tried |
+| `native.GpuPreprocessor`, `native.GpuPreprocessor12` | `GpuConverter`, with `sampling="nearest"` for the same pixels |
+
+Four things stay but behave differently, so check whether you depend on them:
+
+| In 2.x | In 3.0 |
+| --- | --- |
+| A grab returns `None` once the window is gone, or the camera released or failed for good | It raises. `create(raise_on_failure=True)` does so now |
+| `grab_tiles()` and `grab_with_changes()` of a camera each compare with their own last image | They share one. `camera.track_changes()` gives you separate ones |
+| RapidShot makes your whole program DPI aware | It leaves your program alone. `set_process_dpi_aware()` decides it now; the warning comes only where a display is scaled |
+| `create()` takes the primary display only if it is on the first graphics adapter | It takes the primary one |
+
+`rapidshot.dxcam_compat` stays as it is.
 
 ## What's new
 

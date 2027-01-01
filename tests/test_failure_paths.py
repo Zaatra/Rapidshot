@@ -792,6 +792,7 @@ def test_create_refuses_to_return_a_camera_built_with_other_settings(monkeypatch
     with pytest.raises(rapidshot.ConfigurationError) as err:
         factory.create(output_idx=0, **change)
     (name,) = change
+    name = {"nvidia_gpu": "output_memory"}.get(name, name)      # what it is called now
     assert name in str(err.value) and "release()" in str(err.value)
     assert factory.create(output_idx=0) is camera, "matching settings still share"
 

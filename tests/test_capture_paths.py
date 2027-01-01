@@ -590,7 +590,7 @@ def test_shot_on_the_gpu_path_says_it_is_unsupported_before_capturing(pipeline):
 
     cam._processor.backend = GpuBackend()
 
-    with pytest.raises(NotImplementedError, match="nvidia_gpu"):
+    with pytest.raises(NotImplementedError, match="output_memory='gpu'"):
         cam.shot(np.zeros((48, 64, 3), dtype=np.uint8))
     assert cam._duplicator.calls == 0
     assert cam._needs_reinit is False
@@ -1071,117 +1071,6 @@ def test_video_mode_duplicates_are_copies_not_aliases(pipeline):
     for frame in (first, second):
         if hasattr(frame, "release"):
             frame.release()
-
-
-def idle_video_tick(cam, source):
-    """One capture-thread iteration with no new frame and `source` queued."""
-    import collections
-
-    cam._pooled_frames_deque = collections.deque([source], maxlen=4)
-    cam._last_dup_source = source
-    cam._frame_available_event.set()
-    cam._stop_capture_event.clear()
-
-    def idle(region):
-        cam._stop_capture_event.set()
-        return None
-
-    cam._grab = idle
-    cam._capture_thread_func(cam.region, target_fps=0, video_mode=True)
-
-
-class OverlayConsumer:
-    """Takes the newest frame mid-copy and draws on it -- its right once taken."""
-
-    def __init__(self, cam):
-        self.cam = cam
-        self.taken = None
-
-    def take_and_draw(self):
-        self.taken = self.cam.get_latest_frame_buffer()
-        np.asarray(self.taken)[:] = 222
-
-
-def test_a_frame_taken_during_duplication_is_not_copied_into_the_queue(pipeline, monkeypatch):
-    """video_mode copies the last frame outside the lock. If a consumer takes
-    that frame meanwhile it is the consumer's, and whatever it draws on it must
-    not come back out of the queue as a captured frame."""
-    cam, _, _, _ = pipeline(output_color="BGRA", pool_size_frames=3)
-    source = cam.memory_pool.checkout()
-    source.array[:] = 111
-    consumer = OverlayConsumer(cam)
-    real_copyto = np.copyto
-
-    def copy_while_the_consumer_draws(dst, src, *args, **kwargs):
-        consumer.take_and_draw()
-        return real_copyto(dst, src, *args, **kwargs)
-
-    monkeypatch.setattr(capture_module.np, "copyto", copy_while_the_consumer_draws)
-
-    idle_video_tick(cam, source)
-
-    assert consumer.taken is source
-    assert len(cam._pooled_frames_deque) == 0, "the tainted duplicate was queued"
-    assert cam.memory_pool.get_stats()["in_use"] == 1, "only the consumer's frame is out"
-    assert cam._last_dup_source is None
-
-
-def test_a_plain_array_taken_during_duplication_is_not_queued(pipeline):
-    cam, _, _, _ = pipeline(output_color="RGB", pool_output=False)
-    consumer = OverlayConsumer(cam)
-
-    class Frame(np.ndarray):
-        def copy(self, *args, **kwargs):
-            consumer.take_and_draw()
-            return np.ndarray.copy(self, *args, **kwargs)
-
-    source = np.full((48, 64, 3), 111, np.uint8).view(Frame)
-
-    idle_video_tick(cam, source)
-
-    assert consumer.taken is source
-    assert len(cam._pooled_frames_deque) == 0
-
-
-def test_an_untouched_frame_is_still_duplicated(pipeline):
-    cam, _, _, _ = pipeline(output_color="BGRA", pool_size_frames=3)
-    source = cam.memory_pool.checkout()
-    source.array[:] = 111
-
-    idle_video_tick(cam, source)
-
-    duplicate = cam._pooled_frames_deque[-1]
-    assert duplicate is not source and (duplicate.array == 111).all()
-    assert cam._last_dup_source is duplicate
-
-
-def test_the_gpu_copy_is_checked_only_after_it_has_run(pipeline, monkeypatch):
-    """A CuPy assignment is queued, not done. A consumer taking the frame before
-    the device reads it is as much a leak as one taking it mid-copy on the CPU."""
-    import types
-    from test_cupy_processor_paths import NumpyAsCupy
-
-    cam, _, _, _ = pipeline(output_color="BGRA", pool_size_frames=3)
-    source = cam.memory_pool.checkout()
-    source.array[:] = 111
-    consumer = OverlayConsumer(cam)
-    cam.nvidia_gpu = True
-    events = []
-
-    class Stream:
-        def synchronize(self):
-            events.append("synchronize")
-            consumer.take_and_draw()        # the queued copy lands after this
-
-    fake = NumpyAsCupy()
-    fake.cuda = types.SimpleNamespace(get_current_stream=lambda: Stream())
-    monkeypatch.setattr(capture_module, "_require_cupy", lambda: fake)
-
-    idle_video_tick(cam, source)
-
-    assert events == ["synchronize"]
-    assert consumer.taken is source
-    assert len(cam._pooled_frames_deque) == 0
 
 
 def test_the_thread_recovers_from_access_loss_and_keeps_delivering(pipeline):

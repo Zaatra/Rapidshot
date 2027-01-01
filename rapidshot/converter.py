@@ -42,6 +42,9 @@ from .geometry import TensorGeometry, letterbox_target
 # Region and crop translation is shared with native.GpuPreprocessor12, which
 # needs it for the same reason and must not drift from this path.
 from .native import _texture_crop, _validate_crop
+from .util.errors import (
+    NativeExtensionError, NotPossibleError, OperationFailedError, StateError, UnavailableError,
+)
 
 __all__ = ["GpuConverter", "GpuTensor", "TensorTransfer", "CrossAdapterRequired"]
 
@@ -175,7 +178,7 @@ def _takes_rotation(gpu_converter) -> bool:
 def _require_0_8(gpu_converter, what: str) -> None:
     if not _takes_letterbox(gpu_converter):
         installed = native.extension_version() or "an unknown version"
-        raise RuntimeError(
+        raise NativeExtensionError(
             f"{what} requires rapidshot-native >= {_LETTERBOX_SINCE}; the installed "
             f"extension is {installed}. Upgrade it, or rebuild it if you build it yourself.")
 
@@ -188,7 +191,7 @@ def _sdr_white_scale(nits: float) -> float:
     return max(1, int(round(nits / 80.0 * 1000))) / 1000.0
 
 
-class CrossAdapterRequired(RuntimeError):
+class CrossAdapterRequired(UnavailableError, RuntimeError):
     """The tensor is on an adapter the consumer's CUDA device cannot see.
 
     Distinct from a bare RuntimeError because the two need different
@@ -210,7 +213,7 @@ def _load_cuda_driver():
     try:
         return ctypes.WinDLL("nvcuda.dll")
     except OSError as exc:
-        raise RuntimeError(
+        raise NotPossibleError(
             "the NVIDIA CUDA driver (nvcuda.dll) is not present on this "
             "machine, so a GPU tensor cannot be exported to CUDA. This is "
             "not the hybrid-laptop case CrossAdapterRequired describes: there "
@@ -287,6 +290,7 @@ class GpuTensor:
         return self._converter.dtype
 
     @property
+    @native.raises_ours
     def changed(self) -> bool:
         """Whether this tensor differs from the one before it, in any bit.
 
@@ -296,7 +300,7 @@ class GpuTensor:
         screen: :meth:`to_screen` is of the newest frame."""
         converter = self._converter
         if not converter._detects_changes:
-            raise RuntimeError("this converter does not compare: make it with detect_changes=True")
+            raise StateError("this converter does not compare: make it with detect_changes=True")
         return converter._resized or converter._impl.changed
 
     @property
@@ -309,11 +313,13 @@ class GpuTensor:
         return count * _ITEMSIZE[self.dtype]
 
     @property
+    @native.raises_ours
     def shared_handle(self) -> int:
         """Borrowed NT handle. Owned by the converter; do not close it."""
         return self._converter._impl.shared_output_handle
 
     @property
+    @native.raises_ours
     def adapter_luid(self) -> bytes:
         """LUID of the adapter holding this tensor, 8 little-endian bytes."""
         return bytes(self._converter._impl.adapter_luid())
@@ -370,6 +376,7 @@ class GpuTensor:
 
     # -- CPU escape hatch -------------------------------------------------
 
+    @native.raises_ours
     def numpy(self):
         """Copy to the CPU as a NumPy array. **Verification only.**
 
@@ -594,7 +601,7 @@ class _CudaView:
 
 def _check(code: int, what: str) -> None:
     if code != 0:
-        raise RuntimeError(f"{what} failed with CUDA error {code}")
+        raise OperationFailedError(f"{what} failed with CUDA error {code}")
 
 
 def _cuda_device_luid(cuda, ordinal: int) -> bytes:
@@ -647,7 +654,7 @@ def _device_for_adapter(cp, luid: bytes) -> int:
     if failures:
         # A device that could not be described may be the one on this
         # adapter, so "no device here" has not been established.
-        raise RuntimeError(
+        raise OperationFailedError(
             f"could not match a CUDA device to the adapter holding this tensor "
             f"(LUID {luid.hex()}): {'; '.join(failures)}"
         )
@@ -691,11 +698,13 @@ class TensorTransfer:
             reaches the tensor where it is.
     """
 
+    @native.raises_ours
     def __init__(self, converter: "GpuConverter") -> None:
         self._converter = converter
         self._impl = native.require_feature("TensorTransfer")(converter._impl)
         converter._transfers.add(self)
 
+    @native.raises_ours
     def transfer(self) -> None:
         """Copy the converter's current output across. Blocks until complete.
 
@@ -703,11 +712,12 @@ class TensorTransfer:
         buffer, and a buffer never written is zeros rather than an error.
         """
         if self._impl is None:
-            raise RuntimeError(
+            raise StateError(
                 "the GPU device this transfer reads from was lost, and its reader has a new converter: "
                 "make another TensorTransfer from that")
         self._impl.transfer(self._converter._impl)
 
+    @native.raises_ours
     def read_back_destination(self):
         """Destination-side bytes as a NumPy array. **Verification only.**"""
         return self._converter._slots(self._impl.read_back_destination())
@@ -736,6 +746,7 @@ class TensorTransfer:
         return int(self._impl.total_bytes)
 
     @property
+    @native.raises_ours
     def shared_destination_handle(self) -> int:
         """Borrowed NT handle for the destination heap, for a consumer there.
 
@@ -744,11 +755,13 @@ class TensorTransfer:
         return int(self._impl.shared_destination_handle)
 
     @property
+    @native.raises_ours
     def destination_resource_address(self) -> int:
         """``ID3D12Resource`` address on the destination adapter."""
         return int(self._impl.destination_resource_address)
 
     @property
+    @native.raises_ours
     def destination_luid(self) -> bytes:
         """LUID of the destination adapter, as 8 little-endian bytes.
 
@@ -927,6 +940,7 @@ class GpuConverter:
     available; pass ``sampling="nearest"`` to reproduce it here.
     """
 
+    @native.raises_ours
     def __init__(
         self,
         frame,
@@ -997,13 +1011,13 @@ class GpuConverter:
             installed = native.extension_version()
             if (pixel_format is not None and installed is not None
                     and native._version_tuple(installed) < native._version_tuple(_NV12_TONE_MAP_SINCE)):
-                raise RuntimeError(
+                raise NativeExtensionError(
                     f"tone_map={tone_map!r} with pixel_format='nv12' requires rapidshot-native >= "
                     f"{_NV12_TONE_MAP_SINCE}; the installed extension is {installed}. Upgrade it, or "
                     "rebuild it if you build it yourself.")
             if not _takes_tone_map(gpu_converter):
                 installed = native.extension_version() or "an unknown version"
-                raise RuntimeError(
+                raise NativeExtensionError(
                     f"tone_map={tone_map!r} requires rapidshot-native >= {_TONE_MAP_SINCE}; "
                     f"the installed extension is {installed}. Upgrade it, or rebuild it "
                     "if you build it yourself.")
@@ -1081,7 +1095,7 @@ class GpuConverter:
             if output == "texture":
                 raise ValueError("detect_changes compares a tensor, not the NV12 texture of an encoder")
             if not _takes_watch_changes(gpu_converter):
-                raise RuntimeError(
+                raise NativeExtensionError(
                     f"detect_changes=True requires rapidshot-native >= {_CHANGES_SINCE}; the installed extension is "
                     f"{native.extension_version() or 'an unknown version'}. Upgrade it, or rebuild it if you build "
                     "it yourself.")
@@ -1153,9 +1167,9 @@ class GpuConverter:
 
     def _cuda_array(self, device: Optional[int]):
         if self._impl is None:
-            raise RuntimeError("this GpuConverter is closed")
+            raise StateError("this GpuConverter is closed")
         if getattr(self, "_output", "buffer") == "texture":
-            raise RuntimeError(
+            raise StateError(
                 "output='texture' writes an NV12 texture for an encoder, which CUDA "
                 "cannot import as a linear array; use output='buffer' for to_cupy(), "
                 "to_dlpack() and to_torch()")
@@ -1277,6 +1291,7 @@ class GpuConverter:
         NV12/P010."""
         return self._layout
 
+    @native.raises_ours
     def process(
         self,
         frame,
@@ -1301,7 +1316,7 @@ class GpuConverter:
         """
         impl = self._impl       # which close() on another thread takes away
         if impl is None:
-            raise RuntimeError("this GpuConverter is closed")
+            raise StateError("this GpuConverter is closed")
         self._refuse_linear(frame, yuv=self._layout == "yuv420", dtype=self.dtype)
         if regions is not None:
             if crop is not None:
@@ -1384,10 +1399,10 @@ class GpuConverter:
 
     def _geometry(self) -> Tuple[TensorGeometry, ...]:
         if self._placed is None:
-            raise RuntimeError("nothing has been converted yet; call process() first")
+            raise StateError("nothing has been converted yet; call process() first")
         surface, sources, targets = self._placed
         if sources[0] is None:
-            raise RuntimeError(
+            raise StateError(
                 "this frame does not say how large the surface is that it was captured from")
         return tuple(
             TensorGeometry(
@@ -1458,7 +1473,7 @@ class GpuConverter:
         reads, valid until the next :meth:`process` and while this converter
         lives. ``output="texture"`` only."""
         if self._output != "texture":
-            raise RuntimeError("output_texture_address needs output='texture'")
+            raise StateError("output_texture_address needs output='texture'")
         return int(self._impl.output_texture_address)
 
     @property

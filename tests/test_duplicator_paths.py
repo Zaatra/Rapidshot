@@ -245,7 +245,7 @@ def test_map_com_error_classifies_every_group(hresult, expected):
 
     error = dup._map_com_error(com_error(hresult, "boom"), "while testing")
 
-    assert type(error) is expected
+    assert isinstance(error, expected) and expected in (type(error), type(error).__bases__[0])
     assert error.hresult == hresult
     assert "while testing" in str(error) and "boom" in str(error)
 
@@ -256,7 +256,7 @@ def test_map_com_error_prefers_the_desktop_explanation(monkeypatch):
 
     error = dup._map_com_error(com_error(E_ACCESSDENIED), "ctx")
 
-    assert type(error) is RapidShotConfigError
+    assert isinstance(error, RapidShotConfigError)
     assert dup.protected_content_detected is False
 
 

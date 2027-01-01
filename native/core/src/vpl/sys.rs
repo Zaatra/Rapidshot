@@ -208,6 +208,17 @@ pub struct CodingOption {
     pub vui_nal_hrd_parameters: u16,
 }
 
+/// `mfxExtCodingOption2`; only the quantiser limits are used: finest and coarsest, for
+/// I, P and B frames.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct CodingOption2 {
+    pub header: ExtBuffer,
+    pub before: [u16; 20],
+    pub qp: [u8; 6],
+    pub after: [u16; 7],
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct ResetOption {
@@ -227,6 +238,7 @@ const _: () = assert!(size_of::<EncodeCtrl>() == 56);
 const _: () = assert!(size_of::<VideoSignalInfo>() == 20);
 const _: () = assert!(size_of::<ResetOption>() == 32);
 const _: () = assert!(size_of::<CodingOption>() == 64);
+const _: () = assert!(size_of::<CodingOption2>() == 68);
 
 macro_rules! entry_points {
     ($($field:ident: $symbol:literal, fn($($arg:ty),*) -> $ret:ty;)*) => {

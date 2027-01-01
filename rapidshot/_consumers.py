@@ -42,6 +42,7 @@ from rapidshot.changes import (
     _rectangles, _RegionPages, _sample_changes,
 )
 from rapidshot.identity import FrameId
+from rapidshot.util.errors import StateError
 
 #: From this many undecided tiles, two whole frames are compared a row of tiles
 #: at a time instead of tile by tile.
@@ -444,7 +445,7 @@ class ChangeReader:
                 # Taking another frame gives up on this one: that frame's map is
                 # not relative to it, so the two cannot follow each other.
                 if taken is None or (taken.step, now) != (step, base_step):
-                    raise RuntimeError(
+                    raise StateError(
                         "Another frame was taken from this stream before this one was finished. Finish each "
                         "frame before taking the next. The later frame's map covers both.")
                 self._base, self._taken = taken, None

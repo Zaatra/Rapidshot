@@ -30,6 +30,7 @@ from typing import Any, Optional, Tuple
 import numpy as np
 
 import rapidshot as _rapidshot
+from rapidshot.util.dpi import settle_process_awareness
 
 __all__ = ["create", "device_info", "output_info", "reset", "clean_up", "DXCamera"]
 
@@ -235,11 +236,16 @@ def create(device_idx: int = 0, output_idx: Optional[int] = None,
     # that default rather than RapidShot's "auto": a DXcam caller asked for
     # DXcam's behaviour.
     backend = kwargs.pop("backend", "dxgi")
-    options: dict = {"device_idx": device_idx, "output_color": output_color,
+    options: dict = {"output_color": output_color,
                      "max_buffer_len": max_buffer_len,
                      "backend": _DXCAM_BACKENDS.get(backend, backend)}
-    if output_idx is not None:
-        options["output_idx"] = output_idx
+    settle_process_awareness(quiet=True)
+    if "source" not in kwargs and not kwargs.get("prefer_integrated"):
+        options["source"] = _rapidshot.get_factory()._monitor_at(device_idx, output_idx)
+    else:
+        # To be refused together with a source, or to pick a display with that preference.
+        options.update({name: value for name, value in (("device_idx", device_idx or None), ("output_idx", output_idx))
+                        if value is not None})
     if region is not None:
         options["region"] = region
     options.update(kwargs)
@@ -247,10 +253,12 @@ def create(device_idx: int = 0, output_idx: Optional[int] = None,
 
 
 def device_info() -> str:
+    settle_process_awareness(quiet=True)        # As DXcam does, and for good.
     return _rapidshot.device_info()
 
 
 def output_info() -> str:
+    settle_process_awareness(quiet=True)
     return _rapidshot.output_info()
 
 

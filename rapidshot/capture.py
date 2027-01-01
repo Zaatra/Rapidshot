@@ -1,7 +1,11 @@
 import itertools
+import math
+import numbers
 import time
 import ctypes
 import warnings
+import weakref
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Tuple, Optional, Union, List, Any, Callable
 from threading import Thread, Event, Lock, current_thread
 import comtypes  # type: ignore[import-untyped]
@@ -20,7 +24,12 @@ from rapidshot.changes import (
     TILE_SIZE, ChangeAuditStats, ChangedFrame, TiledFrame, _ChangeHistory, _LeaseSlots, _merged_boxes, _moved_to,
     _shared_bytes, _TiledHistory,
 )
-from rapidshot.util.errors import ( # Added for Phase 2
+from rapidshot.util.errors import (
+    CaptureArgumentError,
+    CaptureFailedError,
+    CaptureInterruptedError,
+    NativeExtensionError,
+    NotSupportedError,
     RapidShotError,
     RapidShotDXGIError,
     RapidShotReinitError,
@@ -28,17 +37,24 @@ from rapidshot.util.errors import ( # Added for Phase 2
     RapidShotConfigError,
     RapidShotProtectedContentError,
     RapidShotSourceClosedError,
+    StateError,
+    UnavailableError,
 )
+from rapidshot.frame_view import FrameView, _ViewSurfaces
+from rapidshot.recording import Recorder
 from rapidshot.geometry import Surface
 from rapidshot.identity import FrameId
 from rapidshot.recovery import CaptureGap, DuplicationLock
+from rapidshot.change_tracker import ChangeTracker, _TrackedScreen
 from rapidshot.tile_stream import ChangeSubscription, TileReader, _TileStream
 from rapidshot.util.desktop import describe_desktop_access
+from rapidshot.util.failure import FailureReport, warn_caller
 from rapidshot.core.device import Device
 from rapidshot.core.output import Output
 from rapidshot.core.stagesurf import StageSurface
 from rapidshot.core import hdr
 from rapidshot.core.duplicator import Duplicator
+from rapidshot import native
 from rapidshot.core import native_duplicator
 
 
@@ -46,7 +62,7 @@ _PYTHON_DUPLICATOR = Duplicator
 _camera_ids = itertools.count(1)
 
 
-class _TileCaptureValueError(ValueError):
+class _TileCaptureValueError(UnavailableError, ValueError):
     """The current capture geometry or texture cannot supply exact tiles."""
 
 
@@ -64,21 +80,23 @@ def _duplicator_class():
 from rapidshot._libs.dxgi import (
     DXGI_ERROR_UNSUPPORTED,
     DXGI_ERROR_INVALID_CALL,
+    DXGI_MAPPED_RECT,
 )
 from rapidshot.util.topology import probe_topology
 from rapidshot._libs.d3d11 import D3D11_BOX
 from rapidshot.processor import Processor
-from rapidshot.util.ctypes_helpers import describe_destination
+from rapidshot.util.ctypes_helpers import describe_destination, pointer_to_address
 import collections # Added for deque
 
 if TYPE_CHECKING:
     from rapidshot.frame_bus import SharedFrameBus
 from rapidshot.util.timer import (
     create_high_resolution_timer,
-    set_periodic_timer,
+    set_timer,
     wait_for_timer,
     cancel_timer,
     close_timer,
+    Pacer,
     INFINITE,
     WAIT_FAILED,
 )
@@ -206,6 +224,27 @@ def _validate_queue_policy(policy, max_age_ms, video_mode) -> None:
             "each frame out once.")
 
 
+#: How far a video_mode stream may fall behind and still make up for it with repeats.
+_VIDEO_CATCH_UP_S = 1.0
+#: What streams are paced by.
+_clock = time.perf_counter
+
+
+@dataclass
+class _Repeat:
+    """The image that ``video_mode`` repeats, with its times and id."""
+
+    pixels: Any
+    pixels_qpc: int
+    confirmed_qpc: int
+    frame_id: Optional[FrameId]
+
+
+def _require_target_fps(value) -> None:
+    if isinstance(value, bool) or not isinstance(value, numbers.Real) or not math.isfinite(value):
+        raise ValueError(f"target_fps must be a number of frames a second, or 0 for no limit; got {value!r}")
+
+
 def _int_attr(obj, name: str) -> int:
     """``obj.name`` as an int, or 0 when it is missing or not a number."""
     try:
@@ -221,6 +260,11 @@ class ScreenCapture:
     #: Seconds between looks while capture is suspended. The last one repeats,
     #: so it is also the longest a camera takes to notice the desktop is back.
     _suspend_backoff_seconds = (0.25, 0.5, 1.0)
+    # In a MonitorGroup a camera does not wait before a rebuild, which would hold up the
+    # other displays. It notes when to try, and every call until then returns None.
+    _waits_to_retry = True
+    _recorder = None
+    _retry_at: Optional[float] = None
     #: Finished gaps kept in :attr:`capture_gaps`.
     _GAP_HISTORY = 64
     #: Called with a :class:`~rapidshot.CaptureGap` when capture is suspended,
@@ -258,6 +302,14 @@ class ScreenCapture:
     #: Whether the last grab saw the screen unchanged, as opposed to returning
     #: None because it could not see it; set by `_grab_locked`.
     _last_grab_unchanged = False
+    # Options of create(), for a camera built without them.
+    cursor = border = False
+    _report_failure = FailureReport(None)
+    _capture_permanently_failed = _source_is_gone = False
+    _last_capture_error_message = ""
+    _view_surfaces = _ViewSurfaces(0)       # each camera has its own
+    # What the trackers of track_changes() share, while there are any.
+    _tracked_screen: Optional["weakref.ref[_TrackedScreen]"] = None
 
     def __init__(
         self,
@@ -273,6 +325,9 @@ class ScreenCapture:
         candidate_devices: Optional[List[Device]] = None,
         backend: str = "dxgi",
         source=None,
+        cursor: bool = False,
+        border: bool = False,
+        raise_on_failure: bool = False,
     ) -> None:
         """
         Initialize a ScreenCapture instance.
@@ -282,7 +337,7 @@ class ScreenCapture:
             device: Device interface
             region: Region to capture (left, top, right, bottom)
             output_color: Color format (RGB, RGBA, BGR, BGRA, GRAY)
-            nvidia_gpu: Whether to use NVIDIA GPU acceleration
+            nvidia_gpu: Deliver CuPy arrays; ``output_memory`` of :func:`rapidshot.create`
             max_buffer_len: Maximum buffer length for continuous mode capture
             pool_size_frames: Buffers kept for ``grab()`` to hand out. Each one
                 is a full frame (8.3 MB at 1080p BGRA), which makes this the
@@ -319,6 +374,11 @@ class ScreenCapture:
                 which needs rapidshot-native >= 0.3.0). ``"auto"`` is resolved
                 by the factory, not here. With ``"wgc"``, ``output`` is a
                 ``core.wgc`` geometry rather than a DXGI output.
+            cursor: Draw the mouse pointer into every image. With ``"dxgi"``, needs
+                rapidshot-native >= 0.10.0.
+            border: With ``"wgc"`` only, have Windows draw its yellow border on the
+                screen around what is captured.
+            raise_on_failure: See :func:`rapidshot.create`.
             source: The :mod:`rapidshot.sources` value this camera was created
                 for, reported on the camera and on every frame. ``None`` for a
                 camera built directly from an output.
@@ -328,7 +388,7 @@ class ScreenCapture:
             RapidShotConfigError: If ``backend`` is not one this build can run.
         """
         if backend not in ("dxgi", "wgc"):
-            raise RapidShotConfigError(
+            raise CaptureArgumentError(
                 f"Capture backend must be 'dxgi' or 'wgc', got {backend!r}; "
                 "'auto' is resolved by rapidshot.create().")
         if not isinstance(timeout_ms, int) or isinstance(timeout_ms, bool) or timeout_ms < 0:
@@ -342,6 +402,7 @@ class ScreenCapture:
             )
         _require_positive_int("max_buffer_len", max_buffer_len)
 
+        self._report_failure = FailureReport(bool(raise_on_failure))
         # Initialize basic attributes first to prevent errors during cleanup if initialization fails
         self._output = output
         self._device = device
@@ -397,11 +458,13 @@ class ScreenCapture:
         # For continuous mode buffer using PooledBuffer wrappers
         self._pooled_frames_deque: Optional[collections.deque] = None 
         self.max_buffer_len = max_buffer_len 
-        # The newest queued frame, which video_mode duplicates while the screen
-        # is idle. Shared rather than local to the capture thread because
-        # get_latest_frame_buffer() hands frames out, and the producer must not
-        # copy from one it no longer owns. Guarded by _capture_lock.
-        self._last_dup_source = None
+        # The newest frame captured, while it is still queued: what an unchanged
+        # screen confirms. Guarded by _capture_lock.
+        self._newest_queued = None
+        # What video_mode repeats while the screen is still: a copy that no reader
+        # ever gets, so none can take it away or draw on it. Only the capture thread
+        # writes into it; the reference is guarded by _capture_lock.
+        self._repeat: Optional[_Repeat] = None
         # When each queued frame's pixels were presented, in QPC ticks, keyed by
         # id(): Windows' own present time where the backend reports one, the
         # moment it was queued where it does not. Beside the deque rather than
@@ -424,11 +487,18 @@ class ScreenCapture:
         self.max_buffer_len = max_buffer_len
         self.buffer = False
         self._buffer_lock = Lock() 
-        self.cursor = False
+        #: The mouse pointer is drawn into the images.
+        self.cursor = bool(cursor)
+        #: Windows draws its yellow border around what is captured.
+        self.border = bool(border)
         self.memory_pool = None 
         # Reused staging buffer for off-pool grab(region=...) shapes. See
         # _scratch_staging_buffer().
         self._scratch_staging = None
+        self._view_surfaces = _ViewSurfaces(pool_size_frames)
+        # For now=True: a Processor, and (duplicator id, native ScreenTexture).
+        self._now_processor = None
+        self._now_texture = None
         
         # Phase 2: Re-initialization state variables
         self._is_initialized = False
@@ -442,6 +512,7 @@ class ScreenCapture:
         # when it was taken.
         self._generation = 0
         self._change_history: Optional[_ChangeHistory] = None
+        self._told_of_two_histories = False
         self._tile_history: Optional[_TiledHistory] = None
         self._tile_lease_slots = _LeaseSlots(pool_size_frames)
         self._tile_protected = False
@@ -488,6 +559,9 @@ class ScreenCapture:
         self._display_idx = device.display_idx if hasattr(device, 'display_idx') else 0 # Example
         self._output_idx = output.output_idx if hasattr(output, 'output_idx') else 0 # Example
         
+        if getattr(output, "recorded", False) and not output.recording.realtime:
+            self._reinit_backoff_seconds = [0.0]
+
         try:
             if not self._initialize_resources():
                 # Prefer the specific cause _initialize_resources recorded; the
@@ -521,6 +595,14 @@ class ScreenCapture:
             return repr(device)
 
     def _build_duplicator(self) -> Duplicator:
+        if getattr(self._output, "recorded", False):
+            self._device = self._all_devices[0]
+            duplicator = self._output.open_duplicator(self._device, self._timeout_ms)
+        else:
+            duplicator = self._open_duplicator()
+        return duplicator if self._recorder is None else self._recorder._tap(duplicator)
+
+    def _open_duplicator(self) -> Duplicator:
         """Create a Duplicator, trying each candidate adapter in turn.
 
         Which adapter Desktop Duplication will accept cannot be deduced from
@@ -556,6 +638,8 @@ class ScreenCapture:
                     output=self._output, device=device,
                     timeout_ms=self._timeout_ms,
                 )
+                if self.cursor:
+                    duplicator = self._with_cursor(duplicator, device)
             except RapidShotConfigError as e:
                 # Only an adapter-specific refusal is worth retrying elsewhere.
                 # A desktop refusal is also a RapidShotConfigError, but applies
@@ -601,6 +685,15 @@ class ScreenCapture:
         error.duplication_refused = True
         raise error
 
+    def _with_cursor(self, duplicator, device):
+        from rapidshot.core.cursor_overlay import CursorOverlay
+
+        try:
+            return CursorOverlay(duplicator, self._output, device)
+        except BaseException:
+            duplicator.release()
+            raise
+
     def _build_wgc_backend(self):
         """A Windows.Graphics.Capture session for this camera's source.
 
@@ -613,8 +706,9 @@ class ScreenCapture:
         from rapidshot.core.wgc import WgcBackend
 
         device = self._all_devices[0]
+        options = {name: True for name in ("cursor", "border") if getattr(self, name)}
         backend = WgcBackend(output=self._output, device=device,
-                             timeout_ms=self._timeout_ms)
+                             timeout_ms=self._timeout_ms, **options)
         self._device = device
         return backend
 
@@ -624,9 +718,23 @@ class ScreenCapture:
         come back."""
         logger.error(f"Capture source closed: {error}")
         self._last_capture_error_message = str(error)
+        self._source_is_gone = True         # First: another thread may look for it once the next is set
         self._capture_permanently_failed = True
         self._open_gap()
         self._close_gap("failed", str(error))
+
+    def _failure(self) -> RapidShotError:
+        """Why there will be no image again, once capture has failed for good."""
+        if self._source_is_gone:
+            return RapidShotSourceClosedError(self._last_capture_error_message)
+        return CaptureFailedError(f"Capture has failed for good: {self._last_capture_error_message}")
+
+    def _no_image(self, call: str, *instead: str) -> None:
+        """Before ``call`` returns without an image: say so if none will come again."""
+        if self.released:
+            self._report_failure(call, StateError(f"{call} called on a released camera"), *instead)
+        elif self._capture_permanently_failed:
+            self._report_failure(call, self._failure(), *instead)
 
     def _initialize_resources(self, is_reinit=False) -> bool:
         """
@@ -650,6 +758,8 @@ class ScreenCapture:
         frames_dropped = 0
         
         # 1. Clean up existing resources (if any)
+        self._now_texture = None
+        self._forget_view_surfaces()
         if hasattr(self, '_duplicator') and self._duplicator:
             self._duplicator.release()
             self._duplicator = None
@@ -810,29 +920,39 @@ class ScreenCapture:
         as that lasts. A failure with no such explanation is counted, and after
         ``_max_reinit_attempts`` of them capture has failed for good.
         """
+        if self.released:
+            return False        # It would take the display from the camera made next
         if self._capture_permanently_failed:
             logger.warning("Re-initialization attempt skipped: Capture is permanently failed.")
             return False
 
-        if self._suspended_reason is not None:
-            waits = self._suspend_backoff_seconds
-            wait_time = waits[min(self._suspend_polls, len(waits) - 1)]
-            self._suspend_polls += 1
+        if self._retry_at is not None:
+            if time.monotonic() < self._retry_at:
+                return False
+            self._retry_at = None
         else:
-            waits = self._reinit_backoff_seconds
-            wait_time = waits[min(self._reinit_attempts, len(waits) - 1)]
-            logger.warning(
-                f"Re-initialization attempt {self._reinit_attempts + 1} of "
-                f"{self._max_reinit_attempts} in {wait_time:.1f} seconds.")
-        if self._pause(wait_time):
-            return False  # stop() was called; nothing was tried
+            if self._suspended_reason is not None:
+                waits = self._suspend_backoff_seconds
+                wait_time = waits[min(self._suspend_polls, len(waits) - 1)]
+                self._suspend_polls += 1
+            else:
+                waits = self._reinit_backoff_seconds
+                wait_time = waits[min(self._reinit_attempts, len(waits) - 1)]
+                logger.warning(
+                    f"Re-initialization attempt {self._reinit_attempts + 1} of "
+                    f"{self._max_reinit_attempts} in {wait_time:.1f} seconds.")
+            if not self._waits_to_retry:
+                self._retry_at = time.monotonic() + wait_time
+                return False
+            if self._pause(wait_time):
+                return False  # stop() was called; nothing was tried
 
         if self._initialize_resources(is_reinit=True):
             return True
         if self._capture_permanently_failed:
             return False  # The source closed
 
-        reason = self._unavailable_reason()
+        reason = self._unavailable_reason() or getattr(self._output, "unavailable_reason", lambda: None)()
         if reason is not None:
             self._suspend(reason)
             return False
@@ -868,6 +988,8 @@ class ScreenCapture:
 
     def _unavailable_reason(self) -> Optional[str]:
         """Why nothing could be captured at the moment, if Windows can say."""
+        if getattr(self._output, "recorded", False):
+            return None
         if not getattr(self._output, "connected", True):
             return self._disconnected_reason()
         return describe_desktop_access().blocked_reason
@@ -1008,7 +1130,7 @@ class ScreenCapture:
         raise ValueError(f"Invalid rotation angle: {rotation_angle}. Must be 0, 90, 180, or 270.")
 
     def grab(self, region: Optional[Tuple[int, int, int, int]] = None, *,
-             with_id: bool = False) -> Optional[Union[np.ndarray, Any]]: # Any can be PooledBuffer
+             with_id: bool = False, now: bool = False) -> Optional[Union[np.ndarray, Any]]: # Any can be PooledBuffer
         """
         Grab a single frame from the screen.
         Uses the memory pool if the requested region matches the pool's buffer configuration.
@@ -1019,14 +1141,25 @@ class ScreenCapture:
             with_id: Return ``(frame, frame_id)`` instead, the second a
                 :class:`~rapidshot.FrameId`, or ``(None, None)`` when there is
                 no frame.
+            now: Copy what is on the screen at this moment, changed or not, rather
+                than wait for something to change. Never ``None``: it raises if it
+                cannot. For the first picture of a still screen, say, or one after
+                a pause. Slower than a normal grab, so not for every frame. Always
+                8-bit SDR and without the mouse pointer; protected video is black.
+                Not for a camera on a window. Needs rapidshot-native 0.10.0.
             
+        Raises:
+            RapidShotError: with ``now=True``, there is no picture of now: the PC is
+                locked, the display is asleep or gone.
+
         Returns:
-            None if there was no update, or on error. Otherwise a
+            None if there was no update, or on error; see ``raise_on_failure`` of
+            :func:`rapidshot.create`. Otherwise a
             :class:`~rapidshot.memory_pool.PooledBuffer`, or an
             :class:`~rapidshot.memory_pool.OwnedFrame` where no pooled buffer
             can serve: a rotated display, a ``BGRA`` region, or every buffer
             still held. Both have ``release()``. A plain NumPy array with
-            ``pool_output=False``, and a CuPy one with ``nvidia_gpu=True``,
+            ``pool_output=False``, and a CuPy one with ``output_memory="gpu"``,
             have none.
         """
         # Checked here rather than inside _grab(): that method has a catch-all
@@ -1041,10 +1174,94 @@ class ScreenCapture:
         # region.
         if region is not None:
             region = self._normalize_region(region)
-        if with_id:
-            frame, frame_id = self._grab_identified(region)
-            return self._releasable(frame), frame_id
-        return self._releasable(self._grab(region))
+        if now:
+            frame, frame_id = self._grab_now(region)
+            return (self._releasable(frame), frame_id) if with_id else self._releasable(frame)
+        frame, frame_id = self._grab_identified(region) if with_id else (self._grab(region), None)
+        if frame is None:
+            self._no_image("grab()")
+        frame = self._releasable(frame)
+        return (frame, frame_id) if with_id else frame
+
+    def grab_view(self, region: Optional[Tuple[int, int, int, int]] = None) -> Optional[FrameView]:
+        """
+        Look at the newest image without copying it. ::
+
+            view = camera.grab_view()
+            if view is not None:                    # None when nothing has changed
+                with view:
+                    blue, green, red, _ = view.pixels[y, x]
+
+        For a program that reads some pixels of an image. To read all of them,
+        :meth:`grab` is faster. Only what Windows reports as changed is brought
+        from the GPU, as long as no other method took an image in between.
+
+        ``pixels`` is read-only BGRA, whatever the camera's ``output_color``, upright on a
+        rotated display, and 8-bit: an HDR picture is converted whole, so there a view
+        saves little. The camera can go on capturing while views are held.
+
+        Args:
+            region: Region to capture (left, top, right, bottom). If None, uses
+                ``self.region``.
+
+        Returns:
+            A :class:`~rapidshot.FrameView` to release, or None if there was no update, or
+            on an error, as for :meth:`grab`.
+
+        Raises:
+            PoolExhaustedError: ``pool_size_frames`` views are in use.
+        """
+        self._ensure_no_live_frame("grab_view()")
+        self._refuse_while_capturing("grab_view()")
+        if region is not None:
+            region = self._normalize_region(region)
+        with self._dup_lock():
+            self._view_surfaces.check_available()       # before the acquire, which uses up an update
+            view = self._grab_locked(region, view=True)
+            if view is None:
+                self._no_image("grab_view()")
+            return view
+
+    def _view_locked(self, region) -> FrameView:
+        """A view of the image just acquired."""
+        duplicator, device = self._duplicator, self._device
+        area = self.region_to_memory_region(region, self.rotation_angle, self._output)
+        size = area[2] - area[0], area[3] - area[1]
+        source_format = self._stagesurf.format_of(duplicator.texture)
+        if not hdr.is_supported(source_format):
+            raise RapidShotError(f"the desktop duplicated as DXGI format {source_format}, which a view cannot show")
+        instance, number = (getattr(duplicator, name, None) for name in ("instance_id", "frame_serial"))
+        known = instance is not None and number is not None
+        protected = bool(duplicator.protected_content_detected)
+        series = (instance, area, source_format)
+        surfaces = self._view_surfaces
+        if known:
+            # No rectangle at all is no information.
+            usable = duplicator.dirty_rects and not protected
+            surfaces.note(series, number, self._dirty_rects_for(area) if usable else None)
+        surface = surfaces.take(lambda: StageSurface(output=self._output, device=device))
+        try:
+            boxes = surfaces.missing(surface, size) if known else [(0, 0, *size)]
+            surface.holds = None
+            surface.unmap()
+            stage = surface.stage
+            stage.ensure(self._output, device, size, source_format)
+            stage.color = self._color_for(source_format)
+            stage.copy_bgra_regions(device.im_context, duplicator.texture, area, boxes)
+            duplicator.release_frame()
+            pixels = surface.map(surfaces.free)
+        except BaseException:
+            surfaces.free.append(surface)
+            raise
+        if known and not protected:
+            surface.holds = (series, number)
+        if self.rotation_angle:
+            pixels = np.rot90(pixels, k=-(self.rotation_angle // 90))
+        return FrameView(pixels, region, self._last_frame_id)
+
+    def _forget_view_surfaces(self) -> None:
+        self._view_surfaces.close()
+        self._view_surfaces = _ViewSurfaces(self._view_surfaces.count)
 
     def _releasable(self, frame):
         """``frame``, with a ``release()`` where ``pool_output`` promises one."""
@@ -1067,11 +1284,12 @@ class ScreenCapture:
         """
         with self._dup_lock():
             self._require_exact_capture("grab_with_changes()")
+            self._warn_of_two_histories(self._tile_history)
             if region is not None:
                 region = self._normalize_region(region)
             frame = self._grab_locked(region)
             if frame is None:
-                return None
+                return self._no_image("grab_with_changes()")
 
             history = self._change_history
             try:
@@ -1105,9 +1323,19 @@ class ScreenCapture:
                     frame.release()
                 raise
 
+    def _warn_of_two_histories(self, other) -> None:
+        if other is None or self._told_of_two_histories:
+            return
+        self._told_of_two_histories = True
+        warn_caller(
+            "This program calls both grab_tiles() and grab_with_changes() of one camera. Each tells what changed "
+            "since its own last image; in RapidShot 3.0 both tell what changed since the last image of either. "
+            "To keep them apart, make two trackers with camera.track_changes(), and call one method on each.",
+            FutureWarning)
+
     def _require_exact_capture(self, operation):
         if self.released:
-            raise RuntimeError("A released camera cannot capture exact tiles")
+            raise StateError("A released camera cannot capture exact tiles")
         self._refuse_while_shared(operation)
         capture_thread = getattr(self, "_capture_thread", None)
         if self.is_capturing or (capture_thread is not None and capture_thread.is_alive()):
@@ -1138,6 +1366,7 @@ class ScreenCapture:
             raise ValueError("audit_every must be a non-negative integer")
         with self._dup_lock():
             self._require_exact_capture("grab_tiles()")
+            self._warn_of_two_histories(self._change_history)
             if region is not None:
                 region = self._normalize_region(region)
             self._last_tile_capture_cost = None
@@ -1148,7 +1377,64 @@ class ScreenCapture:
 
             if self._tile_history is None:
                 self._tile_history = _TiledHistory()
-            return self._grab_tiled_locked(self._tile_history, region, tight_rectangles, audit_every)
+            frame = self._grab_tiled_locked(self._tile_history, region, tight_rectangles, audit_every)
+            if frame is None:
+                self._no_image("grab_tiles()")
+            return frame
+
+    def track_changes(self, region: Optional[Tuple[int, int, int, int]] = None) -> ChangeTracker:
+        """
+        A change history of its own for one part of the program. ::
+
+            with camera.track_changes() as ocr, camera.track_changes((0, 800, 600, 1080)) as chat:
+                while running:
+                    frame = ocr.grab_tiles()            # or ocr.grab_with_changes()
+                    ...
+
+        :meth:`grab_tiles` and :meth:`grab_with_changes` each compare with the last
+        image that method returned, whoever asked for it. Both methods of a
+        :class:`~rapidshot.ChangeTracker` compare with the last image that
+        *tracker* returned. So they can be mixed, and several trackers do not
+        take changes away from each other.
+
+        All trackers share one private image. What one of them captured, the
+        others get without another capture. Each is first given what the screen
+        shows, with every tile listed. That can restart the capture of the display
+        once, if another call already had the last image of a still screen.
+
+        Other calls on the camera, such as :meth:`grab`, still take updates: an
+        image they took is not offered to a tracker, and its next map covers it.
+        While a stream runs, use :meth:`add_reader` instead.
+
+        Args:
+            region: The part of the screen it reads, ``(left, top, right, bottom)``,
+                inside the region the camera captures. Tiles are counted from its
+                corner. To capture less, give :func:`~rapidshot.create` a region.
+
+        Raises:
+            ValueError: If the camera does not deliver CPU BGRA images, or the
+                region is not inside the captured one.
+            RuntimeError: If the camera was released.
+        """
+        with self._dup_lock():
+            if self.released:
+                raise StateError("track_changes() called on a released camera")
+            self._require_exact_source()
+            if region is not None:
+                region = self._region_of_the_stream(region)
+            screen = self._tracked()
+            if screen is None:
+                screen = _TrackedScreen()
+                self._tracked_screen = weakref.ref(screen)
+            return ChangeTracker(self, screen, region, self._tile_lease_slots.count)
+
+    def _tracked(self) -> Optional[_TrackedScreen]:
+        return None if self._tracked_screen is None else self._tracked_screen()
+
+    def _tile_histories(self) -> list:
+        """The one behind :meth:`grab_tiles` and the one the trackers share, if they exist."""
+        tracked = self._tracked()
+        return [history for history in (self._tile_history, tracked and tracked.history) if history is not None]
 
     def _grab_tiled_locked(self, history, region=None, tight_rectangles=False, audit_every=0, lease=True):
         """One tiled grab. A failed one says nothing about the screen, so the
@@ -1534,7 +1820,7 @@ class ScreenCapture:
         self._refuse_while_shared(caller)
         if (getattr(self, "is_capturing", False)
                 and current_thread() is not getattr(self, "_capture_thread", None)):
-            raise RuntimeError(
+            raise StateError(
                 f"{caller} called while continuous capture is running. The "
                 "capture thread owns the duplicator until stop(); read frames "
                 "with get_latest_frame(), or call stop() first."
@@ -1543,7 +1829,7 @@ class ScreenCapture:
     def _refuse_while_shared(self, caller: str) -> None:
         bus = self.__dict__.get("_shared_bus")
         if bus is not None and bus._uses_the_camera():
-            raise RuntimeError(
+            raise StateError(
                 f"{caller} called while the camera is shared. The frame bus from share() captures "
                 "until it is closed; read from it with bus.tensors() or bus.frames(), or close it first.")
 
@@ -1579,12 +1865,12 @@ class ScreenCapture:
         bus = SharedFrameBus(self, slots=slots)
         with self._dup_lock():
             if self.released:
-                raise RuntimeError("share() called on a released camera")
+                raise StateError("share() called on a released camera")
             self._refuse_while_capturing("share()")
             self._ensure_no_live_frame("share()")
             previous = getattr(self, "_capture_thread", None)
             if previous is not None and previous.is_alive():
-                raise RuntimeError("share() called while the thread of a stopped stream is still running")
+                raise StateError("share() called while the thread of a stopped stream is still running")
             self._shared_bus = bus
             return bus._start()
 
@@ -1597,7 +1883,7 @@ class ScreenCapture:
         """
         live = self._live_frame
         if live is not None and not live.released:
-            raise RuntimeError(
+            raise StateError(
                 f"{caller} cannot start: a Frame from grab_frame() has not been "
                 "released. DXGI cannot acquire the next frame while a reference "
                 "to the previous desktop surface is outstanding. Use `with "
@@ -1605,7 +1891,7 @@ class ScreenCapture:
             )
         self._live_frame = None
 
-    def grab_frame(self, region: Optional[Tuple[int, int, int, int]] = None):
+    def grab_frame(self, region: Optional[Tuple[int, int, int, int]] = None, *, now: bool = False):
         """
         Capture a frame and hand back its GPU texture, skipping the CPU copy.
 
@@ -1628,12 +1914,17 @@ class ScreenCapture:
                 Note the texture is the full desktop surface; the region is
                 recorded on the frame rather than applied to the texture, since
                 cropping would require a GPU copy this path exists to avoid.
+            now: What is on the screen at this moment, changed or not, as for
+                :meth:`grab`. The frame is ``B8G8R8A8_UNORM`` and upright, with
+                ``rotation_angle`` 0, on every display, and has no dirty rectangles.
+                Its :attr:`~rapidshot.Frame.cursor` is that of the last normal frame.
 
         Returns:
             A Frame, or None if no new content was available.
 
         Raises:
             RuntimeError: If a previous Frame has not been released yet.
+            RapidShotError: with ``now=True``, there is no picture of now.
         """
         self._refuse_while_shared("grab_frame()")     # whose live frame is no mistake of the caller
         self._ensure_no_live_frame("grab_frame()")
@@ -1643,7 +1934,96 @@ class ScreenCapture:
             region = self._normalize_region(region)
 
         with self._dup_lock():
-            return self._grab_frame_locked(region)
+            frame = self._grab_frame_now(region) if now else self._grab_frame_locked(region)
+        if frame is None:
+            self._no_image("grab_frame()")
+        return frame
+
+    # -- the screen as it is now, through native/core/src/screen.rs ---------
+
+    def _now(self, region) -> Tuple[Tuple[int, int, int, int], Tuple[int, int]]:
+        """The region, and where the display is on the desktop."""
+        if getattr(self._output, "recorded", False):
+            raise ValueError("now=True copies the screen of this PC; this camera plays a recording")
+        if hasattr(self._output, "hwnd"):
+            raise ValueError("now=True copies the screen, where other windows may cover this one; "
+                             "it needs a camera on a display")
+        ext = native.require()
+        if not hasattr(ext, "ScreenTexture"):
+            raise NativeExtensionError(
+                "now=True requires rapidshot-native >= 0.10.0; the installed extension is "
+                f"{native.extension_version() or 'an unknown version'}. Upgrade it, or rebuild it "
+                "if you build it yourself.")
+        if self.released:
+            raise StateError("now=True: the camera was released")
+        if self._capture_permanently_failed:
+            raise self._failure()
+        try:
+            left, top, *size = ext.display_area(self._output.devicename)
+        except RuntimeError as error:
+            raise RapidShotError(str(error)) from error
+        if tuple(size) != (self.width, self.height):
+            # Nobody has told us yet: only the next normal frame would.
+            self._note_recovery_needed(f"the display is {size[0]}x{size[1]} now")
+        if self._needs_reinit and not self._attempt_reinitialization():
+            raise CaptureInterruptedError(f"capture is interrupted: {self._suspended_reason or self._init_error}")
+        if tuple(size) != (self.width, self.height):
+            raise CaptureInterruptedError(f"the display is changing to {size[0]}x{size[1]}")
+        return self.region if region is None else self._normalize_region(region), (left, top)
+
+    def _now_options(self) -> dict:
+        return {"cursor": True} if self.cursor else {}
+
+    def _grab_now(self, region):
+        from rapidshot.frame import _qpc_now
+
+        with self._dup_lock():
+            region, origin = self._now(region)
+            width, height = region[2] - region[0], region[3] - region[1]
+            asked = _qpc_now()
+            try:
+                pixels = native.require().screen_pixels(origin[0] + region[0], origin[1] + region[1], width, height,
+                                                        **self._now_options())
+            except RuntimeError as error:
+                raise RapidShotError(f"cannot copy the screen: {error}") from error
+            # One of its own: the camera's keeps the last frame, to update it in part.
+            if self._now_processor is None:
+                self._now_processor = Processor(output_color=self.output_color, nvidia_gpu=self.nvidia_gpu)
+            mapped = DXGI_MAPPED_RECT(width * 4, np.frombuffer(pixels, np.uint8).ctypes.data)
+            frame, _ = self._now_processor.process(mapped, width, height, (0, 0, width, height), 0)
+            self._sequence += 1
+            return frame, FrameId(self._camera_id, self._sequence, self._generation, asked)
+
+    def _grab_frame_now(self, region):
+        from rapidshot.frame import Frame, _qpc_now
+        from rapidshot.frame_bus import _texture_at
+
+        region, origin = self._now(region)
+        # The converters know a surface by its address and source_id. One texture for
+        # each duplicator keeps that true, and the caller holds one frame at a time.
+        source_id = self._duplicator.instance_id
+        asked = _qpc_now()
+        try:
+            if self._now_texture is None or self._now_texture[0] != source_id:
+                self._now_texture = source_id, native.require().ScreenTexture(
+                    pointer_to_address(self._device.device), self.width, self.height)
+            texture = self._now_texture[1]
+            texture.update(*origin, **self._now_options())
+        except native.require().DeviceLost as error:
+            self._now_texture = None
+            self._note_recovery_needed("device lost during grab_frame(now=True)")
+            raise RapidShotDeviceError(f"the GPU was lost: {error}") from error
+        except RuntimeError as error:
+            raise RapidShotError(f"cannot copy the screen: {error}") from error
+        self._sequence += 1
+        frame = Frame(
+            texture=_texture_at(texture.texture_address), on_release=lambda: None, region=region,
+            present_time_qpc=asked, source_id=source_id, sequence=self._sequence,
+            generation=self._generation, cursor=self._cursor_info(), backend=self._backend_name,
+            source=self._source, camera_id=self._camera_id,
+            surface=Surface(*origin, self.width, self.height, 0))
+        self._live_frame = frame
+        return frame
 
     def _grab_frame_locked(self, region):
         """grab_frame() once the duplication lock is held."""
@@ -1651,6 +2031,8 @@ class ScreenCapture:
 
         self._last_grab_unchanged = False
 
+        if self.released:
+            return None
         if self._capture_permanently_failed:
             logger.error(f"Capture permanently failed: {self._last_capture_error_message}")
             return None
@@ -1869,6 +2251,54 @@ class ScreenCapture:
         with self._capture_lock:
             return tuple(self.__dict__.get("_capture_gaps", ()))
 
+    def record(self, path, *, region: Optional[Tuple[int, int, int, int]] = None) -> Recorder:
+        """
+        Write everything this camera captures to a file, until the recording is stopped. ::
+
+            with camera.record("bug.rsrec"):
+                camera.start()
+                time.sleep(10)
+                camera.stop()
+
+        What is written are the images as Windows delivers them, before any conversion, and what it
+        says about them. :class:`~rapidshot.Recording` plays the file back, on this PC or another.
+        Recording captures nothing by itself: capture as usual meanwhile, in any way except
+        ``now=True``, which goes past it.
+
+        **The file contains what was on the screen**, passwords and messages included.
+
+        Args:
+            path: The file to make, usually ``.rsrec``. It must not exist.
+            region: The only part to save, in the camera's coordinates. The camera's own by default.
+
+        Returns:
+            A :class:`~rapidshot.Recorder`, to ``stop()`` or use with ``with``. Releasing the camera
+            stops it too.
+
+        Raises:
+            FileExistsError: there is such a file.
+            RuntimeError: the camera is already recorded, or released.
+        """
+        with self._dup_lock():
+            if self.released:
+                raise StateError("record() called on a released camera")
+            if self._recorder is not None:
+                raise StateError(f"this camera is already recorded, to {self._recorder.path}")
+            if region is not None:
+                region = self._normalize_region(region)
+            recorder = Recorder(self, path, region, StageSurface)
+            self._recorder = recorder
+            if self._duplicator is not None:
+                self._duplicator = recorder._tap(self._duplicator)
+            return recorder
+
+    def _end_recording(self, recorder) -> None:
+        with self._dup_lock():
+            if self._recorder is recorder:
+                self._recorder = None
+                if getattr(self._duplicator, "_recorder", None) is recorder:
+                    self._duplicator = self._duplicator._inner
+
     def grab_cursor(self):
         """
         Get cursor information.
@@ -1909,7 +2339,7 @@ class ScreenCapture:
 
         Raises:
             ValueError: If the destination is too small or its size is unknowable
-            NotImplementedError: On the GPU backend (``nvidia_gpu=True``)
+            NotImplementedError: On the GPU backend (``output_memory="gpu"``)
         """
         if image_ptr is None:
             raise ValueError("image_ptr cannot be None")
@@ -1918,9 +2348,9 @@ class ScreenCapture:
         if processor is not None and not processor.supports_direct_output:
             # Refused before capturing. Found later, the backend's error was a
             # capture failure: False, and a rebuild scheduled that cannot help.
-            raise NotImplementedError(
+            raise NotSupportedError(
                 "shot() writes into host memory, which the GPU backend "
-                "(nvidia_gpu=True) does not support; use grab() instead"
+                "(output_memory='gpu') does not support; use grab() instead"
             )
 
         if region is None:
@@ -1938,7 +2368,10 @@ class ScreenCapture:
         # something on screen happened to change.
         self._validate_destination(image_ptr, region, buffer_size)
 
-        return self._shot(image_ptr, region, buffer_size)
+        written = self._shot(image_ptr, region, buffer_size)
+        if not written:
+            self._no_image("shot()", "returned False, as if nothing were new")
+        return written
 
     def _validate_destination(self, image_ptr, region, buffer_size) -> int:
         """
@@ -1982,6 +2415,13 @@ class ScreenCapture:
                 f"({self.channels} channel(s))."
             )
         return required
+
+    @property
+    def output_memory(self) -> str:
+        """Where :meth:`grab` puts the pixels: ``"cpu"`` (NumPy) or ``"gpu"`` (CuPy).
+
+        What it is, also where ``create(nvidia_gpu=True)`` could not be had."""
+        return "gpu" if self.nvidia_gpu else "cpu"
 
     @property
     def channels(self) -> int:
@@ -2083,6 +2523,8 @@ class ScreenCapture:
         # used to handle access loss and let everything else escape, so
         # protected content made shot() raise where grab() returned None, and a
         # camera that had given up or was mid-recovery was used as if healthy.
+        if self.released:
+            return False
         if self._capture_permanently_failed:
             logger.error(f"shot(): capture permanently failed: {self._last_capture_error_message}")
             return False
@@ -2210,7 +2652,9 @@ class ScreenCapture:
         if source_format == hdr.DXGI_FORMAT_B8G8R8A8_UNORM:
             return None
         now = time.monotonic()
-        if self._display_color is None or now - self._display_color_at > 1.0:
+        if getattr(self._output, "recorded", False):
+            self._display_color = self._output.display_color()
+        elif self._display_color is None or now - self._display_color_at > 1.0:
             fresh = hdr.display_color(self._output.devicename)
             key = (getattr(self._duplicator, "instance_id", None), source_format)
             held = self._display_color
@@ -2302,7 +2746,7 @@ class ScreenCapture:
             frame = self._grab(region)
             return (None, None) if frame is None else (frame, self._last_frame_id)
 
-    def _grab_locked(self, region: Optional[Tuple[int, int, int, int]] = None, *, tiled=None):
+    def _grab_locked(self, region: Optional[Tuple[int, int, int, int]] = None, *, tiled=None, view=False):
         """
         Grab a frame with a specific region with improved error handling.
 
@@ -2316,6 +2760,8 @@ class ScreenCapture:
         # other None -- protected content, a DXGI error, a pending rebuild --
         # saw nothing, so it confirms nothing (see _confirm_newest).
         self._last_grab_unchanged = False
+        if self.released:
+            return None         # Going on would rebuild it, and take the display from the next camera
         try:
             if self._capture_permanently_failed:
                 logger.error(f"Capture is permanently failed: {self._last_capture_error_message}")
@@ -2323,7 +2769,7 @@ class ScreenCapture:
 
             if self._needs_reinit:
                 if not self._attempt_reinitialization():
-                    if self._suspended_reason is None:
+                    if self._suspended_reason is None and self._retry_at is None:
                         logger.error(
                             "Re-initialization failed, current grab cannot proceed. "
                             f"Permanent failure: {self._capture_permanently_failed}"
@@ -2338,7 +2784,7 @@ class ScreenCapture:
             # The camera's region, as it stands after any rebuild above.
             if region is None:
                 region = self.region
-            elif tiled is not None:
+            elif tiled is not None or view:
                 # A recovery can have replaced the output since the public
                 # method validated this explicit region.
                 try:
@@ -2351,7 +2797,7 @@ class ScreenCapture:
             output_array_for_region = None
             can_use_pool = False
 
-            if tiled is None:
+            if tiled is None and not view:
                 staging_shape = self._staging_shape(region)
                 can_use_pool = bool(self.memory_pool and tuple(self.memory_pool.buffer_shape) == staging_shape)
                 # Refused before the acquire, so an exhausted pool never consumes
@@ -2408,7 +2854,8 @@ class ScreenCapture:
                 if tiled is not None:
                     protected = bool(getattr(self._duplicator, "protected_content_detected", False))
                     if protected != self._tile_protected:
-                        tiled[0].clear()
+                        for history in {id(one): one for one in (tiled[0], *self._tile_histories())}.values():
+                            history.clear()
                     self._tile_protected = protected
                 # Warn about a screen that has actually been still for a while,
                 # and say so in seconds. A run of empty acquires is normal at any
@@ -2433,6 +2880,12 @@ class ScreenCapture:
 
             if tiled is not None:
                 return self._lease_tiles_locked(region, *tiled)
+            if view:
+                try:
+                    return self._view_locked(region)
+                finally:
+                    if self._duplicator._frame_acquired:
+                        self._duplicator.release_frame()
 
             frame_needs_release = self._duplicator._frame_acquired
             mapped_rect = None
@@ -2566,6 +3019,8 @@ class ScreenCapture:
         A rebuild replaces the duplicator and staging surface, so it must not
         overlap a grab that is copying out of them.
         """
+        if self.released:
+            return False
         with self._dup_lock():
             return self._on_output_change_locked()
 
@@ -2589,6 +3044,7 @@ class ScreenCapture:
         if self._duplicator is not None:
             self._duplicator.release()
             self._duplicator = None
+        self._forget_view_surfaces()
         if self._stagesurf is not None:
             # Must be released, not just rebuilt: after a mode switch the old
             # staging texture is still sized for the previous resolution, and
@@ -2711,8 +3167,13 @@ class ScreenCapture:
 
         Args:
             region: Region to capture (left, top, right, bottom)
-            target_fps: Target frame rate
-            video_mode: Whether to operate in video mode
+            target_fps: How often a second to look for a new frame, 29.97 being as
+                good as 30. 0 is as often as possible. A screen that updates more
+                often than this has updates merged.
+            video_mode: Deliver a frame at every tick of ``target_fps``, for a video
+                file: while the screen is still the last one is repeated, with the
+                same id and time. A stream held up for less than a second makes up
+                for it. Needs one more image of memory.
             delay: Seconds to wait before starting, as in DXcam; fractions
                 are fine. Capture resources are rebuilt after the wait, since
                 the reason to delay is usually a display change that has to
@@ -2773,7 +3234,8 @@ class ScreenCapture:
                 sets no limit beyond the queues' lengths.
 
         Raises:
-            ValueError: If delay is negative or not a number, if ``policy`` is
+            ValueError: If delay is negative or not a number, if ``target_fps``
+                is not a finite number, if ``policy`` is
                 not one of :data:`QUEUE_POLICIES`, if ``max_age_ms`` is not a
                 positive number, for ``policy="latest"`` with ``video_mode``,
                 for ``tiles`` on a camera or mode that cannot deliver them, or
@@ -2789,6 +3251,7 @@ class ScreenCapture:
         # the part that was wrong.
         if isinstance(delay, bool) or not isinstance(delay, (int, float)) or delay < 0:
             raise ValueError(f"delay must be a non-negative number of seconds, got {delay!r}")
+        _require_target_fps(target_fps)
         policy = default_queue_policy(video_mode) if policy is None else policy
         _validate_queue_policy(policy, max_age_ms, video_mode)
         if max_memory_mb is not None:
@@ -2809,13 +3272,17 @@ class ScreenCapture:
             logger.debug("start() called while capture is already active; ignoring request.")
             return
 
+        self._no_image("start()", "did not say that there will be no image")
+        if self.released:
+            return
+
         # A thread stop() gave up on is still holding the duplicator and still
         # writing into the pool. Starting a second one would put two threads on
         # one duplication, which is the race _refuse_while_capturing() exists to
         # prevent -- and this path reaches it with is_capturing already False.
         previous = getattr(self, '_capture_thread', None)
         if previous is not None and previous.is_alive():
-            raise RuntimeError(
+            raise StateError(
                 "The previous capture thread has not exited yet, so a second "
                 "one would compete with it for the duplicator. This follows a "
                 f"stop() that gave up after {self._stop_join_timeout_s}s; the "
@@ -2845,6 +3312,7 @@ class ScreenCapture:
                 handed_out=self._tile_lease_slots, size=(self.shot_w, self.shot_h),
                 budget=None if max_memory_mb is None else int(max_memory_mb * 1e6), policy=policy,
                 max_age_ms=None if max_age_ms is None else float(max_age_ms), limit=self._tile_queue_limit(policy))
+            stream.report_failure = self._report_failure
         self.is_capturing = True
         self._queue_policy = policy
         self._max_age_ms = None if max_age_ms is None else float(max_age_ms)
@@ -2855,7 +3323,7 @@ class ScreenCapture:
         self._pooled_frames_deque = None if tiles else collections.deque(maxlen=self._queue_limit())
         self._queued_qpc = {}
         self._stream_counters = counters
-        self._last_dup_source = None
+        self._newest_queued = self._repeat = None
         self._frame_available_event.clear() # Clear before starting
         self._stop_capture_event.clear()
 
@@ -2895,9 +3363,11 @@ class ScreenCapture:
             return 1
         limit = self.max_buffer_len
         processor = getattr(self, "_processor", None)
-        if processor is None or getattr(processor, "converts_output", True):
+        if (processor is None or getattr(processor, "converts_output", True)
+                or not getattr(self, "_pool_output", True)):
             # No processor means a half-built camera in a test; a converting
             # one queues output-pool buffers, which fall back to allocating.
+            # Without pool_output each frame is an array of its own.
             return limit
 
         pool = getattr(self, "memory_pool", None)
@@ -3129,7 +3599,7 @@ class ScreenCapture:
     def _running_tile_stream(self, what: str) -> _TileStream:
         stream = self._tile_stream
         if stream is None or stream.closed or not self.is_capturing:
-            raise RuntimeError(f"{what} needs a running stream: call start(tiles=True) first.")
+            raise StateError(f"{what} needs a running stream: call start(tiles=True) first.")
         return stream
 
     def _region_of_the_stream(self, region) -> Tuple[int, int, int, int]:
@@ -3241,7 +3711,7 @@ class ScreenCapture:
         With ``start(max_age_ms=...)``, frames older than that are skipped and
         this waits for a fresh one; see :meth:`start`.
         """
-        frame, frame_id = self._take_frame(newest=True)
+        frame, frame_id = self._take_frame("get_latest_frame()", newest=True)
         frame = self._copy_out(frame, as_numpy)
         return (frame, frame_id) if with_id else frame
 
@@ -3259,7 +3729,7 @@ class ScreenCapture:
         Returns:
             The oldest queued frame, or None if none arrived within a second.
         """
-        frame, frame_id = self._take_frame(newest=False)
+        frame, frame_id = self._take_frame("get_next_frame()", newest=False)
         frame = self._copy_out(frame, as_numpy)
         return (frame, frame_id) if with_id else frame
 
@@ -3301,7 +3771,7 @@ class ScreenCapture:
 
         Prefer :meth:`get_latest_frame` unless the copy shows up in a profile.
         """
-        frame, frame_id = self._take_frame(newest=True)
+        frame, frame_id = self._take_frame("get_latest_frame_buffer()", newest=True)
         frame = self._releasable(frame)
         return (frame, frame_id) if with_id else frame
 
@@ -3317,7 +3787,7 @@ class ScreenCapture:
         Returns:
             What :meth:`grab` does, or None if no frame arrived within a second.
         """
-        frame, frame_id = self._take_frame(newest=False)
+        frame, frame_id = self._take_frame("get_next_frame_buffer()", newest=False)
         frame = self._releasable(frame)
         return (frame, frame_id) if with_id else frame
 
@@ -3378,17 +3848,30 @@ class ScreenCapture:
 
     def _main_reader(self) -> TileReader:
         if self._tile_stream is None:
-            raise RuntimeError("Exact tiles need a stream started with start(tiles=True).")
+            raise StateError("Exact tiles need a stream started with start(tiles=True).")
         return self._tile_stream.main
 
-    def _take_frame(self, newest: bool):
+    def _take_frame(self, call: str, newest: bool):
+        # What capture queued before it failed is still handed out.
+        if self._report_failure.raises and not self._pooled_frames_deque and self._tile_stream is None:
+            self._no_queued_frame(call)
+        frame, frame_id = self._wait_for_a_frame(newest)
+        if frame is None:
+            self._no_queued_frame(call)
+        return frame, frame_id
+
+    def _no_queued_frame(self, call: str) -> None:
+        if not self.released:       # That stops the stream, and after stop() there simply is no frame
+            self._no_image(call)
+
+    def _wait_for_a_frame(self, newest: bool):
         """Take one frame and its id out of the queue: the newest, or the oldest.
 
         Waits up to a second in all, including any time spent skipping frames
         older than ``max_age_ms``.
         """
         if self._tile_stream is not None:
-            raise RuntimeError(
+            raise StateError(
                 "This stream was started with tiles=True. Read it with get_latest_tiles() or get_next_tiles().")
         deadline = time.monotonic() + 1.0
         while True:
@@ -3427,14 +3910,10 @@ class ScreenCapture:
                     self._note_consumed(age_ms)
                     break
 
-                # video_mode duplicates the newest frame when the screen is
-                # idle. A frame taken out here is the caller's, or about to be
-                # released, so the producer must not copy out of it; it picks
-                # up a fresh source on the next real frame.
-                source = self._last_dup_source
-                if source is not None and (
-                        source is frame or any(f is source for f in expired)):
-                    self._last_dup_source = None
+                newest_queued = self._newest_queued
+                if newest_queued is not None and (
+                        newest_queued is frame or any(f is newest_queued for f in expired)):
+                    self._newest_queued = None
 
                 if expired:
                     self._stream_counter_state()["frames_expired"] += len(expired)
@@ -3504,9 +3983,8 @@ class ScreenCapture:
         # Only while the newest frame captured is still queued. Once a reader
         # has taken it, the last frame left in a drop_oldest queue is an older
         # one the screen no longer shows, and renewing it would let it pass
-        # max_age_ms as current. _last_dup_source is the newest frame queued,
-        # cleared when a reader takes it.
-        if not queue or queue[-1] is not self._last_dup_source:
+        # max_age_ms as current.
+        if not queue or queue[-1] is not self._newest_queued:
             return
         times = self._queued_times()
         entry = times.get(id(queue[-1]))
@@ -3574,8 +4052,8 @@ class ScreenCapture:
         capturing or not, and costs the capture nothing until it is called.
 
         - ``total_bytes``: the sum of the entries below it.
-        - ``staging_bytes``: the texture pixels are read back through. The
-          graphics driver holds it, in system memory.
+        - ``staging_bytes``: the textures pixels are read back through, those of
+          :meth:`grab_view` included. The graphics driver holds them, in system memory.
         - ``pool_bytes``: the frame buffers made in advance.
         - ``queued_bytes``: frames waiting in a ``start()`` stream that are not
           in one of those buffers.
@@ -3592,7 +4070,7 @@ class ScreenCapture:
         Not included: copies you made, tiles you still use after releasing their
         frame, the textures of :meth:`grab_frame` and
         :class:`~rapidshot.GpuConverter`, and what Windows and the driver keep.
-        With ``nvidia_gpu`` the buffers are in GPU memory. Which reader holds
+        With ``output_memory="gpu"`` the buffers are in GPU memory. Which reader holds
         what: :meth:`TileReader.memory_stats <rapidshot.TileReader.memory_stats>`.
         """
         # No duplication lock: the capture thread holds it while it waits for the
@@ -3601,16 +4079,22 @@ class ScreenCapture:
         texture_bytes = 0
         if stage is not None:
             texture_bytes = stage.width * stage.height * hdr.bytes_per_pixel(stage.dxgi_format)
+        for surface in list(self._view_surfaces.made):
+            stage = surface.stage
+            texture_bytes += stage.width * stage.height * hdr.bytes_per_pixel(stage.dxgi_format)
         buffers = [buffer for pool in (self.memory_pool, self._output_pool) if pool is not None
                    for buffer in list(pool._buffers)]
         pooled = {id(buffer.array) for buffer in buffers}
         with self._capture_lock:
             waiting = [self._frame_array(frame) for frame in self._pooled_frames_deque or ()]
-        histories = [history for history in (self._tile_history, stream and stream.history) if history]
+        tracked = self._tracked()
+        histories = self._tile_histories() + ([stream.history] if stream else [])
         # Every frame a consumer has, whether its reader or stream still exists.
         images = self._tile_lease_slots.pages_in_hand() + (stream.images() if stream else [])
         if self._tile_history is not None:
             images += self._tile_history.images()
+        if tracked is not None:
+            images += tracked.images()
         compared = self._change_history
         kept = {
             "staging_bytes": texture_bytes,
@@ -3684,22 +4168,20 @@ class ScreenCapture:
             target_fps: Target frame rate.
             video_mode: Whether to operate in video mode (duplicates last frame if no new one).
         """
-        if target_fps > 0: # Allow target_fps = 0 for max speed
-            period_ms = 1000 // target_fps
+        pacer = None                # As fast as possible
+        self._timer_handle = None
+        if target_fps > 0:
+            # A video plays for as long as it was recorded only if no tick is missing.
+            pacer = Pacer(target_fps, _clock, catch_up_s=_VIDEO_CATCH_UP_S if video_mode else 0.0)
             self._timer_handle = create_high_resolution_timer()
-            set_periodic_timer(self._timer_handle, period_ms)
-        else: # Running at max speed
-            self._timer_handle = None
-
 
         self._capture_start_time = time.perf_counter()
         capture_error = None
         tile_stream = self._tile_stream
 
         while not self._stop_capture_event.is_set():
-            if self._timer_handle:
-                res = wait_for_timer(self._timer_handle, INFINITE)
-                if res == WAIT_FAILED: # Timer error
+            if pacer is not None:
+                if not self._wait_until(pacer.next()): # Timer error
                     self._stop_capture_event.set()
                     capture_error = ctypes.WinError()
                     logger.error(f"High-resolution timer wait failed: {capture_error}")
@@ -3718,9 +4200,15 @@ class ScreenCapture:
                     # screen updates meanwhile are not lost silently: Windows
                     # merges them into the next frame acquired, whose
                     # accumulated count turns them into capture_drops.
-                    if not self._timer_handle:
+                    if video_mode and pacer is not None:
+                        pacer.undo()
+                    if video_mode or pacer is None:
                         self._stop_capture_event.wait(0.001)
                     continue
+
+                if video_mode and pacer is not None and self._duplicator is not None:
+                    # Waiting for a change would take time from the ticks after this.
+                    self._duplicator.timeout_ms = 0
 
                 # The camera's region, which start() set. Resolved inside
                 # _grab, after any rebuild it performs, so a rebuild for a new
@@ -3743,6 +4231,8 @@ class ScreenCapture:
                     # allocated array -- which is equally valid to queue, and
                     # rejecting it (as this used to) left the deque permanently
                     # empty for RGB/BGR/RGBA/GRAY consumers.
+                    if video_mode:      # Before a reader can get at it
+                        self._keep_for_repeats(grab_result, pixels_qpc, captured_qpc, frame_id)
                     with self._capture_lock:
                         counters = self._stream_counter_state()
                         if counters["frames_captured"]:
@@ -3754,7 +4244,7 @@ class ScreenCapture:
                         if tile_stream is None:
                             evicted_buffer = self._queue_frame(
                                 grab_result, pixels_qpc, captured_qpc, frame_id)
-                            self._last_dup_source = grab_result
+                            self._newest_queued = grab_result
                     if tile_stream is not None:
                         tile_stream.deliver(grab_result, pixels_qpc, captured_qpc)
                         continue
@@ -3778,6 +4268,11 @@ class ScreenCapture:
                             self._show_the_still_screen(tile_stream)
                     continue
 
+                if (grab_result is None and self._last_grab_unchanged
+                        and not self._stream_counter_state()["frames_captured"]):
+                    # A grab() before start() had the only image of a still screen.
+                    self._show_the_still_screen()
+
                 if (grab_result is None and self._max_age_ms is not None
                         and self._last_grab_unchanged):
                     # The poll saw the screen and it had not changed, so it
@@ -3790,78 +4285,8 @@ class ScreenCapture:
                         self._confirm_newest(_qpc_now())
 
                 if grab_result is None and video_mode:
-                    # No new content this tick: re-queue a copy of the last frame
-                    # so the output stream keeps a constant frame rate.
-                    with self._capture_lock:
-                        dup_source = self._last_dup_source
-                        queue = self._pooled_frames_deque
-                        if (self._queue_policy == "block" and queue is not None
-                                and len(queue) == queue.maxlen):
-                            # A repeat is not worth holding capture back for,
-                            # and must not push out a queued frame.
-                            dup_source = None
-                    if dup_source is None:
-                        # Nothing captured yet, or the last frame was handed to
-                        # a caller by get_latest_frame_buffer(). Either way
-                        # there is nothing safe to copy from until the next one.
-                        continue
-                    duplicate_frame = None
-                    try:
-                        source_array = self._frame_array(dup_source)
-                        if isinstance(dup_source, PooledBuffer):
-                            if self.memory_pool is None:
-                                logger.warning("Video_mode: Memory pool not available for duplicating frame.")
-                                raise PoolExhaustedError("no pool")
-                            duplicate_frame = self.memory_pool.checkout()
-                            if self.nvidia_gpu: # cp array
-                                duplicate_frame.array[:] = source_array
-                            else: # np array
-                                np.copyto(duplicate_frame.array, source_array)
-                        else:
-                            # Plain array (non-BGRA output): copy directly, the
-                            # pool's BGRA buffers are the wrong shape for it.
-                            duplicate_frame = source_array.copy()
-                        if self.nvidia_gpu:
-                            # A device copy is only queued by the assignment
-                            # above. The check below is about when the copy
-                            # *read* the source, so it has to have run first.
-                            self._wait_for_device_copy()
+                    self._queue_a_repeat()
 
-                        evicted_buffer = None
-                        taken_during_copy = False
-                        with self._capture_lock:
-                            # The copy ran outside the lock, and in that window
-                            # get_latest_frame_buffer() may have handed the
-                            # source to a consumer, whose buffer it then is --
-                            # theirs to draw on or release. Anything copied out
-                            # of it after that is not a frame this producer
-                            # owned. Handing it out clears _last_dup_source, so
-                            # checked here, in the same lock that publishes the
-                            # duplicate, it says exactly whether that happened.
-                            if self._last_dup_source is not dup_source:
-                                taken_during_copy = True
-                            else:
-                                # The repeat carries its source's time and id:
-                                # it is the same image, and no newer.
-                                times = self._queued_times().get(id(dup_source), _NO_TIMES)
-                                evicted_buffer = self._queue_frame(duplicate_frame, *times)
-                                self._last_dup_source = duplicate_frame
-                                self._stream_counter_state()["frames_duplicated"] += 1
-                        if taken_during_copy:
-                            # The consumer has the frame; the next real one
-                            # starts duplication again.
-                            self._discard_frame(duplicate_frame)
-                            continue
-                        self._discard_frame(evicted_buffer)  # Outside the lock, see above
-                        self._frame_available_event.set()
-                        self._frame_count += 1
-                    except PoolExhaustedError:
-                        logger.warning("Video_mode: Pool exhausted, cannot duplicate frame.")
-                        self._discard_frame(duplicate_frame)
-                    except Exception as dup_e:
-                        logger.error(f"Video_mode: Error duplicating frame: {dup_e}")
-                        self._discard_frame(duplicate_frame)
-            
             # _grab_locked turns every exception into a None return and a
             # scheduled rebuild, so what reaches here is a fault in this loop
             # itself. The RapidShotReinitError/DeviceError clauses that sat
@@ -3877,6 +4302,8 @@ class ScreenCapture:
                 self._stop_capture_event.set() 
                 capture_error = e
                 
+        if video_mode and pacer is not None and self._duplicator is not None:
+            self._duplicator.timeout_ms = self._timeout_ms
         # Clean up timer
         if self._timer_handle:
             try:
@@ -3893,7 +4320,9 @@ class ScreenCapture:
         if capture_error is not None or self._capture_permanently_failed:
             logger.error(f"Capture thread terminated. Error: {capture_error}. Permanent failure: {self._capture_permanently_failed}. Last message: {self._last_capture_error_message}")
             if tile_stream is not None:
-                tile_stream.fail(f"Capture has failed for good: {self._last_capture_error_message}")
+                tile_stream.fail(self._failure())
+            if self._report_failure.raises:     # Otherwise a reader that polls would no longer be slowed down
+                self._frame_available_event.set()
 
         capture_duration = time.perf_counter() - self._capture_start_time
         if capture_duration > 0 and self._frame_count > 0: 
@@ -3927,7 +4356,7 @@ class ScreenCapture:
                 return
             # What grab_tiles() and grab_with_changes() return after the stream
             # is still relative to what they returned before it.
-            for history in (self._tile_history, self._change_history):
+            for history in (*self._tile_histories(), self._change_history):
                 _moved_to(history, getattr(old, "instance_id", None), getattr(self._duplicator, "instance_id", None))
 
     def _grab_for_tile_stream(self, stream: _TileStream):
@@ -3948,6 +4377,80 @@ class ScreenCapture:
                 return None, None
             stream.refused = None
             return stream.publish(frame, self.region), frame.frame_id
+
+    def _wait_until(self, due: float) -> bool:
+        """Wait for a time on the clock, or for stop(). False if the timer fails."""
+        while not self._stop_capture_event.is_set():
+            left = due - _clock()
+            if left < 1e-6:
+                break
+            set_timer(self._timer_handle, min(left, 0.5))       # stop() does not wait longer
+            if wait_for_timer(self._timer_handle, INFINITE) == WAIT_FAILED:
+                return False
+        return True
+
+    def _keep_for_repeats(self, frame, pixels_qpc: int, confirmed_qpc: int, frame_id: Optional[FrameId]) -> None:
+        """Copy a new frame, to repeat while the screen stays as it is."""
+        image, kept = self._frame_array(frame), self._repeat
+        pixels = kept.pixels if kept is not None else None
+        if pixels is None or pixels.shape != image.shape:
+            pixels = image.copy()
+        elif self.nvidia_gpu:
+            pixels[:] = image
+        else:
+            np.copyto(pixels, image)
+        if self.nvidia_gpu:
+            # Only queued so far, and a reader may draw on the frame once it has it.
+            self._wait_for_device_copy()
+        with self._capture_lock:
+            self._repeat = _Repeat(pixels, pixels_qpc, confirmed_qpc, frame_id)
+
+    def _queue_a_repeat(self) -> None:
+        """The screen has not changed: queue the last image once more, so that the stream
+        keeps its rate. It has that image's time and id, being the same and no newer."""
+        kept = self._repeat
+        if kept is None:
+            return              # Nothing captured yet, or not since a rebuild
+        if self._last_grab_unchanged:
+            from rapidshot.frame import _qpc_now
+            kept.confirmed_qpc = _qpc_now()
+        try:
+            frame = self._copy_to_hand_out(kept.pixels)
+        except Exception as error:
+            logger.error(f"video_mode could not repeat the last frame: {error}")
+            return
+        with self._capture_lock:
+            if self._repeat is not kept:        # A rebuild has just dropped it
+                evicted = frame
+            else:
+                evicted = self._queue_frame(frame, kept.pixels_qpc, kept.confirmed_qpc, kept.frame_id)
+                self._newest_queued = frame
+                self._stream_counter_state()["frames_duplicated"] += 1
+                self._frame_count += 1
+                self._frame_available_event.set()
+        self._discard_frame(evicted)
+
+    def _copy_to_hand_out(self, image):
+        """A copy of an image in the kind of buffer that a captured frame comes in."""
+        buffer = None
+        if self._pool_output and self._processor.converts_output:
+            buffer = self._checkout_output_buffer(image.shape[1], image.shape[0])
+        elif self._pool_output and self.memory_pool is not None:
+            try:
+                buffer = self.memory_pool.checkout()
+            except PoolExhaustedError:
+                pass            # Readers hold them all
+        if buffer is not None and buffer.array.shape != image.shape:
+            buffer.release()
+            buffer = None
+        if buffer is None:
+            frame = image.copy()
+        else:
+            frame = buffer
+            buffer.array[:] = image
+        if self.nvidia_gpu:
+            self._wait_for_device_copy()
+        return frame
 
     @staticmethod
     def _wait_for_device_copy() -> None:
@@ -3972,7 +4475,7 @@ class ScreenCapture:
             return self._tile_stream.interrupt(only_latest=False)
         queue = getattr(self, "_pooled_frames_deque", None)
         if queue is None:
-            self._last_dup_source = None
+            self._newest_queued = self._repeat = None
             return 0
 
         with self._capture_lock:
@@ -3981,7 +4484,7 @@ class ScreenCapture:
             stale_frames = list(queue)
             queue.clear()
             self._queued_times().clear()
-            self._last_dup_source = None
+            self._newest_queued = self._repeat = None
         for frame in stale_frames:
             self._discard_frame(frame)
         self._frame_available_event.clear()
@@ -4124,6 +4627,12 @@ class ScreenCapture:
                         "release(): the capture thread is still running. "
                         "Tearing down resources it is still using.")
 
+            if self._recorder is not None:
+                try:
+                    self._recorder.stop()
+                except Exception as error:
+                    logger.error(f"The recording ended early: {error}")
+
             # Tear down only once no grab is mid-copy on another thread. Bounded,
             # because stop() gives up on a capture thread after 10 s and that
             # thread may still hold the lock; waiting forever would turn a hung
@@ -4135,6 +4644,9 @@ class ScreenCapture:
 
             self._change_history = None
             self._tile_history = None
+            tracked = self._tracked()
+            for tracker in tracked.trackers() if tracked is not None else ():
+                tracker._end()      # Not close(): the lock may not be ours
             if self._tile_stream is not None:
                 self._tile_stream.close()
 
@@ -4144,12 +4656,16 @@ class ScreenCapture:
             if live is not None and not live.released:
                 live.release()
             self._live_frame = None
+            self._now_texture = None
+            self._forget_view_surfaces()
 
             if hasattr(self, '_duplicator') and self._duplicator:
                 self._duplicator.release()
                 
             if hasattr(self, '_stagesurf') and self._stagesurf:
                 self._stagesurf.release()
+            if getattr(getattr(self, "_output", None), "recorded", False):
+                self._output.close()
 
             # Phase 5: Destroy memory pool
             if hasattr(self, 'memory_pool') and self.memory_pool:

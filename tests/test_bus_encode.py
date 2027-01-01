@@ -30,7 +30,7 @@ class Encoding:
     """What the native encoder is asked for."""
 
     def __init__(self):
-        self.asked, self.rates, self.settings, self.open = [], [], [], 0
+        self.asked, self.rates, self.quantisers, self.settings, self.open = [], [], [], [], 0
         self.errors = []
         outer = self
 
@@ -50,11 +50,15 @@ class Encoding:
             def set_bitrate(self, value):
                 outer.rates.append(value)
 
+            def set_quantiser(self, value):
+                outer.quantisers.append(value)
+
             def close(self):
                 outer.open -= 1
 
         self.native = SimpleNamespace(VideoEncoder=VideoEncoder, DeviceLost=native.require().DeviceLost,
-                                      EncoderUnsupported=type("EncoderUnsupported", (RuntimeError,), {}))
+                                      EncoderUnsupported=type("EncoderUnsupported", (RuntimeError,), {}),
+                                      EncodeTimeout=type("EncodeTimeout", (RuntimeError,), {}))
 
 
 @pytest.fixture
@@ -160,6 +164,17 @@ def test_the_bitrate_changes_while_running(screen, bus, encoding):
     assert encoding.rates == [1_000_000] and video.bitrate == video.encoder.bitrate == 1_000_000
 
 
+def test_the_quantiser_changes_while_running(screen, bus, encoding):
+    video = bus.encode(quantiser=35)
+    show(screen, bus)
+    video.latest()
+    video.quantiser = 28
+    show(screen, bus)
+    video.latest()
+    assert encoding.settings[0]["quantiser"] == 35 and encoding.quantisers == [28]
+    assert video.quantiser == 28 and video.bitrate is None
+
+
 def test_what_is_refused_takes_no_slot(bus, encoding):
     for options, error in ((dict(codec="vp9"), ValueError), (dict(bitrate=1), ValueError), (dict(max_rate=0), ValueError),
                            (dict(pixel_format="p010"), TypeError)):
@@ -205,6 +220,26 @@ def test_an_encoder_that_lost_its_device_goes_on(screen, bus, encoding):
     assert video.latest() is None
     show(screen, bus)
     assert video.latest().keyframe and video.encoder.restarts == 1
+
+
+def test_a_picture_that_came_too_late_is_sent_again(screen, bus, encoding):
+    """Or it would be missing for as long as the screen stands still."""
+    video = bus.encode(keyframe_interval=None, timeout=0.5)
+    show(screen, bus)
+    video.latest()
+    encoding.errors.append(encoding.native.EncodeTimeout())
+    show(screen, bus)
+    assert video.latest() is None
+    late = video.encoder._last_timestamp
+    assert video.latest().timestamp == late and video.stats["frames_repeated"] == 1
+    assert video.latest() is None, "once is enough"
+
+    encoding.errors.append(encoding.native.EncodeTimeout())
+    show(screen, bus)
+    assert video.latest() is None
+    show(screen, bus)
+    assert video.latest().timestamp > late and video.stats["frames_repeated"] == 1, "a newer one is better"
+    assert video.latest() is None
 
 
 def test_any_other_failure_is_raised(screen, bus, encoding):
