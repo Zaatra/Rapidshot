@@ -108,7 +108,12 @@ impl VideoProcessorNv12 {
                 "NV12 output needs a non-zero, even width and height",
             ));
         }
-        let video_device: ID3D11VideoDevice = device.cast()?;
+        let video_device: ID3D11VideoDevice = device.cast().map_err(|error| {
+            windows::core::Error::new(
+                error.code(),
+                "this graphics driver has no Direct3D 11 video interface",
+            )
+        })?;
         let context = unsafe { device.GetImmediateContext()? };
         let video_context: ID3D11VideoContext1 = context.cast()?;
 
@@ -581,6 +586,7 @@ mod tests {
     use crate::encoder::{Codec, Encoder, Error, Output, Rate, Settings};
     use windows::Win32::Foundation::HMODULE;
     use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
+    use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 
     fn device() -> Option<ID3D11Device> {
         let mut device = None;
@@ -597,7 +603,16 @@ mod tests {
                 None,
             )
         };
-        made.ok().and(device)
+        let device = made.ok().and(device)?;
+        // Windows' own software driver has none. A real one has to.
+        if device.cast::<ID3D11VideoDevice>().is_err() {
+            let adapter = unsafe { device.cast::<IDXGIDevice>().unwrap().GetAdapter() };
+            let vendor = unsafe { adapter.unwrap().GetDesc() }.unwrap().VendorId;
+            assert_eq!(vendor, 0x1414, "a GPU without a video interface");
+            eprintln!("skipped: the software driver has no video interface");
+            return None;
+        }
+        Some(device)
     }
 
     /// Smooth, so that the two routes' filters agree, and different in each corner.

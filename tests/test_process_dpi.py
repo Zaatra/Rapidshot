@@ -219,7 +219,7 @@ def test_no_such_display():
 # --------------------------------------------------------------------------
 
 _PROGRAM = """
-import ctypes, json, sys
+import ctypes, json, sys, time
 import tkinter
 user32, shcore = ctypes.WinDLL("user32"), ctypes.WinDLL("shcore")
 user32.GetThreadDpiAwarenessContext.restype = user32.GetWindowDpiAwarenessContext.restype = ctypes.c_void_p
@@ -260,7 +260,10 @@ for display in [o for outputs in rapidshot.get_factory().outputs for o in output
     out["displays"].append([list(display.resolution), [mode.width, mode.height],
                             list(display.screen_origin()), list(mode.position)])
 camera = rapidshot.create(source=rapidshot.Monitor(), backend=backend)
-image = camera.grab(now=True)
+end = time.monotonic() + 5
+image = None
+while image is None and time.monotonic() < end:
+    image = camera.grab()
 image = getattr(image, "array", image)
 out["image"] = [image.shape[1], image.shape[0]]
 out["camera"] = [camera.width, camera.height]

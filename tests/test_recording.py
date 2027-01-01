@@ -724,7 +724,7 @@ def test_wrong_descriptions_with_right_checksums(path, play):
 
 @pytest.mark.parametrize("about, payload", [
     (b"[1]", b""), (b"{", b""), (b"\xff", b""), (b"[" * 100_000, b""),
-])
+], ids=["a list", "half", "no text", "very deep"])      # Python 3.9 cannot take the last one as a name
 def test_a_description_that_is_none(path, about, payload):
     file = File(path)
     file.chunk(module._IMAGE, about, payload)

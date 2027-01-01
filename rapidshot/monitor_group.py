@@ -62,7 +62,8 @@ class BundlePart:
         self.changed: bool = changed
         #: The :class:`~rapidshot.FrameId` of the image.
         self.frame_id: Optional[FrameId] = frame_id
-        #: When Windows showed it, in ms on the clock of ``time.perf_counter()``.
+        #: When Windows showed it, in ms on the clock of ``time.perf_counter()``. (In Python
+        #: 3.9 that one starts with the program, and this one with Windows.)
         self.shown_ms: float = shown_ms
         #: Until when it is known to have been the display's newest, on the same clock.
         self.seen_ms: float = seen_ms

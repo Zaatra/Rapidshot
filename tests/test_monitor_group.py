@@ -3,6 +3,7 @@
 Above the cameras everything is decided by times, so the displays here are scripted: what
 each shows, from when, and how late Windows tells. At the end, the real ones.
 """
+import sys
 import time
 from types import SimpleNamespace
 
@@ -429,7 +430,8 @@ def test_live_times_are_true(real, tk_root):
             if bundle is not None:
                 with bundle:
                     assert all(part.shown_ms <= part.seen_ms <= monitor_group._now_ms() for part in bundle.parts)
-                    assert abs(bundle.parts[0].seen_ms - time.perf_counter() * 1000) < 1000
+                    if sys.version_info >= (3, 10):
+                        assert abs(bundle.parts[0].seen_ms - time.perf_counter() * 1000) < 1000
                     seen.append({part.monitor: part for part in bundle.parts})
         assert len(seen) > 10
         late = [now[m].seen_ms - following[m].shown_ms for now, following in zip(seen, seen[1:])

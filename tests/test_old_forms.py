@@ -14,6 +14,7 @@ import rapidshot.dxcam_compat as dxcam  # noqa: E402
 from rapidshot import ConfigurationError, Monitor, native, planner  # noqa: E402
 
 from _replay import Timeline, pipeline, replay  # noqa: E402,F401
+from conftest import first_image  # noqa: E402
 from test_create_options import cupy, factory  # noqa: E402,F401
 from test_factory_paths import FakeDevice, FakeOutput, factory_over  # noqa: E402
 
@@ -220,7 +221,8 @@ def test_live(heard):
     except rapidshot.RapidshotError as error:
         pytest.skip(f"no capture here: {error}")
     try:
-        assert np.asarray(camera.grab(now=True)).ndim == 3
+        image = first_image(camera)
+        assert np.asarray(getattr(image, "array", image)).ndim == 3
     finally:
         camera.release()
     assert heard() == []

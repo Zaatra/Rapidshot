@@ -1948,14 +1948,14 @@ class ScreenCapture:
         if hasattr(self._output, "hwnd"):
             raise ValueError("now=True copies the screen, where other windows may cover this one; "
                              "it needs a camera on a display")
+        if self.released:
+            raise StateError("now=True: the camera was released")
         ext = native.require()
         if not hasattr(ext, "ScreenTexture"):
             raise NativeExtensionError(
                 "now=True requires rapidshot-native >= 0.10.0; the installed extension is "
                 f"{native.extension_version() or 'an unknown version'}. Upgrade it, or rebuild it "
                 "if you build it yourself.")
-        if self.released:
-            raise StateError("now=True: the camera was released")
         if self._capture_permanently_failed:
             raise self._failure()
         try:

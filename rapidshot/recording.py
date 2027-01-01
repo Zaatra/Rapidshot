@@ -350,7 +350,8 @@ class Recorder:
                 raise RapidShotError("the image could not be read from the GPU")
             rows = np.ctypeslib.as_array(ctypes.cast(mapped.pBits, ctypes.POINTER(ctypes.c_uint8)),
                                          shape=(height, int(mapped.Pitch)))
-            np.copyto(pixels, rows[:, :row].view(dtype))
+            # Not rows[:, :row].view(dtype): NumPy before 1.23 refuses that.
+            np.copyto(pixels, np.ndarray((height, width), dtype, rows, strides=(int(mapped.Pitch), pixels.itemsize)))
         finally:
             stage._unmap_raw()
         return pixels

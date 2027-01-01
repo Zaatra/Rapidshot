@@ -29,6 +29,11 @@ COLORS = {
 }
 
 
+def complaints(caplog):
+    """About the stream, and not about the versions of NumPy and OpenCV."""
+    return [record for record in caplog.records if record.name != "rapidshot.processor.base"]
+
+
 def waiting(camera):
     return len(camera._pooled_frames_deque)
 
@@ -59,7 +64,7 @@ def test_a_reader_that_takes_every_frame_gets_one_each_tick(replay, caplog, colo
             player.play_to(now)
             assert waiting(camera) == 1, f"at {now} ms"
             frames.append(read(camera, how))
-    assert not caplog.records
+    assert not complaints(caplog)
     for number, event in enumerate(timeline.presents):
         shown = frames[:10] if number == 0 else frames[10:]
         assert {frame_id.sequence for _, frame_id in shown} == {number + 1}
@@ -84,7 +89,7 @@ def test_without_a_reader_the_queue_fills_and_goes_on(replay, caplog, color, poo
     with caplog.at_level(logging.WARNING, logger="rapidshot"):
         player.start(video_mode=True, target_fps=100)
         player.play_to(500)
-    assert not caplog.records
+    assert not complaints(caplog)
     assert waiting(camera) == 5 and camera.stream_stats["frames_duplicated"] == 50
 
 
@@ -112,7 +117,7 @@ def test_on_a_rotated_screen(replay, caplog, color):  # noqa: F811
     for now in range(0, 200, 20):
         player.play_to(now)
         images.append(read(camera, "get_next_frame")[0])
-    assert not caplog.records and images[0].shape[:2] == (320, 312)
+    assert not complaints(caplog) and images[0].shape[:2] == (320, 312)
     for image in images:
         np.testing.assert_array_equal(image, images[0])
 

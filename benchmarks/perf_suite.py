@@ -57,8 +57,6 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-logging.getLogger("rapidshot").setLevel(logging.ERROR)
-
 FRAME_W, FRAME_H = 1920, 1080
 MODES = ("BGRA", "RGBA", "RGB", "BGR", "GRAY")
 
@@ -1253,6 +1251,7 @@ def record_history(args, info, results):
 
 
 def main() -> int:
+    logging.getLogger("rapidshot").setLevel(logging.ERROR)
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", type=Path, help="write results as JSON")

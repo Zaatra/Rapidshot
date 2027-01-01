@@ -17,6 +17,7 @@ the primary display, and leaving it up for the whole session would change what
 every later live test captures.
 """
 import json
+import logging
 import subprocess
 import sys
 import threading
@@ -31,6 +32,16 @@ try:
     import tkinter as tk
 except ImportError:  # pragma: no cover - tkinter is optional
     tk = None
+
+
+def first_image(camera, seconds=5):
+    """Of a new camera. Windows delivers it at once, whether or not anything changes."""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        image = camera.grab()
+        if image is not None:
+            return image
+    raise AssertionError(f"no image in {seconds} s: {camera.last_capture_error}")
 
 
 @pytest.fixture(scope="session")
@@ -50,6 +61,15 @@ def tk_root():
             root.destroy()
         except tk.TclError:
             pass
+
+
+@pytest.fixture(autouse=True)
+def rapidshot_log_level():
+    """The benchmarks' ``main()`` turns RapidShot's warnings off, for every test after it too."""
+    logger = logging.getLogger("rapidshot")
+    level = logger.level
+    yield
+    logger.setLevel(level)
 
 
 @pytest.fixture(autouse=True)

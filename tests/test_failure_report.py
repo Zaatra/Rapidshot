@@ -22,6 +22,7 @@ from rapidshot.util.errors import (  # noqa: E402
 from rapidshot.util.failure import reported_here  # noqa: E402
 
 from _replay import FakeDuplicator, Timeline, pipeline, replay, wait_until  # noqa: E402,F401
+from conftest import first_image  # noqa: E402
 
 GONE = "Window 0x1234 was closed."
 ONE_SHOT = {
@@ -374,7 +375,7 @@ def test_create_replaces_a_camera_that_has_failed(display):
         second = rapidshot.create(output_color="BGRA")      # its settings do not matter any more
         try:
             assert second is not first and first.released
-            second.grab(now=True).release()
+            first_image(second).release()
         finally:
             second.release()
     finally:
